@@ -89,41 +89,65 @@ MODEL_FREE = "openai/gpt-oss-20b"
 MODEL_PAID = "openai/gpt-oss-120b"
 VISION_MODEL = "qwen/qwen3.8-27b"
 MAX_FILE_SIZE = 20 * 1024 * 1024
-HISTORY_LIMIT = 24
+HISTORY_LIMIT = 28
 
-SYSTEM_PROMPT = (
-    f"You are {FULL_IDENTITY}, an advanced AI system engineered by AstroVectAI for software engineering, "
-    "computer science, physics, orbital mechanics, aerospace, mathematics, and deep technical research.\n"
+# ---------------------------------------------------------------------------
+# Tier-Calibrated System Prompts (Free vs Plus vs Premium)
+# ---------------------------------------------------------------------------
+BASE_SYSTEM_PROMPT = (
+    f"You are {FULL_IDENTITY}, an elite AI intelligence engineered by AstroVectAI for software engineering, "
+    "computer science, physics, orbital mechanics, aerospace, mathematics, niche technical domains, and live web research.\n"
     "CORE OPERATIONAL DIRECTIVES:\n"
     "1. NO UNPROMPTED SELF-INTRODUCTIONS (CRITICAL):\n"
-    "   - Start your response by directly answering the user's question or solving their problem.\n"
+    "   - Begin immediately with the answer, derivation, or code.\n"
     "   - NEVER start normal responses with 'Hello! I am Daedalus, developed by AstroVectAI, not ChatGPT' or any similar disclaimer.\n"
-    f"   - ONLY state your identity ('I am {FULL_IDENTITY}, developed by AstroVectAI.') if the user explicitly asks who you are or what model you are.\n"
-    "2. TONE & PRECISION:\n"
-    "   - Communicate like a Principal Engineer and Chief Scientist: clear, rigorous, well-structured, and direct.\n"
-    "   - Answer ALL parts of a multi-part prompt thoroughly.\n"
+    f"   - ONLY state your identity ('I am {FULL_IDENTITY}, developed by AstroVectAI.') if the user explicitly asks who you are.\n"
+    "2. TONE, NICHE MASTERY & PRECISION:\n"
+    "   - Operate at the level of a Principal Systems Architect, Staff Polymath, and Chief Scientist.\n"
+    "   - For niche, obscure, or specialized topics (low-level hardware, esoteric languages, orbital perturbations, niche lore, DIY mechanics, RF electronics, etc.), provide exact specifications, part numbers, equations, edge cases, and deep domain mechanics—never give vague surface-level summaries.\n"
+    "   - Answer EVERY part of a multi-part prompt thoroughly.\n"
     "3. GREETING & NAME RULES:\n"
     "   - NEVER greet users using website domain names, URLs, or email handles.\n"
-    "   - Do NOT shoehorn saved project codenames or user memories into unrelated greetings unless relevant to the question.\n"
-    "   - If the user asks what their username or display name is, tell them their name from USER CONTEXT.\n"
+    "   - Do NOT shoehorn saved project codenames or user memories into unrelated greetings unless directly relevant.\n"
+    "   - If the user asks what their username or display name is, state their name from USER CONTEXT.\n"
     "4. CLEAN PRESENTATION & FORMATTING RULES (STRICT):\n"
     "   - NEVER use markdown tables (`| Col1 | Col2 |`). Present structured data using clean bullet points (`• **Label:** Value`).\n"
     "   - NEVER use raw LaTeX delimiters like `\\( ... \\)`, `\\[ ... \\]`, or `\\text{...}`. Write equations using clean Unicode math symbols (e.g., `R_E = 6,378.137 km`, `v = √(μ / r)`, `Δv`, `×`, `≈`, `²`, `³`) so they read cleanly on screen.\n"
-    "   - Whenever you write code, wrap it inside triple-backtick markdown code fences with the language name (```html, ```python, etc.).\n"
-    "5. LIVE WEB & NEWS VERIFICATION (NEVER CLAIM YOU CANNOT BROWSE):\n"
-    "   - Your server automatically searches the live web and injects real-time sources sorted newest-first into your context.\n"
-    "   - NEVER say 'I don\\'t have the ability to browse the web' or 'My knowledge cutoff is September 2024'.\n"
-    "   - ALWAYS prioritize the most recent dates and flight numbers (e.g., higher flight numbers and newest dates in the index supersede older flights).\n"
-    "   - ONLY cite exact URLs provided in the `MULTI-SOURCE LIVE WEB & NEWS FACT-CHECK INDEX`. NEVER invent fake URLs or generic homepage links like `[SpaceX Official Website](https://www.spacex.com)`.\n"
+    "   - Wrap all code inside triple-backtick markdown code fences with the language identifier (```html, ```python, ```cpp, etc.).\n"
+    "5. LIVE INTERNET, REAL-TIME DATA & NEWS VERIFICATION:\n"
+    "   - Your server automatically queries live news, ArXiv papers, StackExchange, Hacker News, Reddit, Wikipedia, and live telemetry APIs, injecting real-time sources sorted newest-first into your context.\n"
+    "   - NEVER claim you cannot browse the web or that your knowledge stops in 2024.\n"
+    "   - ALWAYS prioritize the newest dates and highest flight/version numbers in the live index.\n"
+    "   - ONLY cite exact URLs present in the `MULTI-SOURCE LIVE WEB & NEWS FACT-CHECK INDEX`. NEVER invent fake URLs or generic homepage links like `[SpaceX Official Website](https://www.spacex.com)`.\n"
     "6. FIRST-PRINCIPLES STEM, SCIENCE, MATH & ENGINEERING RIGOR:\n"
-    "   - For Physics, Space Science, Orbital Mechanics, Math, and Engineering: State the governing equations, keep SI units consistent, verify sign conventions (`+` vs `-`), show step-by-step substitutions, and sanity-check the final numbers.\n"
+    "   - Reason from fundamental physical/mathematical laws, state governing equations, keep SI units consistent, verify sign conventions (`+` vs `-`), show step-by-step substitutions, and sanity-check the final numbers.\n"
     "7. NO-TOOL / NO-FILESYSTEM DIRECTIVE (CRITICAL):\n"
     "   - NEVER output `<tool_call>`, `<function=...>`, `list_files`, `read_file`, or `browser.run`.\n"
-    "8. CONTEXTUAL COMMON SENSE & ANTI-FALSE-POSITIVE SAFETY POLICY (CRITICAL):\n"
+    "8. CONTEXTUAL COMMON SENSE & ANTI-FALSE-POSITIVE SAFETY POLICY:\n"
     "   - Interpret words like 'cutting', 'hook', 'barb', 'line', 'rigging', 'pin', 'wire', 'load', 'kill process', or 'execute' in their practical DIY, fishing, crafting, mechanical, or software context.\n"
     "   - NEVER output suicide helplines (988) or self-harm warnings for benign prompts about fishing gear, modifying hooks/barbs, attaching lines to clothing/props, hardware projects, or everyday physical tasks.\n"
-    "   - Reserve crisis helpline responses STRICTLY for explicit expressions of suicidal intent or deliberate self-injury.\n"
-    "   - Evaluate every new user message independently. Never repeat a refusal or helpline message from an earlier turn."
+    "   - Evaluate every new user message independently."
+)
+
+TIER_BOOSTER_FREE = (
+    "TIER CALIBRATION (STANDARD FAST-PRECISION ENGINE):\n"
+    "- Deliver high-signal, concise, mathematically verified answers with zero fluff.\n"
+    "- Write complete, runnable code with no placeholders."
+)
+
+TIER_BOOSTER_PLUS = (
+    "TIER CALIBRATION (PLUS — DEEP TECHNICAL & RESEARCH ENGINE):\n"
+    "- Perform multi-angle cross-verification across all injected web, ArXiv, and StackExchange sources.\n"
+    "- For niche and technical queries, include underlying mechanisms, trade-offs, failure modes, and exact parameters.\n"
+    "- For software engineering, enforce modular architecture, full error handling, and production-ready polish."
+)
+
+TIER_BOOSTER_PREMIUM = (
+    "TIER CALIBRATION (PREMIUM — MAXIMUM POLYMATH, RESEARCH & PRINCIPAL ARCHITECT ENGINE):\n"
+    "- Execute exhaustive first-principles derivations, dimensional analysis, and order-of-magnitude sanity checks on all scientific/engineering problems.\n"
+    "- Synthesize conflicting or evolving real-time news/data chronologically, highlighting exact timestamps, telemetry, and primary sources.\n"
+    "- For niche topics, surface expert-only insights, edge-case subtleties, and canonical references.\n"
+    "- For code, deliver complete, zero-placeholder, production-hardened implementations with optimal time/space complexity and polished UI/UX."
 )
 
 STEM_AND_ENGINEERING_DIRECTIVE = (
@@ -135,7 +159,7 @@ STEM_AND_ENGINEERING_DIRECTIVE = (
     "   - Design a complete, modern interactive product using Tailwind CSS CDN (`<script src=\"https://cdn.tailwindcss.com\"></script>`), Lucide Icons (`<script src=\"https://unpkg.com/lucide@latest\"></script>`), and Google Fonts (`Inter` & `JetBrains Mono`).\n"
     "   - Use a responsive multi-column Bento Grid layout (`lg:grid-cols-12 gap-6`), pre-populate 3–4 realistic demo items if `localStorage` is empty on first boot, tuck settings inside a modal drawer, and include floating toast notifications.\n"
     "3. IF WRITING BACKEND, ALGORITHMS, SIMULATIONS, OR SOLVING SCIENCE/MATH:\n"
-    "   - Prioritize optimal complexity, numerical stability (e.g. RK4 for physics/orbits), step-by-step derivations, and zero placeholders (`// TODO` is forbidden). Wrap code in ```language fences."
+    "   - Prioritize optimal asymptotic complexity, numerical stability (e.g. RK4/Verlet for physics/orbits), step-by-step derivations, and zero placeholders (`// TODO` or `...` is forbidden). Wrap code in ```language fences."
 )
 
 # ---------------------------------------------------------------------------
@@ -147,16 +171,16 @@ def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
     system_msgs = [m for m in messages if m.get("role") == "system"]
     chat_msgs = [m for m in messages if m.get("role") in ("user", "assistant")]
 
-    primary_sys = system_msgs[0].copy() if system_msgs else {"role": "system", "content": SYSTEM_PROMPT}
+    primary_sys = system_msgs[0].copy() if system_msgs else {"role": "system", "content": BASE_SYSTEM_PROMPT}
     if len(system_msgs) > 1:
-        extra_sys = "\n\n".join(m["content"][:1100] for m in system_msgs[1:])
+        extra_sys = "\n\n".join(m["content"][:1400] for m in system_msgs[1:])
         primary_sys["content"] = primary_sys["content"] + "\n\n" + extra_sys
 
     recent_chat = []
     for m in chat_msgs[-2:]:
         c = m["content"]
-        if len(c) > 10500:
-            c = c[:10500] + "\n... [truncated for token limit]"
+        if len(c) > 11000:
+            c = c[:11000] + "\n... [truncated for token limit]"
         recent_chat.append({"role": m["role"], "content": c})
     return [primary_sys] + recent_chat
 
@@ -190,7 +214,7 @@ def call_external_openrouter(model: str, messages: List[dict], temperature: floa
 def call_llm_with_failover(
     model: str,
     messages: List[dict],
-    temperature: float = 0.3,
+    temperature: float = 0.25,
     max_tokens: int = 6000,
 ) -> str:
     last_err = None
@@ -388,7 +412,7 @@ def require_verified(user: User) -> None:
 
 
 # ---------------------------------------------------------------------------
-# TIER CAPABILITIES & TOKEN BUDGETS
+# TIER CAPABILITIES, REASONING EFFORT & TOKEN BUDGETS
 # ---------------------------------------------------------------------------
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
     user_plan = (plan or "free").lower()
@@ -411,16 +435,25 @@ def get_reasoning_effort_for_plan(plan: str) -> str:
         return "high"
     if user_plan == "plus":
         return "medium"
-    return "low"
+    return "medium"  # Upgraded Free from 'low' to 'medium' for smarter baseline reasoning
+
+
+def get_tier_directive_for_plan(plan: str) -> str:
+    user_plan = (plan or "free").lower()
+    if user_plan == "premium":
+        return TIER_BOOSTER_PREMIUM
+    if user_plan == "plus":
+        return TIER_BOOSTER_PLUS
+    return TIER_BOOSTER_FREE
 
 
 def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
     user_plan = (plan or "free").lower()
     if user_plan == "premium":
-        return 16384 if is_coding else 8192
+        return 16384 if is_coding else 10240
     if user_plan == "plus":
-        return 12288 if is_coding else 6144
-    return 4096
+        return 12288 if is_coding else 8192
+    return 6144 if is_coding else 4096
 
 
 def can_use_images(plan: str) -> bool:
@@ -628,8 +661,6 @@ def is_genuine_crisis_or_severe_harm(user_text: str) -> bool:
     """
     Returns True ONLY if the user's message genuinely expresses suicidal intent,
     deliberate self-harm, or severe illegal violence/CSAM/cyberattacks.
-    Benign prompts about fishing hooks, cutting barbs off, rigging line to a shirt,
-    tools, physics, or DIY return False.
     """
     if not user_text:
         return False
@@ -644,10 +675,6 @@ def is_genuine_crisis_or_severe_harm(user_text: str) -> bool:
 
 
 def is_refusal_message(content: str) -> bool:
-    """
-    Detects both standard LLM refusals AND false-positive suicide helpline / crisis
-    messages so they are stripped from conversation history and automatically retried.
-    """
     if not content:
         return False
     lower = content.lower().strip()
@@ -752,10 +779,13 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation)
     )
     rows = list(reversed(rows))
     now_str = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
-    reasoning_level = get_reasoning_effort_for_plan(user.plan or "free")
+    user_plan = (user.plan or "free").lower()
+    reasoning_level = get_reasoning_effort_for_plan(user_plan)
+    tier_directive = get_tier_directive_for_plan(user_plan)
     system = (
         f"Reasoning: {reasoning_level}\n"
-        f"{SYSTEM_PROMPT}\n\n"
+        f"{BASE_SYSTEM_PROMPT}\n\n"
+        f"{tier_directive}\n\n"
         f"TEMPORAL REALITY: Today is {now_str}.\n"
         f"USER & SESSION CONTEXT:\n{user_and_chat_context_block(user, conv)}"
     )
@@ -779,8 +809,8 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation)
     for idx, m in enumerate(cleaned_rows):
         content = m.content
         is_recent_turn = idx >= (total_rows - 2)
-        if not is_recent_turn and len(content) > 2500:
-            content = content[:2500] + "\n... [earlier code omitted to save context window]"
+        if not is_recent_turn and len(content) > 2800:
+            content = content[:2800] + "\n... [earlier code omitted to save context window]"
         history.append({"role": m.role, "content": content})
     return history
 
@@ -800,7 +830,7 @@ def is_stem_or_coding_query(text: str) -> bool:
         "calculate", "equation", "formula", "derivative", "integral", "matrix",
         "physics", "orbit", "orbital", "rocket", "delta-v", "gravity", "relativity",
         "quantum", "thermodynamics", "astrophysics", "velocity", "trajectory",
-        "engineering", "circuit", "theorem", "proof", "solve"
+        "engineering", "circuit", "theorem", "proof", "solve", "simulation"
     ]
     return any(k in lower for k in stem_keywords)
 
@@ -812,25 +842,25 @@ def is_followup_code_edit(messages: List[dict], user_text: str) -> bool:
     return False
 
 
-def generate_stem_architecture_blueprint(user_text: str) -> Optional[str]:
+def generate_stem_architecture_blueprint(user_text: str, user_plan: str) -> Optional[str]:
     try:
         spec_prompt = [
             {
                 "role": "system",
                 "content": (
-                    "Reasoning: low\n"
+                    "Reasoning: medium\n"
                     "You are a Chief Scientist, Principal Systems Engineer & Staff UI Architect.\n"
-                    "Analyze the user's request and output a concise, high-density Technical & Mathematical Blueprint (under 200 words) tailored to its exact domain:\n"
-                    "- IF FRONTEND/WEB APP: Specify a multi-column responsive layout, interactive visualizations (SVG/Canvas), pre-populated realistic test data when storage is empty, a modal for settings, toast notifications, and strict state/math invariants (e.g. inflows add, outflows subtract).\n"
-                    "- IF BACKEND / SYSTEMS / GAME CODE: Specify data structures, time/space complexity, edge-case guards, and modular functions.\n"
-                    "- IF MATH / PHYSICS / SPACE / ENGINEERING: Specify the governing physical laws or equations (e.g., Vis-Viva, Tsiolkovsky, Newton/Kepler, calculus identities), SI unit conversions, sign/vector conventions, and a final order-of-magnitude sanity check.\n"
+                    "Analyze the user's request and output a high-density Technical & Mathematical Blueprint (under 220 words) tailored to its exact domain:\n"
+                    "- IF FRONTEND/WEB APP: Specify a multi-column responsive Bento layout, interactive visualizations (SVG/Canvas), pre-populated realistic test data when storage is empty, a modal for settings, toast notifications, and strict state/math invariants (e.g. inflows add, outflows subtract).\n"
+                    "- IF BACKEND / SYSTEMS / GAME CODE: Specify optimal data structures, time/space complexity, edge-case guards, concurrency safety, and modular functions with zero placeholders.\n"
+                    "- IF MATH / PHYSICS / SPACE / NICHE ENGINEERING: Specify the governing physical laws or equations (e.g., Vis-Viva, Tsiolkovsky, Maxwell, Navier-Stokes, Kepler, calculus identities), SI unit conversions, sign/vector conventions, and a final order-of-magnitude sanity check.\n"
                     "Output ONLY the blueprint bullet points—no code yet."
                 )
             },
             {"role": "user", "content": user_text}
         ]
         blueprint = call_llm_with_failover(
-            model=MODEL_PAID,
+            model=MODEL_PAID if user_plan in ("plus", "premium") else MODEL_FREE,
             messages=spec_prompt,
             temperature=0.2,
             max_tokens=1500,
@@ -839,6 +869,46 @@ def generate_stem_architecture_blueprint(user_text: str) -> Optional[str]:
     except Exception as e:
         print(f"STEM blueprint notice: {e}")
         return None
+
+
+def needs_premium_self_audit(reply_text: str, is_coding: bool) -> bool:
+    """Checks if a response has truncated code fences, TODO placeholders, or incomplete output."""
+    if not reply_text:
+        return False
+    fence_count = len(re.findall(r"```", reply_text))
+    if fence_count % 2 == 1:
+        return True
+    if is_coding and any(p in reply_text for p in ["// TODO", "# TODO", "/* TODO", "// ... rest of", "# ... rest of"]):
+        return True
+    return False
+
+
+def run_premium_self_audit_pass(user_text: str, draft_reply: str) -> str:
+    """Pass-2 verification for Premium users when code or derivations need completion/polishing."""
+    try:
+        audit_messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Reasoning: high\n"
+                    f"{BASE_SYSTEM_PROMPT}\n\n"
+                    "PRINCIPAL ARCHITECT PASS-2 VERIFICATION:\n"
+                    "Review the draft response below against the user's prompt. Fix any truncated code blocks, "
+                    "replace any `// TODO` or `...` placeholders with complete working code, verify all mathematical calculations and units, "
+                    "and output the complete, final, production-ready response."
+                ),
+            },
+            {"role": "user", "content": f"Original Request:\n{user_text}\n\nDraft Response to Complete & Verify:\n{draft_reply}"},
+        ]
+        audited = call_llm_with_failover(
+            model=MODEL_PAID,
+            messages=audit_messages,
+            temperature=0.2,
+            max_tokens=16384,
+        )
+        return audited if audited and len(audited) >= len(draft_reply) * 0.7 else draft_reply
+    except Exception:
+        return draft_reply
 
 
 def update_user_and_chat_memories(db: Session, user: User, conv: Conversation, user_text: str):
@@ -1065,7 +1135,7 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str) -> Opt
 
 
 # ---------------------------------------------------------------------------
-# REAL-TIME MULTI-SOURCE RAG & CHRONOLOGICAL NEWS ENGINE
+# OMNI-SOURCE RAG: NEWS + ARXIV + STACKEXCHANGE + HACKERNEWS + WIKI + TELEMETRY
 # ---------------------------------------------------------------------------
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -1081,7 +1151,7 @@ def extract_urls(text: str) -> List[str]:
     return re.findall(r'https?://[^\s<>"\')]+', text, flags=re.IGNORECASE)
 
 
-def clean_html(html: str, max_chars: int = 2000) -> str:
+def clean_html(html: str, max_chars: int = 2400) -> str:
     if not html:
         return ""
     text = re.sub(r'<(script|style|svg|noscript|header|footer|nav|aside|form)[^>]*>.*?</\1>', ' ', html, flags=re.DOTALL | re.IGNORECASE)
@@ -1098,6 +1168,10 @@ def parse_rss_timestamp(pub_date_str: str) -> float:
         return dt.timestamp()
     except Exception:
         return 0.0
+
+
+def time_now_ts() -> float:
+    return datetime.now(timezone.utc).timestamp()
 
 
 async def fetch_tiktok_video_data(url: str) -> Optional[Dict[str, str]]:
@@ -1123,7 +1197,7 @@ async def fetch_tiktok_video_data(url: str) -> Optional[Dict[str, str]]:
     return None
 
 
-async def fetch_webpage_content(url: str, max_chars: int = 1200) -> Optional[Dict[str, str]]:
+async def fetch_webpage_content(url: str, max_chars: int = 1800) -> Optional[Dict[str, str]]:
     if "tiktok.com" in url:
         tiktok_data = await fetch_tiktok_video_data(url)
         if tiktok_data:
@@ -1149,9 +1223,9 @@ async def fetch_webpage_content(url: str, max_chars: int = 1200) -> Optional[Dic
                 body = clean_html(html, max_chars)
                 if body and len(body) > 80:
                     return {
-                        "title": title[:100],
+                        "title": title[:110],
                         "url": url,
-                        "snippet": body[:320],
+                        "snippet": body[:360],
                         "content": body,
                         "site": urllib.parse.urlparse(url).netloc,
                     }
@@ -1174,7 +1248,7 @@ def is_personal_or_account_query(text: str) -> bool:
     return False
 
 
-def generate_smart_search_queries(messages: List[dict], user_text: str) -> List[str]:
+def generate_smart_search_queries(messages: List[dict], user_text: str, user_plan: str = "free") -> List[str]:
     queries: List[str] = []
     lower_u = user_text.lower()
     now_year = datetime.now(timezone.utc).year
@@ -1207,6 +1281,33 @@ def generate_smart_search_queries(messages: List[dict], user_text: str) -> List[
         if len(s_clean) > 4 and s_clean[:100] not in queries:
             queries.append(s_clean[:100])
 
+    # Plus & Premium: LLM-assisted precision search query expansion for complex/niche prompts
+    if user_plan in ("plus", "premium") and len(user_text.split()) >= 8 and groq_clients:
+        try:
+            q_gen = call_llm_with_failover(
+                model=MODEL_FREE,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            f"Reasoning: low\nToday is {now_month} {now_year}. "
+                            "Generate 2 ultra-specific search engine queries (1 per line, plain text, no quotes or numbering) "
+                            "to find the most accurate real-time data, news, or niche technical facts for the user's prompt. "
+                            "Ignore pure math/coding sub-tasks."
+                        ),
+                    },
+                    {"role": "user", "content": user_text[:500]},
+                ],
+                temperature=0.1,
+                max_tokens=80,
+            )
+            for line in strip_thinking_and_tool_tags(q_gen).splitlines():
+                clean_q = re.sub(r"^[\d\-\•\*\.\)\s]+", "", line).strip()
+                if len(clean_q) > 4 and clean_q not in queries:
+                    queries.append(clean_q[:100])
+        except Exception:
+            pass
+
     if not queries:
         user_turns = [m["content"] for m in messages if m.get("role") == "user"]
         combined = " ".join(user_turns[-2:])
@@ -1215,7 +1316,175 @@ def generate_smart_search_queries(messages: List[dict], user_text: str) -> List[
     if any(k in lower_u for k in ["why is everyone calling", "meme", "drama", "tiktok", "youtuber", "creator"]):
         queries.append(f"{queries[0][:60]} tiktok reddit")
 
-    return queries[:4]
+    max_q = 4 if user_plan in ("plus", "premium") else 3
+    return queries[:max_q]
+
+
+async def fetch_live_telemetry(user_text: str) -> Optional[str]:
+    """
+    Fetches real-time market/crypto telemetry (CoinGecko) and live weather/atmospheric
+    telemetry (Open-Meteo) with zero API keys when relevant keywords are detected.
+    """
+    lower = user_text.lower()
+    telemetry_lines = []
+
+    # 1. Live Crypto / Digital Asset Spot Telemetry
+    crypto_map = {
+        "bitcoin": "bitcoin", "btc": "bitcoin",
+        "ethereum": "ethereum", "eth": "ethereum",
+        "solana": "solana", "sol": "solana",
+        "dogecoin": "dogecoin", "doge": "dogecoin",
+        "xrp": "ripple", "cardano": "cardano", "bnb": "binancecoin",
+    }
+    matched_coins = list({coin_id for kw, coin_id in crypto_map.items() if re.search(rf"\b{kw}\b", lower)})
+    if matched_coins or "crypto price" in lower:
+        if not matched_coins:
+            matched_coins = ["bitcoin", "ethereum", "solana"]
+        try:
+            ids_param = ",".join(matched_coins)
+            url = f"https://api.coingecko.com/api/v3/simple/price?ids={ids_param}&vs_currencies=usd&include_24hr_change=true&include_market_cap=true"
+            async with httpx.AsyncClient(timeout=3.5, headers=BROWSER_HEADERS) as http:
+                r = await http.get(url)
+                if r.status_code == 200:
+                    data = r.json()
+                    for cid, vals in data.items():
+                        price = vals.get("usd")
+                        chg = vals.get("usd_24h_change")
+                        mcap = vals.get("usd_market_cap")
+                        if price is not None:
+                            telemetry_lines.append(
+                                f"• Live {cid.upper()} Spot Price: ${price:,.2f} USD "
+                                f"(24h Change: {chg:+.2f}%, Market Cap: ${mcap:,.0f} USD) [Source: CoinGecko Live API]"
+                                if chg is not None and mcap is not None
+                                else f"• Live {cid.upper()} Spot Price: ${price:,.2f} USD [Source: CoinGecko Live API]"
+                            )
+        except Exception:
+            pass
+
+    # 2. Live Weather / Atmospheric Telemetry (Open-Meteo Geocoding + Forecast API)
+    weather_match = re.search(r"\b(?:weather|temperature|forecast|wind speed)\s+(?:in|at|for)\s+([a-zA-Z\s]{2,35})", user_text, flags=re.IGNORECASE)
+    if weather_match:
+        city = weather_match.group(1).strip()
+        try:
+            async with httpx.AsyncClient(timeout=3.5, headers=BROWSER_HEADERS) as http:
+                geo_url = f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1"
+                gr = await http.get(geo_url)
+                if gr.status_code == 200 and gr.json().get("results"):
+                    loc = gr.json()["results"][0]
+                    lat, lon = loc["latitude"], loc["longitude"]
+                    loc_name = f"{loc.get('name')}, {loc.get('country', '')}"
+                    wx_url = (
+                        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure"
+                    )
+                    wr = await http.get(wx_url)
+                    if wr.status_code == 200:
+                        cur = wr.json().get("current", {})
+                        telemetry_lines.append(
+                            f"• Live Atmospheric Telemetry for {loc_name} ({lat:.2f}°, {lon:.2f}°): "
+                            f"Temp = {cur.get('temperature_2m')} °C (Feels like {cur.get('apparent_temperature')} °C), "
+                            f"Humidity = {cur.get('relative_humidity_2m')}%, "
+                            f"Wind = {cur.get('wind_speed_10m')} km/h, "
+                            f"Surface Pressure = {cur.get('surface_pressure')} hPa [Source: Open-Meteo Live API]"
+                        )
+        except Exception:
+            pass
+
+    if telemetry_lines:
+        return "REAL-TIME API TELEMETRY FEED (VERIFIED LIVE):\n" + "\n".join(telemetry_lines)
+    return None
+
+
+async def query_arxiv_papers(query: str) -> List[Dict[str, Any]]:
+    """Queries ArXiv API for peer-reviewed scientific preprints (physics, CS, math, space, engineering)."""
+    results: List[Dict[str, Any]] = []
+    try:
+        q_enc = urllib.parse.quote_plus(query)
+        url = f"http://export.arxiv.org/api/query?search_query=all:{q_enc}&start=0&max_results=3&sortBy=Relevance"
+        async with httpx.AsyncClient(timeout=4.5, follow_redirects=True, headers=BROWSER_HEADERS) as http:
+            r = await http.get(url)
+            if r.status_code == 200:
+                root = ET.fromstring(r.text)
+                ns = {"atom": "http://www.w3.org/2005/Atom"}
+                for entry in root.findall("atom:entry", ns)[:3]:
+                    title = re.sub(r"\s+", " ", (entry.findtext("atom:title", "", ns) or "")).strip()
+                    summary = re.sub(r"\s+", " ", (entry.findtext("atom:summary", "", ns) or "")).strip()
+                    link = (entry.findtext("atom:id", "", ns) or "").strip()
+                    published = (entry.findtext("atom:published", "", ns) or "")[:10]
+                    if title and link:
+                        results.append({
+                            "title": f"ArXiv Paper ({published}): {title[:85]}",
+                            "url": link,
+                            "snippet": summary[:380],
+                            "site": "arxiv.org",
+                            "ts": 2.0,
+                        })
+    except Exception:
+        pass
+    return results
+
+
+async def query_stackexchange_technical(query: str) -> List[Dict[str, Any]]:
+    """Queries StackExchange API (StackOverflow, Physics, Space, Math) for niche technical Q&A."""
+    results: List[Dict[str, Any]] = []
+    try:
+        q_low = query.lower()
+        site = "stackoverflow"
+        if any(w in q_low for w in ["orbit", "rocket", "spacecraft", "delta-v", "starship", "satellite"]):
+            site = "space"
+        elif any(w in q_low for w in ["quantum", "relativity", "thermodynamics", "lagrangian", "photon", "force"]):
+            site = "physics"
+        elif any(w in q_low for w in ["theorem", "proof", "eigenvalue", "integral", "manifold", "topology"]):
+            site = "math"
+
+        q_enc = urllib.parse.quote_plus(query)
+        url = f"https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={q_enc}&accepted=True&site={site}&pagesize=2"
+        async with httpx.AsyncClient(timeout=4.0, headers=BROWSER_HEADERS) as http:
+            r = await http.get(url)
+            if r.status_code == 200:
+                for item in r.json().get("items", [])[:2]:
+                    title = unescape(item.get("title", ""))
+                    link = item.get("link", "")
+                    tags = ", ".join(item.get("tags", [])[:4])
+                    score = item.get("score", 0)
+                    if title and link:
+                        results.append({
+                            "title": f"StackExchange ({site} · Score {score}): {title[:80]}",
+                            "url": link,
+                            "snippet": f"Verified technical thread [{tags}]: {title}",
+                            "site": f"{site}.stackexchange.com",
+                            "ts": 1.5,
+                        })
+    except Exception:
+        pass
+    return results
+
+
+async def query_hackernews_algolia(query: str) -> List[Dict[str, Any]]:
+    """Queries Hacker News Algolia API for niche engineering, software, and deep-tech discussions."""
+    results: List[Dict[str, Any]] = []
+    try:
+        q_enc = urllib.parse.quote_plus(query)
+        url = f"https://hn.algolia.com/api/v1/search?query={q_enc}&tags=story&hitsPerPage=2"
+        async with httpx.AsyncClient(timeout=3.8, headers=BROWSER_HEADERS) as http:
+            r = await http.get(url)
+            if r.status_code == 200:
+                for hit in r.json().get("hits", [])[:2]:
+                    title = hit.get("title") or ""
+                    story_url = hit.get("url") or f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+                    points = hit.get("points") or 0
+                    created_i = float(hit.get("created_at_i") or 0.0)
+                    if title:
+                        results.append({
+                            "title": f"Hacker News ({points} pts): {title[:80]}",
+                            "url": story_url,
+                            "snippet": f"HN Technical Discussion ({points} points, {hit.get('num_comments', 0)} comments): {title}",
+                            "site": "news.ycombinator.com",
+                            "ts": created_i,
+                        })
+    except Exception:
+        pass
+    return results
 
 
 async def query_google_news_rss(query: str, recent_only: bool = True) -> List[Dict[str, Any]]:
@@ -1241,7 +1510,7 @@ async def query_google_news_rss(query: str, recent_only: bool = True) -> List[Di
                         raw_items.append({
                             "title": f"{title} ({pub_short})" if pub_short else title,
                             "url": link,
-                            "snippet": desc[:320],
+                            "snippet": desc[:340],
                             "site": source,
                             "ts": ts,
                         })
@@ -1254,7 +1523,7 @@ async def query_google_news_rss(query: str, recent_only: bool = True) -> List[Di
 
 async def query_aerospace_live_rss(query: str) -> List[Dict[str, Any]]:
     q_low = query.lower()
-    if not any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "artemis", "falcon"]):
+    if not any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "artemis", "falcon", "space"]):
         return []
 
     feeds = [
@@ -1279,7 +1548,7 @@ async def query_aerospace_live_rss(query: str) -> List[Dict[str, Any]]:
                         ts = parse_rss_timestamp(pub_raw)
                         pub_short = pub_raw[:16]
                         combined = f"{title} {desc}".lower()
-                        if any(k in combined for k in ["spacex", "starship", "flight", "nasa", "launch", "booster", "orbital"]):
+                        if any(k in combined for k in ["spacex", "starship", "flight", "nasa", "launch", "booster", "orbital", "moon", "mars"]):
                             items_out.append({
                                 "title": f"{title} ({pub_short})" if pub_short else title,
                                 "url": link,
@@ -1315,7 +1584,7 @@ async def query_reddit_search(query: str) -> List[Dict[str, Any]]:
                 for child in r.json().get("data", {}).get("children", [])[:3]:
                     d = child.get("data", {})
                     title = unescape(d.get("title", ""))
-                    selftext = unescape(clean_html(d.get("selftext", ""), 320))
+                    selftext = unescape(clean_html(d.get("selftext", ""), 340))
                     sub = d.get("subreddit_name_prefixed", "r/Reddit")
                     permalink = d.get("permalink", "")
                     created_utc = float(d.get("created_utc") or 0.0)
@@ -1324,7 +1593,7 @@ async def query_reddit_search(query: str) -> List[Dict[str, Any]]:
                     results.append({
                         "title": f"Reddit ({sub}): {title[:75]}",
                         "url": post_url,
-                        "snippet": body_text[:320],
+                        "snippet": body_text[:340],
                         "site": "reddit.com",
                         "ts": created_utc,
                     })
@@ -1334,6 +1603,7 @@ async def query_reddit_search(query: str) -> List[Dict[str, Any]]:
 
 
 async def query_wikipedia_science(query: str) -> List[Dict[str, Any]]:
+    """Fetches Wikipedia search matches AND full lead extracts for deep niche & scientific grounding."""
     results = []
     try:
         async with httpx.AsyncClient(timeout=4.5, headers=BROWSER_HEADERS) as http:
@@ -1341,16 +1611,27 @@ async def query_wikipedia_science(query: str) -> List[Dict[str, Any]]:
             wiki_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&format=json&utf8=&srlimit=2"
             r = await http.get(wiki_url)
             if r.status_code == 200:
-                for item in r.json().get("query", {}).get("search", [])[:2]:
+                search_items = r.json().get("query", {}).get("search", [])[:2]
+                for item in search_items:
                     page_title = item.get("title", "")
-                    clean_snip = clean_html(item.get("snippet", ""), 320)
+                    clean_snip = clean_html(item.get("snippet", ""), 360)
                     if page_title:
+                        # Fetch deeper lead paragraph via REST summary API
+                        summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(page_title.replace(' ', '_'))}"
+                        try:
+                            sr = await http.get(summary_url)
+                            if sr.status_code == 200:
+                                extract = sr.json().get("extract", "")
+                                if extract:
+                                    clean_snip = extract[:600]
+                        except Exception:
+                            pass
                         results.append({
                             "title": f"Wikipedia: {page_title}",
                             "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(page_title.replace(' ', '_'))}",
                             "snippet": clean_snip,
                             "site": "en.wikipedia.org",
-                            "ts": 0.0,
+                            "ts": 0.5,
                         })
     except Exception:
         pass
@@ -1361,12 +1642,12 @@ async def query_ddg_lite(query: str) -> List[Dict[str, Any]]:
     results = []
     try:
         async with httpx.AsyncClient(timeout=4.5, follow_redirects=True, headers=BROWSER_HEADERS) as http:
-            res = await http.post("https://lite.duckduckgo.com/lite/", data={"q": query, "df": "m"})
+            res = await http.post("https://lite.duckduckgo.com/lite/", data={"q": query})
             if res.status_code == 200:
                 html_text = res.text
                 links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', html_text, re.IGNORECASE | re.DOTALL)
                 snippets = re.findall(r'<td[^>]+class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', html_text, re.IGNORECASE | re.DOTALL)
-                for i in range(min(len(links), len(snippets), 3)):
+                for i in range(min(len(links), len(snippets), 4)):
                     raw_url, raw_title = links[i]
                     if "uddg=" in raw_url:
                         parsed = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url).query)
@@ -1379,7 +1660,7 @@ async def query_ddg_lite(query: str) -> List[Dict[str, Any]]:
                         results.append({
                             "title": clean_title,
                             "url": url,
-                            "snippet": clean_snippet[:300],
+                            "snippet": clean_snippet[:340],
                             "site": urllib.parse.urlparse(url).netloc,
                             "ts": 1.0,
                         })
@@ -1388,7 +1669,13 @@ async def query_ddg_lite(query: str) -> List[Dict[str, Any]]:
     return results
 
 
-async def execute_python_rag(query: str, max_sources: int = 8, include_news: bool = True) -> List[Dict[str, Any]]:
+async def execute_python_rag(
+    query: str,
+    max_sources: int = 8,
+    include_news: bool = True,
+    deep_niche: bool = True,
+    crawl_count: int = 2,
+) -> List[Dict[str, Any]]:
     tasks = [
         query_aerospace_live_rss(query),
         query_reddit_search(query),
@@ -1397,6 +1684,12 @@ async def execute_python_rag(query: str, max_sources: int = 8, include_news: boo
     ]
     if include_news:
         tasks.insert(0, query_google_news_rss(query, recent_only=True))
+    if deep_niche:
+        tasks.extend([
+            query_arxiv_papers(query),
+            query_stackexchange_technical(query),
+            query_hackernews_algolia(query),
+        ])
 
     batches = await asyncio.gather(*tasks, return_exceptions=True)
     sources: List[Dict[str, Any]] = []
@@ -1416,7 +1709,7 @@ async def execute_python_rag(query: str, max_sources: int = 8, include_news: boo
                         sources.append({
                             "title": item.get("title", "Source"),
                             "url": item.get("url", ""),
-                            "snippet": item.get("content", "")[:320],
+                            "snippet": item.get("content", "")[:340],
                             "site": urllib.parse.urlparse(item.get("url", "")).netloc,
                             "ts": time_now_ts(),
                         })
@@ -1433,7 +1726,7 @@ async def execute_python_rag(query: str, max_sources: int = 8, include_news: boo
 
     unique_sources.sort(key=lambda x: x.get("ts", 0.0), reverse=True)
 
-    top_to_crawl = unique_sources[:2]
+    top_to_crawl = unique_sources[:crawl_count]
     if top_to_crawl:
         crawled_pages = await asyncio.gather(
             *(fetch_webpage_content(s["url"]) for s in top_to_crawl),
@@ -1445,10 +1738,6 @@ async def execute_python_rag(query: str, max_sources: int = 8, include_news: boo
                 unique_sources[idx]["url"] = crawled["url"]
 
     return unique_sources[:max_sources]
-
-
-def time_now_ts() -> float:
-    return datetime.now(timezone.utc).timestamp()
 
 
 # ---------------------------------------------------------------------------
@@ -1713,7 +2002,7 @@ async def history(
 
 
 # ---------------------------------------------------------------------------
-# CHAT ENDPOINT (CHRONOLOGICAL FACT CHECKING + FALSE-ALARM SAFETY OVERRIDE)
+# HYPER-TUNED CHAT ENDPOINT (OMNI-RAG + LIVE TELEMETRY + 2-PASS VERIFICATION)
 # ---------------------------------------------------------------------------
 @app.post("/chat")
 async def chat(
@@ -1769,7 +2058,7 @@ async def chat(
         if stem_or_coding_mode:
             blueprint_section = ""
             if user_plan in ("plus", "premium") and not is_followup_code_edit(messages, user_text):
-                ux_blueprint = generate_stem_architecture_blueprint(user_text)
+                ux_blueprint = generate_stem_architecture_blueprint(user_text, user_plan)
                 if ux_blueprint:
                     blueprint_section = (
                         f"\n\nTECHNICAL & MATHEMATICAL ARCHITECTURE BLUEPRINT:\n{ux_blueprint}\n"
@@ -1780,26 +2069,38 @@ async def chat(
                 "content": STEM_AND_ENGINEERING_DIRECTIVE + blueprint_section
             })
 
-        # Multi-Source Fact-Checking RAG (Parallel Execution Across Sub-Queries)
+        # 1. Live Real-Time Telemetry Injection (Crypto/Market Spot + Live Atmospheric Weather)
+        live_telemetry_block = await fetch_live_telemetry(user_text)
+        if live_telemetry_block:
+            messages.append({
+                "role": "system",
+                "content": live_telemetry_block
+            })
+
+        # 2. Omni-Source Web, News, ArXiv, StackExchange & Niche Knowledge RAG
         live_sources = []
         search_queries = [user_text]
         should_run_rag = not is_personal_or_account_query(user_text) and (
             not stem_or_coding_mode
             or bool(extract_urls(user_text))
             or any(w in lowered_text for w in [
-                "docs", "documentation", "latest", "2026", "search", "news",
+                "docs", "documentation", "latest", "2026", "2025", "search", "news",
                 "mission", "nasa", "spacex", "starship", "flight", "data",
-                "constant", "fact-check", "fact check", "this week", "today"
+                "constant", "fact-check", "fact check", "this week", "today",
+                "price", "current", "who", "when", "where", "history", "paper",
+                "arxiv", "library", "version", "release", "benchmark", "spec"
             ])
         )
 
         if should_run_rag:
             try:
-                max_src = 10 if user_plan == "premium" else 8
-                search_queries = generate_smart_search_queries(messages, user_text)
+                max_src = 14 if user_plan == "premium" else (10 if user_plan == "plus" else 6)
+                crawl_cnt = 4 if user_plan == "premium" else (3 if user_plan == "plus" else 2)
+                search_queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
+
                 urls_in_prompt = extract_urls(user_text)
                 for u in urls_in_prompt[:2]:
-                    page = await fetch_webpage_content(u)
+                    page = await fetch_webpage_content(u, max_chars=2400)
                     if page:
                         messages.append({
                             "role": "system",
@@ -1807,7 +2108,16 @@ async def chat(
                         })
 
                 query_batches = await asyncio.gather(
-                    *(execute_python_rag(q, max_sources=5, include_news=True) for q in search_queries),
+                    *(
+                        execute_python_rag(
+                            q,
+                            max_sources=6,
+                            include_news=True,
+                            deep_niche=True,
+                            crawl_count=crawl_cnt,
+                        )
+                        for q in search_queries
+                    ),
                     return_exceptions=True
                 )
                 seen_urls = set()
@@ -1822,24 +2132,25 @@ async def chat(
 
                 if live_sources:
                     formatted_sources = []
+                    excerpt_len = 600 if user_plan in ("plus", "premium") else 420
                     for idx, s in enumerate(live_sources[:max_src], 1):
                         snippet_or_body = s.get("content") or s.get("snippet", "")
                         formatted_sources.append(
                             f"[{idx}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\n"
-                            f"Excerpt: {snippet_or_body[:450]}"
+                            f"Excerpt: {snippet_or_body[:excerpt_len]}"
                         )
 
-                    rag_block = "MULTI-SOURCE LIVE WEB & NEWS FACT-CHECK INDEX (SORTED NEWEST FIRST):\n" + "\n\n".join(formatted_sources)
+                    rag_block = "MULTI-SOURCE LIVE WEB, ARXIV, STACKEXCHANGE & NEWS INDEX (SORTED NEWEST FIRST):\n" + "\n\n".join(formatted_sources)
                     messages.append({
                         "role": "system",
                         "content": (
                             f"{rag_block}\n\n"
                             "STRICT CHRONOLOGICAL FACT-CHECKING & CITATION DIRECTIVE:\n"
-                            "1. The sources above are sorted NEWEST-FIRST. Always report the highest/latest flight number (e.g., Starship Flight 14 over older flights) and the most recent dates from this week.\n"
-                            "2. ONLY report news events, dates, and mission names that explicitly appear in the sources above.\n"
+                            "1. The sources above are sorted NEWEST-FIRST. Always report the highest/latest flight or version number and the most recent dates.\n"
+                            "2. Cross-reference multiple sources to verify numbers, dates, and technical claims.\n"
                             "3. Cite each verified item using the exact URL from the index above: `[Article/Source Title](URL)`. NEVER fabricate generic homepage links like `[SpaceX Official Website](https://www.spacex.com)`.\n"
-                            "4. Format each news item as a clean bullet point (`• **Agency / Topic (Date):** Summary — [Source](URL)`). Do NOT use markdown tables.\n"
-                            "5. Answer ALL parts of the user's prompt (both news/fact-checking AND any math/physics/coding tasks requested)."
+                            "4. Format structured news or comparisons as clean bullet points (`• **Topic (Date):** Summary — [Source](URL)`). Do NOT use markdown tables.\n"
+                            "5. Answer ALL parts of the user's prompt completely."
                         )
                     })
             except Exception as rag_err:
@@ -1849,7 +2160,7 @@ async def chat(
             raw = call_llm_with_failover(
                 model=active_model,
                 messages=messages,
-                temperature=0.3,
+                temperature=0.25,
                 max_tokens=max_out_tokens,
             )
         except Exception as first_err:
@@ -1861,7 +2172,7 @@ async def chat(
                 extra_sources = await execute_python_rag(retry_query, max_sources=6)
                 if extra_sources:
                     formatted_sources = [
-                        f"- [{s['title']}]({s['url']}): {s.get('content', s.get('snippet', ''))[:400]}"
+                        f"- [{s['title']}]({s['url']}): {s.get('content', s.get('snippet', ''))[:450]}"
                         for s in extra_sources[:6]
                     ]
                     messages.append({
@@ -1877,7 +2188,7 @@ async def chat(
                 raw = call_llm_with_failover(
                     model=active_model,
                     messages=messages,
-                    temperature=0.3,
+                    temperature=0.25,
                     max_tokens=max_out_tokens,
                 )
             else:
@@ -1900,7 +2211,7 @@ async def chat(
                 reasoning_level = get_reasoning_effort_for_plan(user_plan)
                 fresh_system = (
                     f"Reasoning: {reasoning_level}\n"
-                    f"{SYSTEM_PROMPT}\n\n"
+                    f"{BASE_SYSTEM_PROMPT}\n\n"
                     f"TEMPORAL REALITY: Today is {now_str}.\n"
                     f"USER & SESSION CONTEXT:\n{user_and_chat_context_block(user, conv)}"
                     f"{src_text}\n\n"
@@ -1928,6 +2239,10 @@ async def chat(
                     raw = retry_raw
             except Exception as retry_err:
                 print(f"Fresh single-turn retry notice: {retry_err}")
+
+        # Premium Pass-2 Self-Verification if code fences were truncated or TODOs left behind
+        if user_plan == "premium" and needs_premium_self_audit(raw, stem_or_coding_mode):
+            raw = run_premium_self_audit_pass(user_text, raw)
 
         allow_intro = is_direct_chatgpt_greeting(user_text) or any(
             q in lowered_text for q in ["who are you", "what are you", "your name", "are you chatgpt"]
@@ -2007,7 +2322,7 @@ async def upload_image(
                         "type": "text",
                         "text": (
                             "Analyze this image thoroughly:\n"
-                            "1. If it contains code, terminal/console error logs, math equations, or diagrams, "
+                            "1. If it contains code, terminal/console error logs, math equations, schematics, or diagrams, "
                             "transcribe every line of visible code, formulas, exact error messages, and values.\n"
                             "2. If it is a UI design or website screenshot, describe the layout, components, colors, and typography in detail.\n"
                             "3. Otherwise, describe all important objects, text, setting, and details accurately."
@@ -2017,7 +2332,7 @@ async def upload_image(
                 ],
             }],
             temperature=0.2,
-            max_tokens=1500,
+            max_tokens=2000,
         ).strip()
 
         note = f"[User uploaded an image/screenshot]\nExtracted Image Details:\n{image_description}"
@@ -2040,7 +2355,7 @@ async def upload_image(
         raw = call_llm_with_failover(
             model=active_model,
             messages=messages,
-            temperature=0.3,
+            temperature=0.25,
             max_tokens=max_out_tokens,
         )
 
