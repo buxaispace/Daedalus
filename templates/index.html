@@ -1,0 +1,1815 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#050507" />
+  <title>Daedalus</title>
+
+  <!-- Transparent Galaxy Logo Favicon in Browser Tab -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cg transform='translate(100,100) rotate(-28)' fill='%23ffffff'%3E%3Cpath d='M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z'/%3E%3Cpath d='M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z'/%3E%3Cpath d='M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z'/%3E%3Cpath d='M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z'/%3E%3Cpath d='M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z'/%3E%3Ccircle cx='58' cy='-22' r='8'/%3E%3Ccircle cx='-58' cy='22' r='6.5'/%3E%3C/g%3E%3C/svg%3E" />
+
+  <style>
+    :root {
+      --bg: #050507;
+      --surface: #0c0c0f;
+      --elevated: #16161b;
+      --elevated-hover: #1f1f26;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f4f4f6;
+      --muted: #8e8e98;
+      --user-bubble: #1e1e24;
+      --accent: #ffffff;
+      --accent-text: #050507;
+      --indigo: #818cf8;
+      --green: #34d399;
+      --cashapp: #00d632;
+      --amber: #fbbf24;
+      --danger: #f87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+      -webkit-text-size-adjust: 100%;
+    }
+    body { 
+      display: flex; 
+      flex-direction: column; 
+      max-width: 960px; 
+      margin: 0 auto; 
+      transition: max-width 0.15s ease;
+    }
+
+    /* Custom Scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
+
+    /* Device screen sizing: stretched vs compact */
+    body.layout-stretched {
+      max-width: 100% !important;
+      width: 100%;
+      margin: 0 !important;
+    }
+    body.layout-compact {
+      max-width: 100% !important;
+      width: 100%;
+      margin: 0 auto !important;
+    }
+    body.layout-compact .msg { margin-bottom: 16px; }
+    body.layout-compact #chat { padding: 16px 12px; }
+
+    .logo-transparent {
+      mix-blend-mode: screen;
+      background: transparent !important;
+    }
+
+    /* -----------------------------------------------------------
+       AUTH SCREEN
+    ----------------------------------------------------------- */
+    #auth-screen {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background:
+        radial-gradient(circle 500px at 50% -10%, rgba(255, 255, 255, 0.07), transparent),
+        radial-gradient(circle 400px at 50% 110%, rgba(99, 102, 241, 0.05), transparent);
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 400px;
+      background: rgba(12, 12, 15, 0.85);
+      backdrop-filter: blur(20px);
+      border: 1px solid var(--border-strong);
+      border-radius: 24px;
+      padding: 38px 32px;
+      box-shadow: 0 30px 60px -15px rgba(0, 0, 0, 0.8);
+      text-align: center;
+    }
+    .auth-logo {
+      width: 58px;
+      height: 58px;
+      margin: 0 auto 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .auth-logo svg {
+      width: 100%;
+      height: 100%;
+      filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.25));
+    }
+    .auth-card h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .auth-card .sub {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin: 6px 0 26px;
+    }
+    #auth-form { text-align: left; }
+    .auth-card label {
+      display: block;
+      font-size: 0.78rem;
+      color: #a1a1aa;
+      margin-bottom: 6px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+    }
+    .auth-card input {
+      width: 100%;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      color: var(--text);
+      font-size: 0.95rem;
+      padding: 13px 15px;
+      margin-bottom: 16px;
+      outline: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .auth-card input:focus {
+      border-color: rgba(255, 255, 255, 0.45);
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+    }
+    .optional { font-weight: 400; color: #52525b; }
+    .btn-primary {
+      width: 100%;
+      background: var(--accent);
+      color: var(--accent-text);
+      border: none;
+      border-radius: 999px;
+      padding: 13px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+      margin-top: 8px;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-primary:active { transform: scale(0.99); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .auth-toggle {
+      text-align: center;
+      margin-top: 22px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .auth-toggle a {
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      margin-left: 4px;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .auth-error {
+      background: rgba(248, 113, 113, 0.1);
+      border: 1px solid rgba(248, 113, 113, 0.3);
+      color: var(--danger);
+      font-size: 0.84rem;
+      padding: 11px 14px;
+      border-radius: 12px;
+      margin-bottom: 16px;
+      display: none;
+      text-align: left;
+    }
+    .reg-only { display: none; }
+
+    /* -----------------------------------------------------------
+       CHAT WORKSPACE
+    ----------------------------------------------------------- */
+    #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; }
+    .chat-body { display: flex; flex: 1; min-height: 0; }
+
+    #sidebar {
+      width: 265px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .sidebar-top {
+      padding: 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+    #new-chat-btn {
+      flex: 1;
+      background: var(--elevated);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.15s ease;
+    }
+    #new-chat-btn:hover { background: var(--elevated-hover); }
+    #conv-list { flex: 1; overflow-y: auto; padding: 10px 8px; }
+    .conv-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.86rem;
+      margin-bottom: 3px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .conv-item:hover, .conv-item.active {
+      background: var(--elevated);
+      color: var(--text);
+    }
+    .conv-item .title-text {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .conv-item .del {
+      background: none;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 1rem;
+      padding: 2px 6px;
+      opacity: 0;
+      border-radius: 6px;
+    }
+    .conv-item:hover .del { opacity: 1; }
+    .conv-item .del:hover { color: var(--danger); background: rgba(248, 113, 113, 0.1); }
+
+    /* Main Column & Header */
+    .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+    header {
+      background: rgba(5, 5, 7, 0.82);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      gap: 10px;
+      z-index: 10;
+    }
+    .header-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    #menu-btn {
+      display: none;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 1.05rem;
+    }
+    .brand-header {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+    }
+    .brand-header svg {
+      width: 26px;
+      height: 26px;
+    }
+    .badge {
+      background: var(--elevated);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      font-size: 0.62rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    #plan-badge {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      font-size: 0.65rem;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    /* Model Switcher Segmented Pill */
+    #model-tabs-wrap {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .model-tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 0.73rem;
+      font-weight: 600;
+      padding: 4px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .model-tab-btn.active {
+      background: var(--text);
+      color: var(--bg);
+    }
+    .model-tab-btn.locked {
+      opacity: 0.45;
+      cursor: pointer;
+    }
+    .model-tab-btn.locked:hover {
+      opacity: 0.85;
+      color: var(--amber);
+    }
+
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    #status { font-size: 0.74rem; color: var(--green); font-weight: 500; margin-right: 4px; }
+    #edit-name-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      font-size: 0.8rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 120px;
+      padding: 5px 8px;
+      border-radius: 8px;
+    }
+    #edit-name-btn:hover { color: var(--text); background: var(--elevated); border-color: var(--border); }
+    #user-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #logout-btn, #plans-btn {
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.75rem;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-weight: 500;
+      transition: background 0.15s ease;
+    }
+    #logout-btn:hover, #plans-btn:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
+
+    #verify-banner {
+      display: none;
+      background: #2e1605;
+      color: #fde68a;
+      padding: 10px 16px;
+      font-size: 0.85rem;
+      border-bottom: 1px solid #78350f;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    #verify-banner button {
+      background: #fbbf24;
+      color: #000;
+      border: none;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-weight: 600;
+      font-size: 0.78rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* -----------------------------------------------------------
+       CHAT MESSAGES, HEADINGS, MATH & CODE BLOCKS
+    ----------------------------------------------------------- */
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 20px;
+      -webkit-overflow-scrolling: touch;
+      background: var(--bg);
+    }
+    .msg {
+      max-width: 820px;
+      margin: 0 auto 24px;
+      animation: fadeIn 0.2s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+    .msg.user { align-items: flex-end; }
+    .msg.user .role {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+      padding-right: 4px;
+    }
+    .msg.user .body {
+      background: var(--user-bubble);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 12px 16px;
+      border-radius: 18px 18px 4px 18px;
+      max-width: 85%;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .msg.ai { align-items: flex-start; }
+    .msg.ai .role {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .msg.ai .role::before {
+      content: "";
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cg transform='translate(100,100) rotate(-28)' fill='%23ffffff'%3E%3Cpath d='M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z'/%3E%3Cpath d='M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z'/%3E%3Cpath d='M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z'/%3E%3Cpath d='M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z'/%3E%3Cpath d='M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z'/%3E%3Ccircle cx='58' cy='-22' r='8'/%3E%3Ccircle cx='-58' cy='22' r='6.5'/%3E%3C/g%3E%3C/svg%3E");
+      background-size: contain;
+      background-repeat: no-repeat;
+    }
+    .msg.ai .body {
+      color: #e4e4e7;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      word-break: break-word;
+      padding-left: 25px;
+      width: 100%;
+    }
+    .msg.system {
+      align-items: center;
+      text-align: center;
+    }
+    .msg.system .role { display: none; }
+    .msg.system .body {
+      font-size: 0.78rem;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 6px 14px;
+      border-radius: 999px;
+    }
+    .msg .sep { display: none; }
+
+    /* Styled Markdown Headings & Section Dividers inside AI responses */
+    .md-h1, .md-h2, .md-h3 {
+      color: #ffffff;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin: 14px 0 6px;
+      line-height: 1.35;
+      display: block;
+    }
+    .md-h1 { font-size: 1.15rem; }
+    .md-h2 { font-size: 1.05rem; }
+    .md-h3 { font-size: 0.96rem; color: #d4d4d8; }
+    .md-hr {
+      border: none;
+      border-top: 1px solid var(--border-strong);
+      margin: 14px 0;
+    }
+
+    /* Code Block Terminal Box + Copy Button */
+    .code-block-wrap {
+      margin: 12px 0;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #0d0d11;
+      border: 1px solid var(--border-strong);
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+      white-space: normal;
+    }
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 14px;
+      background: #16161d;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.74rem;
+      color: var(--muted);
+      font-family: "Inter", sans-serif;
+    }
+    .code-lang-label {
+      text-transform: lowercase;
+      font-weight: 600;
+      color: #a1a1aa;
+    }
+    .copy-code-btn {
+      background: transparent;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .copy-code-btn:hover {
+      background: var(--elevated-hover);
+    }
+    .code-block-pre {
+      margin: 0;
+      padding: 14px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      line-height: 1.55;
+      color: #e4e4e7;
+      white-space: pre;
+    }
+    .inline-code {
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 0.86em;
+      background: rgba(255, 255, 255, 0.09);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #f4f4f6;
+    }
+
+    .chat-link {
+      color: var(--indigo);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      word-break: break-all;
+      font-weight: 500;
+      transition: color 0.15s ease;
+      cursor: pointer;
+    }
+    .chat-link:hover { color: #c7d2fe; }
+    .msg strong { color: #ffffff; font-weight: 600; }
+
+    /* -----------------------------------------------------------
+       FLOATING COMPOSER INPUT BAR
+    ----------------------------------------------------------- */
+    #input-bar {
+      background: linear-gradient(to top, var(--bg) 70%, transparent);
+      padding: 10px 20px 20px;
+      flex-shrink: 0;
+    }
+    .preview, .input-row {
+      max-width: 820px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .preview {
+      margin-bottom: 10px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 8px 12px;
+    }
+    .preview img { max-height: 52px; border-radius: 8px; }
+    .preview .meta { font-size: 0.78rem; color: var(--muted); flex: 1; }
+    .preview .remove { background: none; border: none; color: var(--danger); font-size: 1.2rem; cursor: pointer; }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 24px;
+      padding: 8px 10px 8px 12px;
+      box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.7);
+      transition: border-color 0.2s ease;
+    }
+    .input-row:focus-within {
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+    #message {
+      flex: 1;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      font-size: 0.95rem;
+      padding: 7px 6px;
+      resize: none;
+      max-height: 140px;
+      outline: none;
+      font-family: inherit;
+      line-height: 1.45;
+    }
+    #message::placeholder { color: var(--muted); }
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 1.2rem;
+      font-weight: 300;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background 0.15s ease;
+    }
+    .icon-btn:hover { background: rgba(255, 255, 255, 0.12); }
+    .icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    #file-input { display: none; }
+    .btn {
+      border: none;
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-weight: 600;
+      font-size: 0.82rem;
+      cursor: pointer;
+      flex-shrink: 0;
+      height: 36px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: opacity 0.15s ease, background 0.15s ease;
+    }
+    #send-btn {
+      background: var(--accent);
+      color: var(--accent-text);
+      padding: 0 16px;
+    }
+    #send-btn:hover { opacity: 0.9; }
+    #send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    #reset-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    #reset-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+
+    .typing { display: inline-flex; gap: 5px; padding: 8px 0 8px 25px; }
+    .typing span {
+      width: 6px;
+      height: 6px;
+      background: var(--text);
+      border-radius: 50%;
+      animation: bounce 1.2s infinite ease-in-out;
+    }
+    .typing span:nth-child(2) { animation-delay: 0.15s; }
+    .typing span:nth-child(3) { animation-delay: 0.3s; }
+    @keyframes bounce {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.35; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+
+    #sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(4px); z-index: 20; }
+
+    /* -----------------------------------------------------------
+       PLANS MODAL & CASH APP AUTO-CHECKOUT
+    ----------------------------------------------------------- */
+    #plans-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(8px);
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    #plans-modal.open { display: flex; }
+    .plans-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 24px;
+      padding: 28px;
+      max-width: 740px;
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.85);
+    }
+    .plans-card h2 { margin-bottom: 6px; font-size: 1.35rem; }
+    .plans-card .sub { color: var(--muted); margin-bottom: 22px; font-size: 0.9rem; }
+    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+    .plan-box {
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+      background: var(--elevated);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .plan-box h3 { font-size: 1.05rem; margin-bottom: 4px; }
+    .plan-box .price { font-size: 1.5rem; font-weight: 700; margin: 10px 0; }
+    .plan-box ul { list-style: none; font-size: 0.82rem; color: var(--muted); line-height: 1.7; margin-bottom: 18px; }
+    .plan-box button {
+      width: 100%;
+      padding: 11px;
+      border-radius: 999px;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+    .plan-box button:disabled { background: #27272a; color: var(--muted); cursor: not-allowed; opacity: 0.7; }
+
+    /* Cash App Checkout Step Box */
+    #cashapp-checkout-box {
+      display: none;
+      margin-top: 18px;
+      padding: 20px;
+      border-radius: 18px;
+      background: rgba(0, 214, 50, 0.06);
+      border: 1px solid rgba(0, 214, 50, 0.35);
+      text-align: center;
+    }
+    #cashapp-checkout-box h3 {
+      color: var(--cashapp);
+      font-size: 1.1rem;
+      margin-bottom: 6px;
+    }
+    #cashapp-checkout-box p {
+      font-size: 0.85rem;
+      color: #d4d4d8;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .code-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px dashed rgba(0, 214, 50, 0.6);
+      color: #fff;
+      font-family: monospace;
+      font-size: 1.05rem;
+      font-weight: 700;
+      padding: 8px 16px;
+      border-radius: 10px;
+      margin: 6px 0 14px;
+      cursor: pointer;
+    }
+    .cashapp-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 8px;
+    }
+    .btn-cashapp {
+      background: var(--cashapp);
+      color: #000;
+      font-weight: 700;
+      font-size: 0.9rem;
+      padding: 11px 20px;
+      border-radius: 999px;
+      border: none;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-cashapp:hover { opacity: 0.92; }
+    .btn-verify-now {
+      background: var(--elevated);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 11px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .btn-verify-now:hover { background: var(--elevated-hover); }
+    #cashapp-status-msg {
+      margin-top: 12px;
+      font-size: 0.8rem;
+      color: var(--amber);
+      font-weight: 500;
+    }
+
+    .plans-close {
+      margin-top: 18px;
+      width: 100%;
+      padding: 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .plans-close:hover { color: var(--text); border-color: var(--border-strong); }
+
+    @media (max-width: 720px) {
+      #menu-btn { display: flex; align-items: center; justify-content: center; }
+      #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
+      #sidebar.open { transform: translateX(0); }
+      #sidebar-overlay.open { display: block; }
+    }
+    @supports (padding: max(0px)) {
+      #input-bar { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+    }
+  </style>
+</head>
+<body>
+  <!-- ================= AUTH SCREEN ================= -->
+  <div id="auth-screen">
+    <div class="auth-card">
+      <div class="auth-logo">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+          <g transform="translate(100,100) rotate(-28)" fill="#ffffff">
+            <path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/>
+            <path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/>
+            <path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/>
+            <path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/>
+            <path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/>
+            <circle cx="58" cy="-22" r="8"/>
+            <circle cx="-58" cy="22" r="6.5"/>
+          </g>
+        </svg>
+      </div>
+      <h1>Daedalus</h1>
+      <p class="sub" id="auth-sub">Sign in to continue</p>
+      <div class="auth-error" id="auth-error"></div>
+      <form id="auth-form" onsubmit="return false;">
+        <div class="reg-only" id="name-field">
+          <label for="auth-name">What should Daedalus call you?</label>
+          <input type="text" id="auth-name" maxlength="100" placeholder="Your name" />
+        </div>
+        <label for="auth-email">Email</label>
+        <input type="email" id="auth-email" required placeholder="you@email.com" />
+        <label for="auth-password">Password</label>
+        <input type="password" id="auth-password" required minlength="6" placeholder="••••••••" />
+        <div class="reg-only" id="bday-field">
+          <label for="auth-birthday">Birthday <span class="optional">(optional)</span></label>
+          <input type="date" id="auth-birthday" />
+        </div>
+        <button type="button" class="btn-primary" id="auth-submit">Continue</button>
+      </form>
+      <div class="auth-toggle">
+        <span id="toggle-text">No account?</span>
+        <a id="toggle-link">Create one</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= CHAT SCREEN ================= -->
+  <div id="chat-screen">
+    <div id="verify-banner">
+      <span id="verify-text">Please verify your email to use Daedalus.</span>
+      <button type="button" id="resend-verify">Resend email</button>
+    </div>
+    <div id="sidebar-overlay"></div>
+    <div class="chat-body">
+      <aside id="sidebar">
+        <div class="sidebar-top">
+          <button type="button" id="new-chat-btn">+ New chat</button>
+        </div>
+        <div id="conv-list"></div>
+      </aside>
+      <div class="main-col">
+        <header>
+          <div class="header-left">
+            <button type="button" id="menu-btn">☰</button>
+            <div class="brand-header">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+                <g transform="translate(100,100) rotate(-28)" fill="#ffffff">
+                  <path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/>
+                  <path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/>
+                  <path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/>
+                  <path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/>
+                  <path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/>
+                  <circle cx="58" cy="-22" r="8"/>
+                  <circle cx="-58" cy="22" r="6.5"/>
+                </g>
+              </svg>
+              <span>Daedalus</span>
+              <span class="badge">web</span>
+            </div>
+            <button type="button" id="plan-badge">free</button>
+
+            <!-- Model Switcher Tabs (20b | 120b) -->
+            <div id="model-tabs-wrap">
+              <button type="button" class="model-tab-btn active" id="tab-20b" data-model="gpt-oss-20b">20b</button>
+              <button type="button" class="model-tab-btn locked" id="tab-120b" data-model="gpt-oss-120b" title="120b requires Plus or Premium">120b 🔒</button>
+            </div>
+          </div>
+          <div class="header-right">
+            <span id="status">Ready</span>
+            <button type="button" id="edit-name-btn"><span id="user-label"></span> <span>✎</span></button>
+            <button type="button" id="plans-btn">Plans</button>
+            <button type="button" id="logout-btn">Log out</button>
+          </div>
+        </header>
+        <div id="chat"></div>
+        <div id="input-bar">
+          <div class="preview" id="preview">
+            <img id="preview-img" alt="" />
+            <div class="meta" id="preview-meta"></div>
+            <button type="button" class="remove" id="remove-preview">×</button>
+          </div>
+          <div class="input-row">
+            <button type="button" class="icon-btn" id="cam-btn" title="Attach image/screenshot (Plus & Premium)">+</button>
+            <input type="file" id="file-input" accept="image/*" capture="environment" />
+            <textarea id="message" rows="1" placeholder="Ask Daedalus anything…"></textarea>
+            <button type="button" class="btn" id="reset-btn">Reset</button>
+            <button type="button" class="btn" id="send-btn">Send ↑</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= PLANS MODAL ================= -->
+  <div id="plans-modal">
+    <div class="plans-card">
+      <h2>Upgrade Your Plan</h2>
+      <p class="sub">Instant automated upgrades via Cash App.</p>
+      <div class="plans-grid">
+        <div class="plan-box">
+          <div>
+            <h3>Free</h3>
+            <div class="price">$0</div>
+            <ul>
+              <li>• gpt-oss-20b (Low reasoning)</li>
+              <li>• Real-time web search</li>
+              <li>• Multi-chat history</li>
+              <li>• No image/screenshot uploads</li>
+            </ul>
+          </div>
+          <button type="button" disabled id="btn-free">Current plan</button>
+        </div>
+        <div class="plan-box">
+          <div>
+            <h3>Plus</h3>
+            <div class="price">$4/mo</div>
+            <ul>
+              <li>• gpt-oss-120b & 20b (Medium reasoning)</li>
+              <li>• Vision-to-Code & Bug Fixer (Qwen 3.8)</li>
+              <li>• Pro Coding Mode & Docs RAG</li>
+              <li>• Auto cross-chat memory</li>
+            </ul>
+          </div>
+          <button type="button" id="btn-plus">Upgrade to Plus</button>
+        </div>
+        <div class="plan-box">
+          <div>
+            <h3>Premium</h3>
+            <div class="price">$8/mo</div>
+            <ul>
+              <li>• gpt-oss-120b & 20b (High reasoning)</li>
+              <li>• 2-Pass Self-Critique Coding Engine</li>
+              <li>• Vision-to-Code (High reasoning)</li>
+              <li>• Deep Research (6+ sources) & Auto-Memory</li>
+            </ul>
+          </div>
+          <button type="button" id="btn-premium">Upgrade to Premium</button>
+        </div>
+      </div>
+
+      <!-- Automated Cash App Checkout Box -->
+      <div id="cashapp-checkout-box">
+        <h3 id="cashapp-title">Send $4 on Cash App</h3>
+        <p>
+          Your payment note is <strong>pre-loaded in the link</strong> and <strong>auto-copied to your clipboard</strong>.<br/>
+          Keep this code in the Cash App <strong>"For"</strong> note so your account upgrades automatically:
+        </p>
+        <div class="code-pill" id="cashapp-code-pill" title="Click to copy code">DAED-0000 📋</div>
+        <div class="cashapp-actions">
+          <a href="#" target="_blank" rel="noopener noreferrer" class="btn-cashapp" id="cashapp-pay-link">
+            Open Cash App & Pay ↗
+          </a>
+          <button type="button" class="btn-verify-now" id="cashapp-verify-btn">
+            I Sent It — Verify Now
+          </button>
+        </div>
+        <div id="cashapp-status-msg">Auto-checking for your Cash App payment receipt...</div>
+      </div>
+
+      <button type="button" class="plans-close" id="plans-close">Close</button>
+    </div>
+  </div>
+
+  <script>
+    // -------------------------------------------------------------
+    // Device & Screen Detection (Stretched vs Compact Layout)
+    // -------------------------------------------------------------
+    function searchDeviceAndAdaptLayout() {
+      const width = window.innerWidth || document.documentElement.clientWidth || screen.width;
+      const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+      
+      if (width >= 1024 && !isMobileDevice) {
+        document.body.classList.add("layout-stretched");
+        document.body.classList.remove("layout-compact");
+      } else {
+        document.body.classList.add("layout-compact");
+        document.body.classList.remove("layout-stretched");
+      }
+    }
+
+    window.addEventListener("resize", searchDeviceAndAdaptLayout);
+    window.addEventListener("DOMContentLoaded", searchDeviceAndAdaptLayout);
+    searchDeviceAndAdaptLayout();
+
+    // -------------------------------------------------------------
+    // Code Block Copy Handler, Math Sanitizer & Markdown Formatter
+    // -------------------------------------------------------------
+    function escapeHtml(str) {
+      return (str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    window.copyCodeBlock = async function(btn) {
+      const wrap = btn.closest(".code-block-wrap");
+      if (!wrap) return;
+      const codeEl = wrap.querySelector("code");
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent);
+        const orig = btn.textContent;
+        btn.textContent = "Copied ✓";
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      } catch (e) {}
+    };
+
+    function cleanLatexAndArtifacts(str) {
+      if (!str) return "";
+      let s = str;
+      // Strip any accidental unprompted "not ChatGPT" opener from older saved messages
+      s = s.replace(
+        /^\s*(?:(?:Hello|Hi|Hey|Greetings)[!,\.]?\s*)?(?:I am|I'm|I’m)\s+Daedalus,\s*developed by AstroVectAI,\s*not ChatGPT[\.\!]?\s*(?:How can I help you[^\n\?\!]*[\?\!]?\s*)?(?:---\s*)?/i,
+        ""
+      );
+      // Strip leftover table-header bullets from older history
+      s = s.replace(/^[•\-\*]\s*Agency\s*—\s*Event\s*—\s*Date\s*—\s*Source\s*$/gim, "");
+      // Convert raw LaTeX delimiters \( ... \) and \[ ... \] into clean text
+      s = s.replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1");
+      s = s.replace(/\\\(\s*(.*?)\s*\\\)/g, "$1");
+      s = s.replace(/\\(?:text|mathrm|mathbf)\{([^}]*)\}/g, "$1");
+      s = s.replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1 / $2)");
+      s = s.replace(/\\sqrt\{([^}]*)\}/g, "√($1)");
+      s = s.replace(/\\,/g, "")
+           .replace(/\\;/g, " ")
+           .replace(/\\times/g, "×")
+           .replace(/\\cdot/g, "·")
+           .replace(/\\approx/g, "≈")
+           .replace(/\\pi/g, "π")
+           .replace(/\\mu/g, "μ")
+           .replace(/\\Delta/g, "Δ");
+      return s.trim();
+    }
+
+    function normalizeCodeFencesInBrowser(rawText) {
+      if (!rawText) return "";
+      let t = rawText.trim();
+
+      const fenceMatches = t.match(/```/g);
+      const fenceCount = fenceMatches ? fenceMatches.length : 0;
+      if (fenceCount % 2 === 1) {
+        return t + "\n```";
+      }
+
+      if (fenceCount >= 2) {
+        return rawText;
+      }
+
+      if (/^(?:<!DOCTYPE\s+html|<html\b|<head\b|<body\b|<style\b)/i.test(t)) {
+        return "```html\n" + t + "\n```";
+      }
+
+      const lines = t.split("\n");
+      if (lines.length >= 4) {
+        const firstLine = lines[0].trim();
+        if (/^(?:import\s+\w+|from\s+[\w\.]+\s+import\s+|def\s+\w+\s*\(|async\s+def\s+\w+\s*\(|class\s+\w+)/.test(firstLine)) {
+          return "```python\n" + t + "\n```";
+        }
+        if (/^(?:const\s+\w+|let\s+\w+|function\s+\w+|export\s+default)/.test(firstLine)) {
+          return "```javascript\n" + t + "\n```";
+        }
+      }
+
+      return rawText;
+    }
+
+    function formatLinksAndMarkdown(text) {
+      if (!text) return "";
+
+      let normalized = normalizeCodeFencesInBrowser(text);
+
+      // 1. Extract fenced ```code``` blocks so URLs/markdown inside code are never altered
+      const codeBlocks = [];
+      let processed = normalized.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, function(match, lang, codeContent) {
+        const idx = codeBlocks.length;
+        const cleanLang = (lang || "code").trim() || "code";
+        const escapedCode = escapeHtml(codeContent.replace(/\n$/, ""));
+        codeBlocks.push(
+          '<div class="code-block-wrap">' +
+            '<div class="code-block-header">' +
+              '<span class="code-lang-label">' + escapeHtml(cleanLang) + '</span>' +
+              '<button type="button" class="copy-code-btn" onclick="copyCodeBlock(this)">Copy code</button>' +
+            '</div>' +
+            '<pre class="code-block-pre"><code>' + escapedCode + '</code></pre>' +
+          '</div>'
+        );
+        return "@@CODEBLOCK_" + idx + "@@";
+      });
+
+      // 2. Clean LaTeX & legacy artifacts on non-code text
+      processed = cleanLatexAndArtifacts(processed);
+
+      // 3. Escape HTML on the remaining text
+      let escaped = escapeHtml(processed);
+
+      // 4. Horizontal dividers (---)
+      escaped = escaped.replace(/^\s*---\s*$/gm, '<hr class="md-hr" />');
+
+      // 5. Markdown Headings (###, ##, #)
+      escaped = escaped.replace(/^###\s+(.+)$/gm, '<span class="md-h3">$1</span>');
+      escaped = escaped.replace(/^##\s+(.+)$/gm, '<span class="md-h2">$1</span>');
+      escaped = escaped.replace(/^#\s+(.+)$/gm, '<span class="md-h1">$1</span>');
+
+      // 6. Inline `code`
+      escaped = escaped.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+
+      // 7. Convert Markdown Links: [Title](URL) -> Clickable <a> tag
+      escaped = escaped.replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+|\/[^\s\)]+)\)/g, function(match, title, url) {
+        return '<a href="' + url + '" target="_blank" rel="noopener noreferrer" class="chat-link">' + title + ' ↗</a>';
+      });
+
+      // 8. Convert remaining bare URLs
+      escaped = escaped.replace(/(^|[\s\n(])(https?:\/\/[^\s<)]+)/g, function(match, prefix, url) {
+        return prefix + '<a href="' + url + '" target="_blank" rel="noopener noreferrer" class="chat-link">' + url + ' ↗</a>';
+      });
+
+      // 9. Convert **bold** to <strong>
+      escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+      // 10. Collapse excessive blank lines
+      escaped = escaped.replace(/\n{3,}/g, "\n\n");
+
+      // 11. Restore fenced code blocks
+      escaped = escaped.replace(/@@CODEBLOCK_(\d+)@@/g, function(match, idx) {
+        return codeBlocks[parseInt(idx, 10)] || "";
+      });
+
+      return escaped;
+    }
+
+    // -------------------------------------------------------------
+    // DOM Elements & State
+    // -------------------------------------------------------------
+    const authScreen = document.getElementById("auth-screen");
+    const chatScreen = document.getElementById("chat-screen");
+    const authForm = document.getElementById("auth-form");
+    const authName = document.getElementById("auth-name");
+    const authEmail = document.getElementById("auth-email");
+    const authPassword = document.getElementById("auth-password");
+    const authBirthday = document.getElementById("auth-birthday");
+    const authSubmit = document.getElementById("auth-submit");
+    const authError = document.getElementById("auth-error");
+    const authSub = document.getElementById("auth-sub");
+    const toggleText = document.getElementById("toggle-text");
+    const toggleLink = document.getElementById("toggle-link");
+    const nameField = document.getElementById("name-field");
+    const bdayField = document.getElementById("bday-field");
+    const logoutBtn = document.getElementById("logout-btn");
+    const userLabel = document.getElementById("user-label");
+    const editNameBtn = document.getElementById("edit-name-btn");
+    const chatEl = document.getElementById("chat");
+    const msgInput = document.getElementById("message");
+    const sendBtn = document.getElementById("send-btn");
+    const resetBtn = document.getElementById("reset-btn");
+    const statusEl = document.getElementById("status");
+    const fileInput = document.getElementById("file-input");
+    const camBtn = document.getElementById("cam-btn");
+    const preview = document.getElementById("preview");
+    const previewImg = document.getElementById("preview-img");
+    const previewMeta = document.getElementById("preview-meta");
+    const removePreview = document.getElementById("remove-preview");
+    const convList = document.getElementById("conv-list");
+    const newChatBtn = document.getElementById("new-chat-btn");
+    const menuBtn = document.getElementById("menu-btn");
+    const sidebar = document.getElementById("sidebar");
+    const sidebarOverlay = document.getElementById("sidebar-overlay");
+    const verifyBanner = document.getElementById("verify-banner");
+    const resendVerify = document.getElementById("resend-verify");
+    const planBadge = document.getElementById("plan-badge");
+    const plansBtn = document.getElementById("plans-btn");
+    const plansModal = document.getElementById("plans-modal");
+    const plansClose = document.getElementById("plans-close");
+    const btnPlus = document.getElementById("btn-plus");
+    const btnPremium = document.getElementById("btn-premium");
+    const btnFree = document.getElementById("btn-free");
+
+    // Cash App Checkout Elements
+    const cashappBox = document.getElementById("cashapp-checkout-box");
+    const cashappTitle = document.getElementById("cashapp-title");
+    const cashappCodePill = document.getElementById("cashapp-code-pill");
+    const cashappPayLink = document.getElementById("cashapp-pay-link");
+    const cashappVerifyBtn = document.getElementById("cashapp-verify-btn");
+    const cashappStatusMsg = document.getElementById("cashapp-status-msg");
+
+    // Model Switcher Elements
+    const tab20b = document.getElementById("tab-20b");
+    const tab120b = document.getElementById("tab-120b");
+
+    let isRegister = false;
+    let selectedFile = null;
+    let currentConvId = null;
+    let userPlan = "free";
+    let emailVerified = true;
+    let canImages = false;
+    let selectedModel = localStorage.getItem("daedalus_selected_model") || "gpt-oss-20b";
+    let currentPaymentCode = "";
+    let cashappPollTimer = null;
+
+    function getToken() { return localStorage.getItem("nebula_token"); }
+    function setToken(t) { localStorage.setItem("nebula_token", t); }
+    function clearToken() {
+      localStorage.removeItem("nebula_token");
+      localStorage.removeItem("nebula_email");
+      localStorage.removeItem("nebula_name");
+      localStorage.removeItem("nebula_conv");
+    }
+    function authHeaders() {
+      const t = getToken();
+      return t ? { Authorization: "Bearer " + t } : {};
+    }
+    function showError(msg) { authError.textContent = msg; authError.style.display = "block"; }
+    function hideError() { authError.style.display = "none"; }
+    function showAuth() { authScreen.style.display = "flex"; chatScreen.style.display = "none"; }
+    function showChatUI(name) {
+      authScreen.style.display = "none";
+      chatScreen.style.display = "flex";
+      userLabel.textContent = name || localStorage.getItem("nebula_name") || "";
+    }
+    function setStatus(text, color) {
+      statusEl.textContent = text;
+      statusEl.style.color = color || "var(--green)";
+    }
+
+    function stopCashappPolling() {
+      if (cashappPollTimer) {
+        clearInterval(cashappPollTimer);
+        cashappPollTimer = null;
+      }
+    }
+
+    function applyPlanUI() {
+      planBadge.textContent = userPlan || "free";
+      canImages = userPlan === "plus" || userPlan === "premium";
+      camBtn.disabled = !canImages;
+      camBtn.title = canImages ? "Attach image or code screenshot" : "Image & screenshot uploads require Plus or Premium";
+      verifyBanner.style.display = emailVerified ? "none" : "flex";
+
+      const canSwitchModels = userPlan === "plus" || userPlan === "premium";
+
+      if (canSwitchModels) {
+        tab120b.classList.remove("locked");
+        tab120b.textContent = "120b";
+        tab120b.title = "Switch to gpt-oss-120b";
+        
+        if (!selectedModel || selectedModel === "gpt-oss-20b") {
+          selectedModel = localStorage.getItem("daedalus_selected_model") || "gpt-oss-120b";
+        }
+      } else {
+        selectedModel = "gpt-oss-20b";
+        tab120b.classList.add("locked");
+        tab120b.textContent = "120b 🔒";
+        tab120b.title = "gpt-oss-120b requires Plus or Premium. Click to upgrade.";
+      }
+
+      if (selectedModel === "gpt-oss-120b" && canSwitchModels) {
+        tab120b.classList.add("active");
+        tab20b.classList.remove("active");
+      } else {
+        tab20b.classList.add("active");
+        tab120b.classList.remove("active");
+      }
+
+      // Tier-specific Plan Buttons Logic
+      if (userPlan === "premium") {
+        btnFree.disabled = true;
+        btnFree.textContent = "You already have Premium";
+        btnPlus.disabled = true;
+        btnPlus.textContent = "You already have Premium";
+        btnPremium.disabled = true;
+        btnPremium.textContent = "Current plan";
+      } else if (userPlan === "plus") {
+        btnFree.disabled = true;
+        btnFree.textContent = "You already have Plus";
+        btnPlus.disabled = true;
+        btnPlus.textContent = "Current plan";
+        btnPremium.disabled = false;
+        btnPremium.textContent = "Upgrade to Premium";
+      } else {
+        btnFree.disabled = true;
+        btnFree.textContent = "Current plan";
+        btnPlus.disabled = false;
+        btnPlus.textContent = "Upgrade to Plus";
+        btnPremium.disabled = false;
+        btnPremium.textContent = "Upgrade to Premium";
+      }
+    }
+
+    tab20b.addEventListener("click", function () {
+      selectedModel = "gpt-oss-20b";
+      localStorage.setItem("daedalus_selected_model", selectedModel);
+      tab20b.classList.add("active");
+      tab120b.classList.remove("active");
+    });
+
+    tab120b.addEventListener("click", function () {
+      const canSwitch = userPlan === "plus" || userPlan === "premium";
+      if (!canSwitch) {
+        plansModal.classList.add("open");
+        return;
+      }
+      selectedModel = "gpt-oss-120b";
+      localStorage.setItem("daedalus_selected_model", selectedModel);
+      tab120b.classList.add("active");
+      tab20b.classList.remove("active");
+    });
+
+    function addMessage(role, text) {
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      const roleLabel = role === "user" ? "You" : role === "ai" ? "Daedalus" : "System";
+      div.innerHTML = '<div class="role">' + roleLabel + '</div><div class="body"></div>' + (role === "ai" ? '<hr class="sep" />' : "");
+      
+      div.querySelector(".body").innerHTML = formatLinksAndMarkdown(text);
+      
+      chatEl.appendChild(div);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function showTyping() {
+      const div = document.createElement("div");
+      div.className = "msg ai"; div.id = "typing";
+      div.innerHTML = '<div class="role">Daedalus</div><div class="typing"><span></span><span></span><span></span></div>';
+      chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
+    }
+    function hideTyping() { const t = document.getElementById("typing"); if (t) t.remove(); }
+    function autoResize() {
+      msgInput.style.height = "auto";
+      msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px";
+    }
+    function clearPreview() {
+      selectedFile = null; fileInput.value = ""; preview.style.display = "none"; previewImg.src = "";
+    }
+    function closeSidebar() { sidebar.classList.remove("open"); sidebarOverlay.classList.remove("open"); }
+    function openSidebar() { sidebar.classList.add("open"); sidebarOverlay.classList.add("open"); }
+
+    function setRegisterMode(on) {
+      isRegister = on; hideError();
+      nameField.style.display = on ? "block" : "none";
+      bdayField.style.display = on ? "block" : "none";
+      authName.required = on;
+      if (on) {
+        authSub.textContent = "Create your account";
+        authSubmit.textContent = "Create account";
+        toggleText.textContent = "Already have an account?";
+        toggleLink.textContent = "Sign in";
+      } else {
+        authSub.textContent = "Sign in to continue";
+        authSubmit.textContent = "Continue";
+        toggleText.textContent = "No account?";
+        toggleLink.textContent = "Create one";
+      }
+    }
+
+    toggleLink.addEventListener("click", function () { setRegisterMode(!isRegister); });
+    menuBtn.addEventListener("click", openSidebar);
+    sidebarOverlay.addEventListener("click", closeSidebar);
+    plansBtn.addEventListener("click", function () { plansModal.classList.add("open"); });
+    planBadge.addEventListener("click", function () { plansModal.classList.add("open"); });
+    plansClose.addEventListener("click", function () {
+      plansModal.classList.remove("open");
+      cashappBox.style.display = "none";
+      stopCashappPolling();
+    });
+
+    async function doAuth() {
+      hideError();
+      const email = authEmail.value.trim();
+      const password = authPassword.value;
+      if (!email || !password) { showError("Email and password required"); return; }
+      if (isRegister && !authName.value.trim()) { showError("Please enter a name"); return; }
+      const endpoint = isRegister ? "/register" : "/login";
+      authSubmit.disabled = true;
+      try {
+        const form = new FormData();
+        form.append("email", email);
+        form.append("password", password);
+        if (isRegister) {
+          form.append("display_name", authName.value.trim());
+          if (authBirthday.value) form.append("birthday", authBirthday.value);
+        }
+        const res = await fetch(endpoint, { method: "POST", body: form });
+        const text = await res.text();
+        let data;
+        try { data = JSON.parse(text); } catch (e) {
+          showError("Server error (" + res.status + "). Check Render logs."); return;
+        }
+        if (data.error) { showError(data.error); return; }
+        if (!data.token) { showError("No token returned"); return; }
+        setToken(data.token);
+        localStorage.setItem("nebula_email", data.email || "");
+        localStorage.setItem("nebula_name", data.display_name || "");
+        userPlan = data.plan || "free";
+        emailVerified = !!data.email_verified;
+        currentConvId = data.conversation_id || null;
+        if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
+        showChatUI(data.display_name);
+        applyPlanUI();
+        if (data.message) addMessage("system", data.message);
+        await refreshConversations();
+        await loadHistory();
+      } catch (err) {
+        showError("Network error: " + err.message);
+      } finally {
+        authSubmit.disabled = false;
+      }
+    }
+
+    authSubmit.addEventListener("click", function (e) { e.preventDefault(); doAuth(); });
+    authForm.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); doAuth(); }
+    });
+
+    logoutBtn.addEventListener("click", function () {
+      stopCashappPolling();
+      clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; showAuth();
+    });
+
+    resendVerify.addEventListener("click", async function () {
+      try {
+        const res = await fetch("/resend-verification", { method: "POST", headers: authHeaders() });
+        const data = await res.json();
+        if (data.email_verified || data.status === "auto_verified") {
+          emailVerified = true; applyPlanUI(); addMessage("system", "Email verified.");
+        } else if (data.status === "sent") {
+          addMessage("system", "Verification email sent. Check your inbox.");
+        } else if (data.error) alert(data.error);
+      } catch (e) { alert(e.message); }
+    });
+
+    editNameBtn.addEventListener("click", async function () {
+      const current = localStorage.getItem("nebula_name") || "";
+      const next = prompt("What should Daedalus call you?", current);
+      if (next === null) return;
+      const name = next.trim();
+      if (!name) { alert("Name can't be empty"); return; }
+      const form = new FormData();
+      form.append("display_name", name);
+      const res = await fetch("/update-profile", { method: "POST", headers: authHeaders(), body: form });
+      if (res.status === 401) { clearToken(); showAuth(); return; }
+      const data = await res.json();
+      if (data.error) { alert(data.error); return; }
+      localStorage.setItem("nebula_name", data.display_name);
+      userLabel.textContent = data.display_name;
+    });
+
+    // -------------------------------------------------------------
+    // Automated Cash App Checkout & Verification
+    // -------------------------------------------------------------
+    async function copyPaymentCode() {
+      if (!currentPaymentCode) return;
+      try {
+        await navigator.clipboard.writeText(currentPaymentCode);
+        cashappCodePill.textContent = currentPaymentCode + " ✓ Copied!";
+        setTimeout(() => {
+          cashappCodePill.textContent = currentPaymentCode + " 📋";
+        }, 2000);
+      } catch (e) {}
+    }
+
+    cashappCodePill.addEventListener("click", copyPaymentCode);
+    cashappPayLink.addEventListener("click", copyPaymentCode);
+
+    async function checkCashappVerification(manualClick) {
+      if (manualClick) {
+        cashappStatusMsg.textContent = "Checking for your Cash App payment receipt...";
+        cashappStatusMsg.style.color = "var(--amber)";
+        cashappVerifyBtn.disabled = true;
+      }
+      try {
+        const res = await fetch("/verify-cashapp", { method: "POST", headers: authHeaders() });
+        const data = await res.json();
+        if (data.verified && data.plan) {
+          stopCashappPolling();
+          userPlan = data.plan;
+          selectedModel = "gpt-oss-120b";
+          localStorage.setItem("daedalus_selected_model", selectedModel);
+          applyPlanUI();
+          cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
+          cashappStatusMsg.style.color = "var(--green)";
+          setTimeout(() => {
+            window.location.reload();
+          }, 1000);
+        } else if (manualClick) {
+          cashappStatusMsg.textContent = data.error || data.message || "Receipt not detected yet. Retrying automatically...";
+        }
+      } catch (e) {
+        if (manualClick) cashappStatusMsg.textContent = "Check error: " + e.message;
+      } finally {
+        if (manualClick) cashappVerifyBtn.disabled = false;
+      }
+    }
+
+    cashappVerifyBtn.addEventListener("click", function () {
+      checkCashappVerification(true);
+    });
+
+    async function startCheckout(plan) {
+      if (userPlan === "premium") return;
+      if (userPlan === "plus" && plan === "plus") return;
+      try {
+        const form = new FormData();
+        form.append("plan", plan);
+        const res = await fetch("/create-checkout", { method: "POST", headers: authHeaders(), body: form });
+        const data = await res.json();
+        if (data.error) { alert(data.error); return; }
+
+        currentPaymentCode = data.code || "";
+        cashappTitle.textContent = "Send $" + data.amount + " to " + data.cashtag + " (" + plan.toUpperCase() + ")";
+        cashappCodePill.textContent = currentPaymentCode + " 📋";
+        cashappPayLink.href = data.cashapp_url || "#";
+        cashappPayLink.textContent = "Pay $" + data.amount + " on Cash App ↗";
+        cashappStatusMsg.textContent = "Note auto-copied! Waiting for your Cash App payment...";
+        cashappStatusMsg.style.color = "var(--amber)";
+        cashappBox.style.display = "block";
+
+        // Auto-copy code to customer's clipboard immediately
+        copyPaymentCode();
+
+        // Start polling every 6 seconds while modal is open
+        stopCashappPolling();
+        cashappPollTimer = setInterval(function () {
+          checkCashappVerification(false);
+        }, 6000);
+      } catch (e) { alert(e.message); }
+    }
+    btnPlus.addEventListener("click", function () { startCheckout("plus"); });
+    btnPremium.addEventListener("click", function () { startCheckout("premium"); });
+
+    async function refreshConversations() {
+      try {
+        const res = await fetch("/conversations", { headers: authHeaders() });
+        if (res.status === 401) { clearToken(); showAuth(); return; }
+        const data = await res.json();
+        const list = data.conversations || [];
+        convList.innerHTML = "";
+        if (!currentConvId && list.length) {
+          currentConvId = list[0].id;
+          localStorage.setItem("nebula_conv", String(currentConvId));
+        }
+        list.forEach(function (c) {
+          const item = document.createElement("div");
+          item.className = "conv-item" + (c.id === currentConvId ? " active" : "");
+          item.innerHTML = '<span class="title-text"></span><button type="button" class="del">×</button>';
+          item.querySelector(".title-text").textContent = c.title || "New chat";
+          item.addEventListener("click", function (e) {
+            if (e.target.classList.contains("del")) return;
+            switchConversation(c.id);
+          });
+          item.querySelector(".del").addEventListener("click", function (e) {
+            e.stopPropagation(); deleteConversation(c.id);
+          });
+          convList.appendChild(item);
+        });
+      } catch (e) {}
+    }
+
+    async function switchConversation(id) {
+      currentConvId = id;
+      localStorage.setItem("nebula_conv", String(id));
+      closeSidebar();
+      await refreshConversations();
+      await loadHistory();
+    }
+
+    async function createConversation() {
+      if (!emailVerified) { alert("Verify your email first"); return; }
+      try {
+        const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
+        if (res.status === 401) { clearToken(); showAuth(); return; }
+        if (res.status === 403) { alert("Verify your email first"); return; }
+        const data = await res.json();
+        currentConvId = data.id;
+        localStorage.setItem("nebula_conv", String(data.id));
+        closeSidebar();
+        await refreshConversations();
+        chatEl.innerHTML = "";
+        addMessage("system", "System ready · Daedalus");
+      } catch (err) { addMessage("system", "Could not create chat: " + err.message); }
+    }
+
+    async function deleteConversation(id) {
+      if (!confirm("Delete this chat?")) return;
+      const res = await fetch("/conversations/" + id, { method: "DELETE", headers: authHeaders() });
+      if (res.status === 401) { clearToken(); showAuth(); return; }
+      const data = await res.json();
+      currentConvId = data.conversation_id;
+      localStorage.setItem("nebula_conv", String(currentConvId));
+      await refreshConversations();
+      await loadHistory();
+    }
+
+    newChatBtn.addEventListener("click", createConversation);
+
+    async function loadHistory() {
+      chatEl.innerHTML = "";
+      if (!currentConvId) { addMessage("system", "System ready · Daedalus"); return; }
+      try {
+        const res = await fetch("/history?conversation_id=" + currentConvId, { headers: authHeaders() });
+        if (res.status === 401) { clearToken(); showAuth(); return; }
+        const data = await res.json();
+        if (!data.messages || !data.messages.length) {
+          addMessage("system", "System ready · Daedalus"); return;
+        }
+        data.messages.forEach(function (m) {
+          addMessage(m.role === "assistant" ? "ai" : "user", m.content);
+        });
+      } catch (e) { addMessage("system", "System ready · Daedalus"); }
+    }
+
+    async function sendText() {
+      if (!emailVerified) { alert("Verify your email first"); return; }
+      const text = msgInput.value.trim();
+      if (!text && !selectedFile) return;
+      if (!currentConvId) await createConversation();
+      if (selectedFile) { await sendImage(text); return; }
+      addMessage("user", text);
+      msgInput.value = ""; autoResize();
+      setStatus("Thinking…", "var(--amber)"); showTyping(); sendBtn.disabled = true;
+      try {
+        const form = new FormData();
+        form.append("message", text);
+        form.append("conversation_id", currentConvId);
+        form.append("model", selectedModel);
+        const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form });
+        if (res.status === 401) { clearToken(); showAuth(); return; }
+        
+        const textResp = await res.text();
+        let data;
+        try {
+          data = JSON.parse(textResp);
+        } catch (parseErr) {
+          hideTyping();
+          addMessage("system", "Server error (" + res.status + "): Please try again.");
+          setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+          return;
+        }
+
+        hideTyping();
+        if (data.error) addMessage("system", "Error: " + data.error);
+        else { addMessage("ai", data.reply); if (data.title) refreshConversations(); }
+      } catch (err) {
+        hideTyping(); addMessage("system", "Network error: " + err.message);
+      }
+      setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+    }
+
+    async function sendImage(caption) {
+      if (!canImages) {
+        alert("Image & screenshot uploads require Plus ($4/mo) or Premium ($8/mo). Open Plans to upgrade.");
+        clearPreview(); return;
+      }
+      if (!currentConvId) await createConversation();
+      const label = caption ? "[Image] " + selectedFile.name + "\n" + caption : "[Image] " + selectedFile.name;
+      addMessage("user", label);
+      const form = new FormData();
+      form.append("file", selectedFile);
+      form.append("conversation_id", currentConvId);
+      form.append("model", selectedModel);
+      if (caption) form.append("caption", caption);
+      clearPreview(); msgInput.value = ""; autoResize();
+      setStatus("Uploading…", "var(--amber)"); showTyping(); sendBtn.disabled = true;
+      try {
+        const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form });
+        if (res.status === 401) { clearToken(); showAuth(); return; }
+        
+        const textResp = await res.text();
+        let data;
+        try {
+          data = JSON.parse(textResp);
+        } catch (parseErr) {
+          hideTyping();
+          addMessage("system", "Server error (" + res.status + "): Please try again.");
+          setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+          return;
+        }
+
+        hideTyping();
+        if (data.error) addMessage("system", "Error: " + data.error);
+        else { addMessage("ai", data.reply); if (data.title) refreshConversations(); }
+      } catch (err) {
+        hideTyping(); addMessage("system", "Network error: " + err.message);
+      }
+      setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+    }
+
+    async function resetChat() {
+      if (!currentConvId) return;
+      const form = new FormData();
+      form.append("conversation_id", currentConvId);
+      const res = await fetch("/reset", { method: "POST", headers: authHeaders(), body: form });
+      if (res.status === 401) { clearToken(); showAuth(); return; }
+      chatEl.innerHTML = "";
+      addMessage("system", "System ready · Daedalus");
+      refreshConversations();
+    }
+
+    sendBtn.addEventListener("click", sendText);
+    resetBtn.addEventListener("click", resetChat);
+    msgInput.addEventListener("input", autoResize);
+    msgInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); }
+    });
+    camBtn.addEventListener("click", function () {
+      if (!canImages) { alert("Image & screenshot uploads require Plus or Premium. Open Plans."); return; }
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", function () {
+      const file = fileInput.files[0];
+      if (!file) return;
+      selectedFile = file;
+      previewImg.src = URL.createObjectURL(file);
+      previewMeta.textContent = file.name + " · " + Math.round(file.size / 1024) + " KB";
+      preview.style.display = "flex";
+    });
+    removePreview.addEventListener("click", clearPreview);
+
+    (async function init() {
+      if (getToken()) {
+        try {
+          const res = await fetch("/me", { headers: authHeaders() });
+          if (res.ok) {
+            const data = await res.json();
+            localStorage.setItem("nebula_email", data.email);
+            localStorage.setItem("nebula_name", data.display_name || "");
+            userPlan = data.plan || "free";
+            emailVerified = !!data.email_verified;
+            const saved = localStorage.getItem("nebula_conv");
+            if (saved) currentConvId = parseInt(saved, 10);
+            showChatUI(data.display_name);
+            applyPlanUI();
+            await refreshConversations();
+            await loadHistory();
+            return;
+          }
+        } catch (e) {}
+        clearToken();
+      }
+      showAuth();
+    })();
+  </script>
+</body>
+</html>
