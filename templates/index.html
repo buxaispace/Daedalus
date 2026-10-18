@@ -402,7 +402,7 @@
         <span>Daedalus Live Interactive Sandbox</span>
         <button type="button" class="artifact-close-btn" id="artifact-close">Close Preview ×</button>
       </div>
-      <iframe id="artifact-iframe" sandbox="allow-scripts allow-forms allow-modals"></iframe>
+      <iframe id="artifact-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"></iframe>
     </div>
   </div>
 
@@ -505,10 +505,28 @@
       a.download = "daedalus_code." + ext; a.click();
     };
 
-    window.previewHtmlArtifact = function(btn) {
+   window.previewHtmlArtifact = function(btn) {
       const codeEl = btn.closest(".code-block-wrap")?.querySelector("code");
       if (!codeEl) return;
-      document.getElementById("artifact-iframe").srcdoc = codeEl.textContent;
+      const safetyShim = `<script>
+        window.addEventListener("error", function(e) {
+          let b = document.getElementById("__daed_err");
+          if (!b) {
+            b = document.createElement("div"); b.id = "__daed_err";
+            b.style = "position:fixed;bottom:8px;left:8px;right:8px;background:#2e0808;color:#fca5a5;border:1px solid #ef4444;padding:8px 12px;border-radius:8px;font:12px monospace;z-index:99999;";
+            document.body.appendChild(b);
+          }
+          b.textContent = "Runtime Notice: " + e.message + " (line " + e.lineno + ")";
+        });
+        window.addEventListener("load", function() {
+          setTimeout(function() { window.dispatchEvent(new Event("resize")); }, 60);
+          setTimeout(function() { window.dispatchEvent(new Event("resize")); }, 250);
+        });
+      <\/script>`;
+      const rawHtml = codeEl.textContent;
+      document.getElementById("artifact-iframe").srcdoc = rawHtml.includes("<head>")
+        ? rawHtml.replace("<head>", "<head>" + safetyShim)
+        : safetyShim + rawHtml;
       document.getElementById("artifact-modal").classList.add("open");
     };
 
