@@ -16,9 +16,9 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
-      height: 100%; background: var(--bg); color: var(--text);
+      height: 100%; height: 100dvh; background: var(--bg); color: var(--text);
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 15px; -webkit-font-smoothing: antialiased;
+      font-size: 15px; -webkit-font-smoothing: antialiased; overflow: hidden;
     }
     body { display: flex; flex-direction: column; max-width: 960px; margin: 0 auto; transition: max-width 0.15s ease; }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -32,52 +32,54 @@
     #auth-screen {
       flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px;
       background: radial-gradient(circle 500px at 50% -10%, rgba(255,255,255,0.07), transparent);
+      overflow-y: auto;
     }
     .auth-card {
-      width: 100%; max-width: 400px; background: rgba(12,12,15,0.85); backdrop-filter: blur(20px);
-      border: 1px solid var(--border-strong); border-radius: 24px; padding: 38px 32px;
-      box-shadow: 0 30px 60px -15px rgba(0,0,0,0.8); text-align: center;
+      width: 100%; max-width: 400px; background: rgba(12,12,15,0.88); backdrop-filter: blur(20px);
+      border: 1px solid var(--border-strong); border-radius: 24px; padding: 36px 30px;
+      box-shadow: 0 30px 60px -15px rgba(0,0,0,0.85); text-align: center;
     }
-    .auth-logo { width: 58px; height: 58px; margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; }
+    .auth-logo { width: 56px; height: 56px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; }
     .auth-logo svg { width: 100%; height: 100%; filter: drop-shadow(0 0 12px rgba(255,255,255,0.25)); }
     .auth-card h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
-    .auth-card .sub { color: var(--muted); font-size: 0.9rem; margin: 6px 0 26px; }
+    .auth-card .sub { color: var(--muted); font-size: 0.9rem; margin: 6px 0 24px; }
     #auth-form { text-align: left; }
     .auth-card label { display: block; font-size: 0.78rem; color: #a1a1aa; margin-bottom: 6px; font-weight: 500; }
     .auth-card input {
       width: 100%; background: var(--elevated); border: 1px solid var(--border); border-radius: 12px;
-      color: var(--text); font-size: 0.95rem; padding: 13px 15px; margin-bottom: 16px; outline: none;
+      color: var(--text); font-size: 0.95rem; padding: 12px 14px; margin-bottom: 14px; outline: none;
     }
     .auth-card input:focus { border-color: rgba(255,255,255,0.45); }
     .optional { font-weight: 400; color: #52525b; }
     .btn-primary {
       width: 100%; background: var(--accent); color: var(--accent-text); border: none;
-      border-radius: 999px; padding: 13px; font-weight: 600; font-size: 0.95rem; cursor: pointer; margin-top: 8px;
+      border-radius: 999px; padding: 13px; font-weight: 600; font-size: 0.95rem; cursor: pointer; margin-top: 6px;
     }
     .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-    .auth-toggle { text-align: center; margin-top: 22px; font-size: 0.88rem; color: var(--muted); }
+    .auth-toggle { text-align: center; margin-top: 20px; font-size: 0.88rem; color: var(--muted); }
     .auth-toggle a { color: var(--text); cursor: pointer; font-weight: 600; margin-left: 4px; text-decoration: underline; }
     .auth-error {
       background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.3); color: var(--danger);
-      font-size: 0.84rem; padding: 11px 14px; border-radius: 12px; margin-bottom: 16px; display: none; text-align: left;
+      font-size: 0.84rem; padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; display: none; text-align: left;
     }
     .reg-only { display: none; }
 
     #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; }
     .chat-body { display: flex; flex: 1; min-height: 0; }
     #sidebar {
-      width: 265px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
+      width: 260px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
       display: flex; flex-direction: column; transition: transform 0.22s ease;
     }
     .sidebar-top { padding: 14px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; }
     #new-chat-btn {
       flex: 1; background: var(--elevated); color: var(--text); border: 1px solid var(--border-strong);
-      border-radius: 12px; padding: 10px 14px; font-weight: 600; font-size: 0.85rem; cursor: pointer;
+      border-radius: 12px; padding: 10px 14px; font-weight: 600; font-size: 0.84rem; cursor: pointer;
     }
+    #new-chat-btn:hover { background: var(--elevated-hover); }
     #conv-list { flex: 1; overflow-y: auto; padding: 10px 8px; }
     .conv-item {
-      display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px;
-      cursor: pointer; color: var(--muted); font-size: 0.86rem; margin-bottom: 3px;
+      display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 10px;
+      cursor: pointer; color: var(--muted); font-size: 0.85rem; margin-bottom: 3px;
     }
     .conv-item:hover, .conv-item.active { background: var(--elevated); color: var(--text); }
     .conv-item .title-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -87,58 +89,63 @@
 
     .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
     header {
-      background: rgba(5,5,7,0.82); backdrop-filter: blur(16px); border-bottom: 1px solid var(--border);
-      padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 10;
+      background: rgba(5,5,7,0.85); backdrop-filter: blur(16px); border-bottom: 1px solid var(--border);
+      padding: 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 10;
     }
-    .header-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .header-left { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
     #menu-btn {
       display: none; background: var(--elevated); border: 1px solid var(--border); color: var(--text);
-      width: 36px; height: 36px; border-radius: 10px; cursor: pointer; font-size: 1.05rem;
+      width: 34px; height: 34px; border-radius: 10px; cursor: pointer; font-size: 1rem;
     }
-    .brand-header { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 1.05rem; }
-    .brand-header svg { width: 26px; height: 26px; }
+    .brand-header { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 1.02rem; }
+    .brand-header svg { width: 24px; height: 24px; }
     .badge {
       background: var(--elevated); color: var(--muted); border: 1px solid var(--border);
-      font-size: 0.62rem; padding: 2px 7px; border-radius: 999px; font-weight: 600; text-transform: uppercase;
+      font-size: 0.6rem; padding: 2px 7px; border-radius: 999px; font-weight: 600; text-transform: uppercase;
     }
     #plan-badge {
       background: rgba(255,255,255,0.08); color: var(--text); border: 1px solid var(--border-strong);
-      font-size: 0.65rem; padding: 3px 9px; border-radius: 999px; font-weight: 600; text-transform: uppercase; cursor: pointer;
+      font-size: 0.64rem; padding: 3px 9px; border-radius: 999px; font-weight: 600; text-transform: uppercase; cursor: pointer;
     }
     #model-tabs-wrap {
       display: inline-flex; background: var(--surface); border: 1px solid var(--border-strong);
       border-radius: 999px; padding: 3px; gap: 2px;
     }
     .model-tab-btn {
-      background: transparent; border: none; color: var(--muted); font-size: 0.73rem;
+      background: transparent; border: none; color: var(--muted); font-size: 0.72rem;
       font-weight: 600; padding: 4px 11px; border-radius: 999px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; transition: all 0.15s ease;
     }
+    .model-tab-btn svg { width: 11px; height: 11px; stroke: currentColor; stroke-width: 2.2; fill: none; }
     .model-tab-btn.active { background: var(--text); color: var(--bg); }
-    .model-tab-btn.locked { opacity: 0.45; cursor: pointer; }
+    .model-tab-btn.locked { opacity: 0.55; cursor: pointer; }
+    .model-tab-btn.locked:hover { opacity: 0.9; color: var(--amber); }
 
     .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    #status { font-size: 0.74rem; color: var(--green); font-weight: 500; }
+    #status { font-size: 0.73rem; color: var(--green); font-weight: 500; }
     #edit-name-btn {
-      background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.8rem;
-      cursor: pointer; display: flex; align-items: center; gap: 4px; max-width: 120px; padding: 5px 8px; border-radius: 8px;
+      background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.79rem;
+      cursor: pointer; display: flex; align-items: center; gap: 4px; max-width: 120px; padding: 4px 8px; border-radius: 8px;
     }
+    #edit-name-btn:hover { color: var(--text); background: var(--elevated); }
     #user-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #logout-btn, #plans-btn {
       background: var(--elevated); border: 1px solid var(--border); color: var(--text);
-      font-size: 0.75rem; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 500;
+      font-size: 0.74rem; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 500;
     }
+    #logout-btn:hover, #plans-btn:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
     #verify-banner {
-      display: none; background: #2e1605; color: #fde68a; padding: 10px 16px; font-size: 0.85rem;
+      display: none; background: #2e1605; color: #fde68a; padding: 10px 16px; font-size: 0.84rem;
       border-bottom: 1px solid #78350f; align-items: center; justify-content: space-between; gap: 12px;
     }
     #verify-banner button {
       background: #fbbf24; color: #000; border: none; border-radius: 999px; padding: 6px 12px; font-weight: 600; cursor: pointer;
     }
 
-    #chat { flex: 1; overflow-y: auto; padding: 28px 20px; background: var(--bg); }
-    .msg { max-width: 820px; margin: 0 auto 24px; display: flex; flex-direction: column; }
+    #chat { flex: 1; overflow-y: auto; padding: 26px 20px; background: var(--bg); scroll-behavior: smooth; }
+    .msg { max-width: 820px; margin: 0 auto 22px; display: flex; flex-direction: column; }
     .msg.user { align-items: flex-end; }
-    .msg.user .role { font-size: 0.72rem; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+    .msg.user .role { font-size: 0.71rem; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
     .msg.user .body {
       background: var(--user-bubble); border: 1px solid var(--border); color: var(--text);
       padding: 12px 16px; border-radius: 18px 18px 4px 18px; max-width: 85%; line-height: 1.55;
@@ -153,17 +160,35 @@
     }
     .trace-hud { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px 25px; }
     .trace-pill {
-      font-size: 0.69rem; font-weight: 600; color: #a7f3d0; background: rgba(52,211,153,0.08);
-      border: 1px solid rgba(52,211,153,0.25); padding: 3px 9px; border-radius: 999px;
+      font-size: 0.68rem; font-weight: 600; color: #a7f3d0; background: rgba(52,211,153,0.08);
+      border: 1px solid rgba(52,211,153,0.24); padding: 3px 9px; border-radius: 999px;
+    }
+    .trace-pill.upsell {
+      color: #fde68a; background: rgba(251,191,36,0.08); border-color: rgba(251,191,36,0.28); cursor: pointer;
     }
     .msg.ai .body { color: #e4e4e7; line-height: 1.65; white-space: pre-wrap; word-break: break-word; padding-left: 25px; width: 100%; }
     .msg.system { align-items: center; text-align: center; }
     .msg.system .role { display: none; }
     .msg.system .body {
-      font-size: 0.78rem; color: var(--muted); background: var(--surface);
+      font-size: 0.77rem; color: var(--muted); background: var(--surface);
       border: 1px solid var(--border); padding: 6px 14px; border-radius: 999px;
     }
-    .msg .sep { display: none; }
+
+    /* Quick-Start Empty State Grid (Pure Vector SVGs, Zero Emojis) */
+    .starter-grid {
+      max-width: 780px; margin: 18px auto 8px; display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px;
+    }
+    .starter-card {
+      background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px;
+      padding: 13px 15px; cursor: pointer; text-align: left; transition: background 0.15s ease, border-color 0.15s ease;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .starter-card:hover { background: var(--elevated); border-color: rgba(255,255,255,0.28); }
+    .starter-card-head { display: flex; align-items: center; gap: 7px; font-size: 0.8rem; font-weight: 700; color: var(--text); }
+    .starter-card-head svg { width: 15px; height: 15px; stroke: var(--indigo); stroke-width: 2; fill: none; flex-shrink: 0; }
+    .starter-card p { font-size: 0.76rem; color: var(--muted); line-height: 1.4; }
+
     .md-h1, .md-h2, .md-h3 { color: #fff; font-weight: 700; margin: 14px 0 6px; display: block; }
     .md-h1 { font-size: 1.15rem; } .md-h2 { font-size: 1.05rem; } .md-h3 { font-size: 0.96rem; color: #d4d4d8; }
     .md-hr { border: none; border-top: 1px solid var(--border-strong); margin: 14px 0; }
@@ -173,59 +198,61 @@
       border: 1px solid var(--border-strong); font-family: "JetBrains Mono", Consolas, monospace; white-space: normal;
     }
     .code-block-header {
-      display: flex; align-items: center; justify-content: space-between; padding: 7px 12px;
-      background: #16161d; border-bottom: 1px solid var(--border); font-size: 0.74rem; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between; padding: 6px 12px;
+      background: #16161d; border-bottom: 1px solid var(--border); font-size: 0.73rem; color: var(--muted); gap: 8px; flex-wrap: wrap;
     }
     .code-lang-label { text-transform: lowercase; font-weight: 700; color: #a1a1aa; }
     .code-actions { display: flex; align-items: center; gap: 6px; }
     .copy-code-btn, .run-code-btn, .dl-code-btn {
       background: transparent; border: 1px solid var(--border-strong); color: var(--text);
-      font-size: 0.71rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+      font-size: 0.7rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; cursor: pointer;
     }
     .run-code-btn { background: rgba(52,211,153,0.12); border-color: rgba(52,211,153,0.4); color: var(--green); }
-    .code-block-pre { margin: 0; padding: 14px; overflow-x: auto; font-size: 0.85rem; line-height: 1.55; color: #e4e4e7; white-space: pre; }
+    .code-block-pre { margin: 0; padding: 14px; overflow-x: auto; font-size: 0.84rem; line-height: 1.55; color: #e4e4e7; white-space: pre; }
     .wasm-output-box {
       display: none; background: #070709; border-top: 1px solid var(--border-strong); padding: 11px 14px;
-      font-size: 0.81rem; color: #34d399; white-space: pre-wrap; max-height: 260px; overflow-y: auto;
+      font-size: 0.8rem; color: #34d399; white-space: pre-wrap; max-height: 260px; overflow-y: auto;
     }
     .inline-code { font-family: monospace; font-size: 0.86em; background: rgba(255,255,255,0.09); padding: 2px 6px; border-radius: 5px; }
     .chat-link { color: var(--indigo); text-decoration: underline; word-break: break-all; font-weight: 500; }
     .msg strong { color: #fff; font-weight: 600; }
 
-    #input-bar { background: linear-gradient(to top, var(--bg) 70%, transparent); padding: 10px 20px 20px; }
+    #input-bar { background: linear-gradient(to top, var(--bg) 75%, transparent); padding: 8px 18px 16px; flex-shrink: 0; }
     .preview, .input-row { max-width: 820px; margin-left: auto; margin-right: auto; }
     .preview {
       margin-bottom: 10px; display: none; align-items: center; gap: 10px; background: var(--elevated);
       border: 1px solid var(--border-strong); border-radius: 14px; padding: 8px 12px;
     }
-    .preview img { max-height: 52px; border-radius: 8px; }
+    .preview img { max-height: 50px; border-radius: 8px; }
     .file-badge-icon {
-      width: 40px; height: 40px; border-radius: 9px; background: rgba(129,140,248,0.15);
+      width: 38px; height: 38px; border-radius: 9px; background: rgba(129,140,248,0.15);
       border: 1px solid rgba(129,140,248,0.4); color: var(--indigo); display: none;
-      align-items: center; justify-content: center; font-family: monospace; font-weight: 700; font-size: 0.75rem;
+      align-items: center; justify-content: center; font-family: monospace; font-weight: 700; font-size: 0.72rem;
     }
     .preview .meta { font-size: 0.78rem; color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview .remove { background: none; border: none; color: var(--danger); font-size: 1.2rem; cursor: pointer; }
     .input-row {
       display: flex; gap: 8px; align-items: flex-end; background: var(--elevated);
-      border: 1px solid var(--border-strong); border-radius: 24px; padding: 8px 10px 8px 12px;
+      border: 1px solid var(--border-strong); border-radius: 24px; padding: 7px 10px 7px 12px;
     }
+    .input-row:focus-within, .input-row.dragover { border-color: rgba(255,255,255,0.42); }
     #message {
       flex: 1; background: transparent; border: none; color: var(--text); font-size: 0.95rem;
-      padding: 7px 6px; resize: none; max-height: 140px; outline: none; font-family: inherit;
+      padding: 7px 6px; resize: none; max-height: 135px; outline: none; font-family: inherit;
     }
     .icon-btn {
-      width: 36px; height: 36px; border-radius: 50%; background: rgba(255,255,255,0.06);
-      border: 1px solid var(--border); color: var(--text); font-size: 1.2rem; cursor: pointer;
+      width: 35px; height: 35px; border-radius: 50%; background: rgba(255,255,255,0.06);
+      border: 1px solid var(--border); color: var(--text); font-size: 1.15rem; cursor: pointer;
       display: flex; align-items: center; justify-content: center; flex-shrink: 0;
     }
-    .icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .icon-btn:hover { background: rgba(255,255,255,0.14); }
     #file-input { display: none; }
     .btn {
-      border: none; border-radius: 999px; padding: 8px 14px; font-weight: 600; font-size: 0.82rem;
-      cursor: pointer; height: 36px; display: inline-flex; align-items: center; justify-content: center;
+      border: none; border-radius: 999px; padding: 8px 14px; font-weight: 600; font-size: 0.81rem;
+      cursor: pointer; height: 35px; display: inline-flex; align-items: center; justify-content: center;
     }
     #send-btn { background: var(--accent); color: var(--accent-text); padding: 0 16px; }
+    #send-btn.stop-mode { background: rgba(248,113,113,0.18); color: var(--danger); border: 1px solid rgba(248,113,113,0.4); }
     #reset-btn { background: transparent; color: var(--muted); border: 1px solid var(--border); }
 
     .typing { display: inline-flex; gap: 5px; padding: 8px 0 8px 25px; }
@@ -244,23 +271,28 @@
       width: 100%; max-width: 1180px; height: 88vh; background: var(--surface);
       border: 1px solid var(--border-strong); border-radius: 20px; display: flex; flex-direction: column; overflow: hidden;
     }
-    .artifact-top { padding: 10px 16px; background: #141419; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .artifact-top { padding: 10px 16px; background: #141419; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 0.84rem; }
     .artifact-close-btn { background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text); padding: 5px 12px; border-radius: 8px; cursor: pointer; }
     #artifact-iframe { flex: 1; width: 100%; border: none; background: #fff; }
 
     #plans-modal {
-      display: none; position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,0.75);
-      backdrop-filter: blur(8px); align-items: center; justify-content: center; padding: 20px;
+      display: none; position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,0.78);
+      backdrop-filter: blur(8px); align-items: center; justify-content: center; padding: 18px;
     }
     #plans-modal.open { display: flex; }
     .plans-card {
       background: var(--surface); border: 1px solid var(--border-strong); border-radius: 24px;
-      padding: 28px; max-width: 760px; width: 100%; max-height: 90vh; overflow-y: auto;
+      padding: 26px; max-width: 780px; width: 100%; max-height: 90vh; overflow-y: auto;
     }
-    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-top: 16px; }
+    #plans-upsell-banner {
+      display: none; background: rgba(129,140,248,0.12); border: 1px solid rgba(129,140,248,0.35);
+      color: #c7d2fe; padding: 10px 14px; border-radius: 12px; font-size: 0.83rem; font-weight: 500; margin-bottom: 14px;
+    }
+    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 14px; margin-top: 14px; }
     .plan-box { border: 1px solid var(--border); border-radius: 18px; padding: 20px; background: var(--elevated); display: flex; flex-direction: column; justify-content: space-between; }
-    .plan-box .price { font-size: 1.5rem; font-weight: 700; margin: 10px 0; }
-    .plan-box ul { list-style: none; font-size: 0.81rem; color: var(--muted); line-height: 1.7; margin-bottom: 18px; }
+    .plan-box .price { font-size: 1.45rem; font-weight: 700; margin: 8px 0; }
+    .plan-box .price-sub { font-size: 0.74rem; color: var(--green); font-weight: 600; display: block; margin-top: 2px; }
+    .plan-box ul { list-style: none; font-size: 0.81rem; color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
     .plan-box button { width: 100%; padding: 11px; border-radius: 999px; border: none; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--accent-text); }
     .plan-box button:disabled { background: #27272a; color: var(--muted); cursor: not-allowed; }
     #cashapp-checkout-box {
@@ -268,13 +300,14 @@
       background: rgba(0,214,50,0.06); border: 1px solid rgba(0,214,50,0.35); text-align: center;
     }
     .code-pill {
-      display: inline-flex; background: var(--surface); border: 1px dashed rgba(0,214,50,0.6);
-      color: #fff; font-family: monospace; font-size: 1.05rem; font-weight: 700; padding: 8px 16px; border-radius: 10px; margin: 10px 0; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 1px dashed rgba(0,214,50,0.6);
+      color: #fff; font-family: monospace; font-size: 1.02rem; font-weight: 700; padding: 8px 16px; border-radius: 10px; margin: 10px 0; cursor: pointer;
     }
+    .code-pill svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; }
     .cashapp-actions { display: flex; gap: 10px; justify-content: center; margin-top: 8px; flex-wrap: wrap; }
-    .btn-cashapp { background: var(--cashapp); color: #000; font-weight: 700; padding: 11px 20px; border-radius: 999px; text-decoration: none; }
-    .btn-verify-now { background: var(--elevated); color: var(--text); border: 1px solid var(--border-strong); padding: 11px 18px; border-radius: 999px; cursor: pointer; }
-    .plans-close { margin-top: 18px; width: 100%; padding: 11px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
+    .btn-cashapp { background: var(--cashapp); color: #000; font-weight: 700; padding: 11px 20px; border-radius: 999px; text-decoration: none; font-size: 0.88rem; }
+    .btn-verify-now { background: var(--elevated); color: var(--text); border: 1px solid var(--border-strong); padding: 11px 18px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.84rem; }
+    .plans-close { margin-top: 16px; width: 100%; padding: 11px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
     @media (max-width: 720px) {
       #menu-btn { display: flex; align-items: center; justify-content: center; }
       #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
@@ -332,8 +365,8 @@
             </div>
             <button type="button" id="plan-badge">free</button>
             <div id="model-tabs-wrap">
-              <button type="button" class="model-tab-btn active" id="tab-20b" data-model="gpt-oss-20b">20b</button>
-              <button type="button" class="model-tab-btn locked" id="tab-120b" data-model="gpt-oss-120b">120b 🔒</button>
+              <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
+              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.1"></button>
             </div>
           </div>
           <div class="header-right">
@@ -354,7 +387,7 @@
           <div class="input-row" id="composer-row">
             <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
             <input type="file" id="file-input" accept="image/*,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip" />
-            <textarea id="message" rows="1" placeholder="Ask Daedalus anything or drop a code/ZIP file…"></textarea>
+            <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
             <button type="button" class="btn" id="reset-btn">Reset</button>
             <button type="button" class="btn" id="send-btn">Send ↑</button>
           </div>
@@ -366,8 +399,8 @@
   <div id="artifact-modal">
     <div class="artifact-window">
       <div class="artifact-top">
-        <span>⚡ Daedalus Live Interactive Sandbox</span>
-        <button type="button" class="artifact-close-btn" id="artifact-close">Close Preview ✕</button>
+        <span>Daedalus Live Interactive Sandbox</span>
+        <button type="button" class="artifact-close-btn" id="artifact-close">Close Preview ×</button>
       </div>
       <iframe id="artifact-iframe" sandbox="allow-scripts allow-forms allow-modals"></iframe>
     </div>
@@ -375,15 +408,16 @@
 
   <div id="plans-modal">
     <div class="plans-card">
+      <div id="plans-upsell-banner"></div>
       <h2>Upgrade Your Plan</h2>
-      <p class="sub">Instant automated upgrades via Cash App.</p>
-     <div class="plans-grid">
+      <p class="sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">30-day access · Instant automated upgrades via Cash App.</p>
+      <div class="plans-grid">
         <div class="plan-box">
           <div>
             <h3>Free</h3>
             <div class="price">$0</div>
             <ul>
-              <li>• Fast everyday AI</li>
+              <li>• Daedalus 1.0 (Fast everyday AI)</li>
               <li>• Basic live web search</li>
               <li>• Shorter, simple answers</li>
               <li>• No file or image uploads</li>
@@ -396,7 +430,7 @@
             <h3>Plus</h3>
             <div class="price">$4/mo</div>
             <ul>
-              <li>• Smarter Daedalus AI model</li>
+              <li>• Smarter Daedalus 1.1 & Daedalus Vision</li>
               <li>• Upload screenshots, photos & code files</li>
               <li>• 100% verified math & bug-checked code</li>
               <li>• Live news, stocks, crypto & weather</li>
@@ -407,11 +441,11 @@
         <div class="plan-box">
           <div>
             <h3>Premium</h3>
-            <div class="price">$8/mo</div>
+            <div class="price" id="premium-price-label">$8/mo</div>
             <ul>
-              <li>• Maximum AI intelligence & deep thinking</li>
+              <li>• Daedalus 1.1 (Max Deep-Thinking Mode)</li>
               <li>• Double-checks its own code & math for zero mistakes</li>
-              <li>• Deep research across the live web</li>
+              <li>• Deep research across the live web & science</li>
               <li>• Run Python & preview websites live in chat</li>
             </ul>
           </div>
@@ -419,9 +453,11 @@
         </div>
       </div>
       <div id="cashapp-checkout-box">
-        <h3 id="cashapp-title">Send $4 on Cash App</h3>
-        <p>Keep this code in the Cash App <strong>"For"</strong> note so your account upgrades automatically:</p>
-        <div class="code-pill" id="cashapp-code-pill">DAED-0000 📋</div>
+        <h3 id="cashapp-title" style="color:var(--cashapp);">Send $4 on Cash App</h3>
+        <p style="font-size:0.83rem;color:#d4d4d8;margin-top:6px;line-height:1.5;">
+          On mobile, tap the green button below. On PC, send to <strong id="cashapp-tag-label">$Cashtag</strong> on your phone and include this exact code in the Cash App <strong>"For"</strong> note:
+        </p>
+        <div class="code-pill" id="cashapp-code-pill" title="Click to copy code"></div>
         <div class="cashapp-actions">
           <a href="#" target="_blank" rel="noopener noreferrer" class="btn-cashapp" id="cashapp-pay-link">Open Cash App & Pay ↗</a>
           <button type="button" class="btn-verify-now" id="cashapp-verify-btn">I Sent It — Verify Now</button>
@@ -433,6 +469,9 @@
   </div>
 
   <script>
+    const SVG_LOCK = '<svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
+    const SVG_COPY = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+
     function searchDeviceAndAdaptLayout() {
       const width = window.innerWidth || document.documentElement.clientWidth || screen.width;
       const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -480,7 +519,7 @@
       const outBox = wrap?.querySelector(".wasm-output-box");
       if (!codeEl || !outBox) return;
       outBox.style.display = "block"; outBox.style.color = "#fbbf24";
-      outBox.textContent = "⚡ Loading in-browser Python WASM (Pyodide)...";
+      outBox.textContent = "▸ Loading in-browser Python engine (Pyodide)...";
       btn.disabled = true;
       try {
         if (!pyodideInstance) {
@@ -538,11 +577,11 @@
         const escapedCode = escapeHtml(codeContent.replace(/\n$/, ""));
         let extraBtns = "";
         if (cleanLang === "html" || cleanLang === "svg") {
-          extraBtns += '<button type="button" class="run-code-btn" onclick="previewHtmlArtifact(this)">▶ Run Live Preview</button>';
+          extraBtns += '<button type="button" class="run-code-btn" onclick="previewHtmlArtifact(this)">▸ Run Live Preview</button>';
         } else if (cleanLang === "python" || cleanLang === "py") {
-          extraBtns += '<button type="button" class="run-code-btn" onclick="runPythonWasm(this)">▶ Run Python</button>';
+          extraBtns += '<button type="button" class="run-code-btn" onclick="runPythonWasm(this)">▸ Run Python</button>';
         }
-        extraBtns += '<button type="button" class="dl-code-btn" onclick="downloadCodeBlock(this, \'' + escapeHtml(cleanLang) + '\')">⬇</button>';
+        extraBtns += '<button type="button" class="dl-code-btn" onclick="downloadCodeBlock(this, \'' + escapeHtml(cleanLang) + '\')" title="Download code">↓</button>';
         codeBlocks.push(
           '<div class="code-block-wrap"><div class="code-block-header"><span class="code-lang-label">' + escapeHtml(cleanLang) + '</span>' +
           '<div class="code-actions">' + extraBtns + '<button type="button" class="copy-code-btn" onclick="copyCodeBlock(this)">Copy code</button></div></div>' +
@@ -585,15 +624,18 @@
     const sidebarOverlay = document.getElementById("sidebar-overlay"), verifyBanner = document.getElementById("verify-banner");
     const resendVerify = document.getElementById("resend-verify"), planBadge = document.getElementById("plan-badge");
     const plansBtn = document.getElementById("plans-btn"), plansModal = document.getElementById("plans-modal");
+    const plansUpsellBanner = document.getElementById("plans-upsell-banner"), premiumPriceLabel = document.getElementById("premium-price-label");
     const plansClose = document.getElementById("plans-close"), btnPlus = document.getElementById("btn-plus");
     const btnPremium = document.getElementById("btn-premium"), btnFree = document.getElementById("btn-free");
     const cashappBox = document.getElementById("cashapp-checkout-box"), cashappTitle = document.getElementById("cashapp-title");
-    const cashappCodePill = document.getElementById("cashapp-code-pill"), cashappPayLink = document.getElementById("cashapp-pay-link");
-    const cashappVerifyBtn = document.getElementById("cashapp-verify-btn"), cashappStatusMsg = document.getElementById("cashapp-status-msg");
-    const tab20b = document.getElementById("tab-20b"), tab120b = document.getElementById("tab-120b");
+    const cashappTagLabel = document.getElementById("cashapp-tag-label"), cashappCodePill = document.getElementById("cashapp-code-pill");
+    const cashappPayLink = document.getElementById("cashapp-pay-link"), cashappVerifyBtn = document.getElementById("cashapp-verify-btn");
+    const cashappStatusMsg = document.getElementById("cashapp-status-msg");
+    const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1");
 
-    let isRegister = false, selectedFile = null, currentConvId = null, userPlan = "free", emailVerified = true, canUploads = false;
-    let selectedModel = localStorage.getItem("daedalus_selected_model") || "gpt-oss-20b", currentPaymentCode = "", cashappPollTimer = null;
+    let isRegister = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
+    let selectedModel = localStorage.getItem("daedalus_selected_model") || "daedalus-1.0", currentPaymentCode = "", cashappPollTimer = null;
+    let activeAbortCtrl = null;
 
     function getToken() { return localStorage.getItem("nebula_token"); }
     function setToken(t) { localStorage.setItem("nebula_token", t); }
@@ -606,57 +648,142 @@
     function setStatus(text, color) { statusEl.textContent = text; statusEl.style.color = color || "var(--green)"; }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
 
+    function openPlansWithUpsell(reasonText) {
+      if (reasonText) {
+        plansUpsellBanner.textContent = reasonText;
+        plansUpsellBanner.style.display = "block";
+      } else {
+        plansUpsellBanner.style.display = "none";
+      }
+      plansModal.classList.add("open");
+    }
+
     function applyPlanUI() {
       planBadge.textContent = userPlan || "free";
       canUploads = userPlan === "plus" || userPlan === "premium";
-      camBtn.disabled = !canUploads;
       verifyBanner.style.display = emailVerified ? "none" : "flex";
+
       if (canUploads) {
-        tab120b.classList.remove("locked");
-        tab120b.textContent = "120b";
-        if (localStorage.getItem("daedalus_manual_20b") === "true") {
-          selectedModel = "gpt-oss-20b";
+        tab11.classList.remove("locked");
+        tab11.innerHTML = "Daedalus 1.1";
+        if (localStorage.getItem("daedalus_manual_choice") === "1.0") {
+          selectedModel = "daedalus-1.0";
         } else {
-          selectedModel = "gpt-oss-120b";
-          localStorage.setItem("daedalus_selected_model", "gpt-oss-120b");
+          selectedModel = "daedalus-1.1";
         }
       } else {
-        selectedModel = "gpt-oss-20b";
-        tab120b.classList.add("locked");
-        tab120b.textContent = "120b 🔒";
+        selectedModel = "daedalus-1.0";
+        tab11.classList.add("locked");
+        tab11.innerHTML = "Daedalus 1.1 " + SVG_LOCK;
       }
-      tab120b.classList.toggle("active", selectedModel === "gpt-oss-120b" && canUploads);
-      tab20b.classList.toggle("active", !(selectedModel === "gpt-oss-120b" && canUploads));
-      btnPlus.disabled = userPlan === "plus" || userPlan === "premium";
-      btnPlus.textContent = userPlan === "plus" ? "Current plan" : (userPlan === "premium" ? "Included" : "Upgrade to Plus");
-      btnPremium.disabled = userPlan === "premium";
-      btnPremium.textContent = userPlan === "premium" ? "Current plan" : "Upgrade to Premium";
+
+      tab11.classList.toggle("active", selectedModel === "daedalus-1.1" && canUploads);
+      tab10.classList.toggle("active", !(selectedModel === "daedalus-1.1" && canUploads));
+
+      const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
+      if (userPlan === "premium") {
+        premiumPriceLabel.innerHTML = "$8/mo";
+        btnFree.disabled = true; btnFree.textContent = "Included";
+        btnPlus.disabled = true; btnPlus.textContent = "Included";
+        btnPremium.disabled = true; btnPremium.textContent = "Current plan" + daysSuffix;
+      } else if (userPlan === "plus") {
+        premiumPriceLabel.innerHTML = '+$4 upgrade <span class="price-sub">Pay just the $4 difference for your current month</span>';
+        btnFree.disabled = true; btnFree.textContent = "Included";
+        btnPlus.disabled = true; btnPlus.textContent = "Current plan" + daysSuffix;
+        btnPremium.disabled = false; btnPremium.textContent = "Upgrade to Premium ($4)";
+      } else {
+        premiumPriceLabel.innerHTML = "$8/mo";
+        btnFree.disabled = true; btnFree.textContent = "Current plan";
+        btnPlus.disabled = false; btnPlus.textContent = "Upgrade to Plus ($4)";
+        btnPremium.disabled = false; btnPremium.textContent = "Upgrade to Premium ($8)";
+      }
     }
 
-    tab20b.addEventListener("click", () => {
-      selectedModel = "gpt-oss-20b";
-      localStorage.setItem("daedalus_selected_model", "gpt-oss-20b");
-      localStorage.setItem("daedalus_manual_20b", "true");
+    tab10.addEventListener("click", () => {
+      selectedModel = "daedalus-1.0";
+      localStorage.setItem("daedalus_manual_choice", "1.0");
       applyPlanUI();
     });
-    tab120b.addEventListener("click", () => {
-      if (!canUploads) { plansModal.classList.add("open"); return; }
-      selectedModel = "gpt-oss-120b";
-      localStorage.setItem("daedalus_selected_model", "gpt-oss-120b");
-      localStorage.removeItem("daedalus_manual_20b");
+    tab11.addEventListener("click", () => {
+      if (!canUploads) {
+        openPlansWithUpsell("Unlock Daedalus 1.1 & Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
+        return;
+      }
+      selectedModel = "daedalus-1.1";
+      localStorage.setItem("daedalus_manual_choice", "1.1");
       applyPlanUI();
     });
 
-    function addMessage(role, text, traceItems) {
+    function renderStarterCards() {
+      const wrap = document.createElement("div");
+      wrap.className = "starter-grid"; wrap.id = "starter-grid";
+      const cards = [
+        {
+          title: "Orbital Physics & Space",
+          desc: "Calculate 600 km Sun-Synchronous Orbit inclination & latest SpaceX launch telemetry",
+          svg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+          prompt: "Calculate the exact orbital inclination (in degrees) and orbital period for a circular Sun-Synchronous Orbit (SSO) at 600 km altitude around Earth, and check the latest SpaceX Starship launch telemetry."
+        },
+        {
+          title: "Interactive 3D Simulation",
+          desc: "Build a playable 3D orbital gravity simulator in a single HTML file with Live Preview",
+          svg: '<svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+          prompt: "Build a complete, interactive 2D/3D satellite orbit & gravity slingshot simulator in a single self-contained HTML file using HTML5 Canvas with real-time velocity and altitude telemetry."
+        },
+        {
+          title: "Live Markets & Weather",
+          desc: "Fetch real-time Bitcoin, Solana & NVIDIA spot prices plus live Starbase weather",
+          svg: '<svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+          prompt: "Give me the live spot prices of Bitcoin, Solana, and NVIDIA stock right now, along with the current live weather in Cape Canaveral."
+        },
+        {
+          title: "Daedalus Vision & Code",
+          desc: "Upload or paste (Ctrl+V) any screenshot, photo, or .py/.rs/.zip codebase for analysis",
+          svg: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+          action: "upload"
+        }
+      ];
+      cards.forEach(c => {
+        const card = document.createElement("div");
+        card.className = "starter-card";
+        card.innerHTML = '<div class="starter-card-head">' + c.svg + '<span>' + escapeHtml(c.title) + '</span></div><p>' + escapeHtml(c.desc) + '</p>';
+        card.addEventListener("click", () => {
+          if (c.action === "upload") {
+            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4) or Premium ($8).");
+            else fileInput.click();
+          } else {
+            msgInput.value = c.prompt;
+            sendText();
+          }
+        });
+        wrap.appendChild(card);
+      });
+      chatEl.appendChild(wrap);
+    }
+
+    function addMessage(role, text, traceItems, scrollToStart) {
+      document.getElementById("starter-grid")?.remove();
       const div = document.createElement("div"); div.className = "msg " + role;
       const roleLabel = role === "user" ? "You" : role === "ai" ? "Daedalus" : "System";
       let traceHtml = "";
-      if (role === "ai" && Array.isArray(traceItems) && traceItems.length) {
-        traceHtml = '<div class="trace-hud">' + traceItems.map(t => '<span class="trace-pill">✓ ' + escapeHtml(t) + '</span>').join("") + '</div>';
+      if (role === "ai") {
+        let pills = [];
+        if (Array.isArray(traceItems) && traceItems.length) {
+          pills = traceItems.map(t => '<span class="trace-pill">✓ ' + escapeHtml(t) + '</span>');
+        }
+        if (userPlan === "free") {
+          pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) or Premium ($8) for Daedalus 1.1 Deep Reasoning & Daedalus Vision.\')">▸ Unlock Daedalus 1.1</span>');
+        }
+        if (pills.length) traceHtml = '<div class="trace-hud">' + pills.join("") + '</div>';
       }
       div.innerHTML = '<div class="role">' + roleLabel + '</div>' + traceHtml + '<div class="body"></div>';
       div.querySelector(".body").innerHTML = formatLinksAndMarkdown(text);
-      chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
+      chatEl.appendChild(div);
+      if (scrollToStart && role === "ai") {
+        div.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
     }
 
     function showTyping() {
@@ -665,7 +792,7 @@
       chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
-    function autoResize() { msgInput.style.height = "auto"; msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px"; }
+    function autoResize() { msgInput.style.height = "auto"; msgInput.style.height = Math.min(msgInput.scrollHeight, 130) + "px"; }
     function clearPreview() {
       selectedFile = null; fileInput.value = ""; preview.style.display = "none";
       previewImg.src = ""; previewImg.style.display = "none"; previewFileBadge.style.display = "none";
@@ -684,8 +811,8 @@
     });
     menuBtn.addEventListener("click", openSidebar);
     sidebarOverlay.addEventListener("click", closeSidebar);
-    plansBtn.addEventListener("click", () => plansModal.classList.add("open"));
-    planBadge.addEventListener("click", () => plansModal.classList.add("open"));
+    plansBtn.addEventListener("click", () => openPlansWithUpsell(""));
+    planBadge.addEventListener("click", () => openPlansWithUpsell(""));
     plansClose.addEventListener("click", () => { plansModal.classList.remove("open"); cashappBox.style.display = "none"; stopCashappPolling(); });
 
     async function doAuth() {
@@ -701,7 +828,7 @@
         const data = await res.json();
         if (data.error) { showError(data.error); return; }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
-        userPlan = data.plan || "free"; emailVerified = !!data.email_verified; currentConvId = data.conversation_id || null;
+        userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified; currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
         showChatUI(data.display_name); applyPlanUI();
         await refreshConversations(); await loadHistory();
@@ -727,27 +854,46 @@
       if (!data.error) { localStorage.setItem("nebula_name", data.display_name); userLabel.textContent = data.display_name; }
     });
 
+    function renderCodePill(codeText, copied) {
+      cashappCodePill.innerHTML = '<span>' + escapeHtml(codeText) + '</span>' + (copied ? ' <span style="color:var(--green);font-size:0.8rem;">✓ Copied</span>' : SVG_COPY);
+    }
+
     async function copyPaymentCode() {
       if (!currentPaymentCode) return;
-      try { await navigator.clipboard.writeText(currentPaymentCode); cashappCodePill.textContent = currentPaymentCode + " ✓ Copied!"; } catch (e) {}
+      try {
+        await navigator.clipboard.writeText(currentPaymentCode);
+        renderCodePill(currentPaymentCode, true);
+        setTimeout(() => renderCodePill(currentPaymentCode, false), 2000);
+      } catch (e) {}
     }
     cashappCodePill.addEventListener("click", copyPaymentCode);
     cashappPayLink.addEventListener("click", copyPaymentCode);
 
     async function checkCashappVerification(manual) {
-      if (manual) { cashappStatusMsg.textContent = "Checking receipt..."; cashappVerifyBtn.disabled = true; }
+      if (!currentPaymentCode) return;
+      if (manual) { cashappStatusMsg.textContent = "Checking for your Cash App payment receipt..."; cashappVerifyBtn.disabled = true; }
       try {
         const res = await fetch("/verify-cashapp", { method: "POST", headers: authHeaders() });
         const data = await res.json();
         if (data.verified && data.plan) {
-          stopCashappPolling(); userPlan = data.plan; selectedModel = "gpt-oss-120b";
-          localStorage.setItem("daedalus_selected_model", selectedModel); applyPlanUI();
-          cashappStatusMsg.textContent = "Verified! Refreshing...";
+          stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; selectedModel = "daedalus-1.1";
+          localStorage.setItem("daedalus_manual_choice", "1.1"); applyPlanUI();
+          cashappStatusMsg.style.color = "var(--green)";
+          cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
           setTimeout(() => window.location.reload(), 900);
-        } else if (manual) cashappStatusMsg.textContent = data.error || data.message || "Waiting for receipt...";
+        } else if (manual) {
+          cashappStatusMsg.textContent = data.error || data.message || "Waiting for receipt...";
+        }
       } catch (e) {} finally { if (manual) cashappVerifyBtn.disabled = false; }
     }
     cashappVerifyBtn.addEventListener("click", () => checkCashappVerification(true));
+
+    // Auto-verify immediately when mobile user switches back from Cash App to browser
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && currentPaymentCode && plansModal.classList.contains("open")) {
+        checkCashappVerification(false);
+      }
+    });
 
     async function startCheckout(plan) {
       const form = new FormData(); form.append("plan", plan);
@@ -755,9 +901,12 @@
       const data = await res.json();
       if (data.error) { alert(data.error); return; }
       currentPaymentCode = data.code || "";
-      cashappTitle.textContent = "Send $" + data.amount + " to " + data.cashtag + " (" + plan.toUpperCase() + ")";
-      cashappCodePill.textContent = currentPaymentCode + " 📋";
+      const titleSuffix = data.is_prorated_upgrade ? " (Plus → Premium $4 Upgrade)" : " (" + plan.toUpperCase() + " · 30 Days)";
+      cashappTitle.textContent = "Send $" + data.amount + " to " + data.cashtag + titleSuffix;
+      cashappTagLabel.textContent = data.cashtag;
+      renderCodePill(currentPaymentCode, false);
       cashappPayLink.href = data.cashapp_url || "#";
+      cashappPayLink.textContent = "Pay $" + data.amount + " on Cash App ↗";
       cashappBox.style.display = "block"; copyPaymentCode();
       stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
     }
@@ -773,9 +922,17 @@
       list.forEach(c => {
         const item = document.createElement("div");
         item.className = "conv-item" + (c.id === currentConvId ? " active" : "");
+        item.title = "Double-click to rename chat";
         item.innerHTML = '<span class="title-text"></span><button type="button" class="del">×</button>';
         item.querySelector(".title-text").textContent = c.title || "New chat";
         item.addEventListener("click", (e) => { if (!e.target.classList.contains("del")) { currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); closeSidebar(); refreshConversations(); loadHistory(); } });
+        item.addEventListener("dblclick", async () => {
+          const nextTitle = prompt("Rename chat:", c.title || "New chat");
+          if (!nextTitle || !nextTitle.trim()) return;
+          const f = new FormData(); f.append("title", nextTitle.trim());
+          await fetch("/conversations/" + c.id, { method: "PATCH", headers: authHeaders(), body: f });
+          refreshConversations();
+        });
         item.querySelector(".del").addEventListener("click", async (e) => {
           e.stopPropagation(); if (!confirm("Delete this chat?")) return;
           const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
@@ -790,23 +947,32 @@
       const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
       if (res.status !== 200) return;
       const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id));
-      closeSidebar(); await refreshConversations(); chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus");
+      closeSidebar(); await refreshConversations(); chatEl.innerHTML = "";
+      addMessage("system", "System ready · Daedalus");
+      renderStarterCards();
     }
     newChatBtn.addEventListener("click", createConversation);
 
     async function loadHistory() {
       chatEl.innerHTML = "";
-      if (!currentConvId) { addMessage("system", "System ready · Daedalus"); return; }
+      if (!currentConvId) { addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       const res = await fetch("/history?conversation_id=" + currentConvId, { headers: authHeaders() });
       if (res.status !== 200) return;
       const data = await res.json();
-      if (!data.messages || !data.messages.length) { addMessage("system", "System ready · Daedalus"); return; }
-      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content));
+      if (!data.messages || !data.messages.length) {
+        addMessage("system", "System ready · Daedalus");
+        renderStarterCards();
+        return;
+      }
+      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content, null, false));
     }
 
     function attachSelectedFile(file) {
       if (!file) return;
-      if (!canUploads) { alert("File, codebase & image uploads require Plus ($4/mo) or Premium ($8/mo). Open Plans."); return; }
+      if (!canUploads) {
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo) or Premium ($8/mo).");
+        return;
+      }
       selectedFile = file;
       const isImg = file.type && file.type.startsWith("image/");
       if (isImg) {
@@ -820,40 +986,71 @@
       preview.style.display = "flex";
     }
 
+    function setGeneratingState(isGenerating) {
+      if (isGenerating) {
+        sendBtn.textContent = "Stop ■";
+        sendBtn.classList.add("stop-mode");
+      } else {
+        activeAbortCtrl = null;
+        sendBtn.textContent = "Send ↑";
+        sendBtn.classList.remove("stop-mode");
+        setStatus("Ready", "var(--green)");
+      }
+    }
+
     async function sendText() {
+      if (activeAbortCtrl) {
+        activeAbortCtrl.abort();
+        hideTyping();
+        setGeneratingState(false);
+        return;
+      }
       if (!emailVerified) { alert("Verify your email first"); return; }
       const text = msgInput.value.trim();
       if (!text && !selectedFile) return;
       if (!currentConvId) await createConversation();
       if (selectedFile) { await sendUploadedFile(text); return; }
       addMessage("user", text); msgInput.value = ""; autoResize();
-      setStatus("Thinking…", "var(--amber)"); showTyping(); sendBtn.disabled = true;
+      setStatus("Thinking…", "var(--amber)"); showTyping();
+      activeAbortCtrl = new AbortController();
+      setGeneratingState(true);
       try {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", selectedModel);
-        const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form });
+        const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
         if (data.error) addMessage("system", "Error: " + data.error);
-        else { addMessage("ai", data.reply, data.trace); if (data.title) refreshConversations(); }
-      } catch (err) { hideTyping(); addMessage("system", "Network error: " + err.message); }
-      setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+        else { addMessage("ai", data.reply, data.trace, true); if (data.title) refreshConversations(); }
+      } catch (err) {
+        hideTyping();
+        if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
+      }
+      setGeneratingState(false); msgInput.focus();
     }
 
     async function sendUploadedFile(caption) {
-      if (!canUploads) { alert("Uploads require Plus or Premium."); clearPreview(); return; }
+      if (!canUploads) {
+        openPlansWithUpsell("File and image uploads require Plus ($4/mo) or Premium ($8/mo).");
+        clearPreview(); return;
+      }
       if (!currentConvId) await createConversation();
       const isImg = selectedFile.type && selectedFile.type.startsWith("image/");
       addMessage("user", (isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""));
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", selectedModel);
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
-      setStatus("Analyzing file…", "var(--amber)"); showTyping(); sendBtn.disabled = true;
+      setStatus("Analyzing…", "var(--amber)"); showTyping();
+      activeAbortCtrl = new AbortController();
+      setGeneratingState(true);
       try {
-        const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form });
+        const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
         if (data.error) addMessage("system", "Error: " + data.error);
-        else { addMessage("ai", data.reply, data.trace); if (data.title) refreshConversations(); }
-      } catch (err) { hideTyping(); addMessage("system", "Network error: " + err.message); }
-      setStatus("Ready", "var(--green)"); sendBtn.disabled = false; msgInput.focus();
+        else { addMessage("ai", data.reply, data.trace, true); if (data.title) refreshConversations(); }
+      } catch (err) {
+        hideTyping();
+        if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
+      }
+      setGeneratingState(false); msgInput.focus();
     }
 
     sendBtn.addEventListener("click", sendText);
@@ -861,11 +1058,32 @@
       if (!currentConvId) return;
       const form = new FormData(); form.append("conversation_id", currentConvId);
       await fetch("/reset", { method: "POST", headers: authHeaders(), body: form });
-      chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus"); refreshConversations();
+      chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus"); renderStarterCards(); refreshConversations();
     });
     msgInput.addEventListener("input", autoResize);
     msgInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
-    camBtn.addEventListener("click", () => { if (!canUploads) { plansModal.classList.add("open"); return; } fileInput.click(); });
+
+    // Clipboard Paste (Ctrl+V) Support for Screenshots
+    msgInput.addEventListener("paste", (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.indexOf("image") !== -1) {
+          e.preventDefault();
+          const f = items[i].getAsFile();
+          if (f) attachSelectedFile(new File([f], "clipboard_screenshot.png", { type: f.type || "image/png" }));
+          break;
+        }
+      }
+    });
+
+    camBtn.addEventListener("click", () => {
+      if (!canUploads) {
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo) or Premium ($8/mo).");
+        return;
+      }
+      fileInput.click();
+    });
     fileInput.addEventListener("change", () => attachSelectedFile(fileInput.files[0]));
     removePreview.addEventListener("click", clearPreview);
 
@@ -882,7 +1100,7 @@
           const res = await fetch("/me", { headers: authHeaders() });
           if (res.ok) {
             const data = await res.json();
-            userPlan = data.plan || "free"; emailVerified = !!data.email_verified;
+            userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified;
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             showChatUI(data.display_name); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
           }
