@@ -612,10 +612,18 @@
       camBtn.disabled = !canUploads;
       verifyBanner.style.display = emailVerified ? "none" : "flex";
       if (canUploads) {
-        tab120b.classList.remove("locked"); tab120b.textContent = "120b";
-        if (!selectedModel || selectedModel === "gpt-oss-20b") selectedModel = localStorage.getItem("daedalus_selected_model") || "gpt-oss-120b";
+        tab120b.classList.remove("locked");
+        tab120b.textContent = "120b";
+        if (localStorage.getItem("daedalus_manual_20b") === "true") {
+          selectedModel = "gpt-oss-20b";
+        } else {
+          selectedModel = "gpt-oss-120b";
+          localStorage.setItem("daedalus_selected_model", "gpt-oss-120b");
+        }
       } else {
-        selectedModel = "gpt-oss-20b"; tab120b.classList.add("locked"); tab120b.textContent = "120b 🔒";
+        selectedModel = "gpt-oss-20b";
+        tab120b.classList.add("locked");
+        tab120b.textContent = "120b 🔒";
       }
       tab120b.classList.toggle("active", selectedModel === "gpt-oss-120b" && canUploads);
       tab20b.classList.toggle("active", !(selectedModel === "gpt-oss-120b" && canUploads));
@@ -625,10 +633,18 @@
       btnPremium.textContent = userPlan === "premium" ? "Current plan" : "Upgrade to Premium";
     }
 
-    tab20b.addEventListener("click", () => { selectedModel = "gpt-oss-20b"; localStorage.setItem("daedalus_selected_model", selectedModel); applyPlanUI(); });
+    tab20b.addEventListener("click", () => {
+      selectedModel = "gpt-oss-20b";
+      localStorage.setItem("daedalus_selected_model", "gpt-oss-20b");
+      localStorage.setItem("daedalus_manual_20b", "true");
+      applyPlanUI();
+    });
     tab120b.addEventListener("click", () => {
       if (!canUploads) { plansModal.classList.add("open"); return; }
-      selectedModel = "gpt-oss-120b"; localStorage.setItem("daedalus_selected_model", selectedModel); applyPlanUI();
+      selectedModel = "gpt-oss-120b";
+      localStorage.setItem("daedalus_selected_model", "gpt-oss-120b");
+      localStorage.removeItem("daedalus_manual_20b");
+      applyPlanUI();
     });
 
     function addMessage(role, text, traceItems) {
