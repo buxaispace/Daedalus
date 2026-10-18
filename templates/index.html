@@ -505,28 +505,155 @@
       a.download = "daedalus_code." + ext; a.click();
     };
 
-   window.previewHtmlArtifact = function(btn) {
+window.previewHtmlArtifact = function(btn) {
       const codeEl = btn.closest(".code-block-wrap")?.querySelector("code");
       if (!codeEl) return;
-      const safetyShim = `<script>
-        window.addEventListener("error", function(e) {
-          let b = document.getElementById("__daed_err");
-          if (!b) {
-            b = document.createElement("div"); b.id = "__daed_err";
-            b.style = "position:fixed;bottom:8px;left:8px;right:8px;background:#2e0808;color:#fca5a5;border:1px solid #ef4444;padding:8px 12px;border-radius:8px;font:12px monospace;z-index:99999;";
-            document.body.appendChild(b);
-          }
-          b.textContent = "Runtime Notice: " + e.message + " (line " + e.lineno + ")";
-        });
-        window.addEventListener("load", function() {
-          setTimeout(function() { window.dispatchEvent(new Event("resize")); }, 60);
-          setTimeout(function() { window.dispatchEvent(new Event("resize")); }, 250);
-        });
+      const autoFillEngine = `<style>
+        html, body {
+          width: 100vw !important; height: 100vh !important;
+          margin: 0 !important; padding: 0 !important;
+          overflow: hidden !important; background: #050508 !important;
+        }
+        canvas {
+          display: block !important;
+          width: 100vw !important; height: 100vh !important;
+          cursor: grab;
+        }
+        canvas:active { cursor: grabbing; }
+        #__daed_cam_hud {
+          position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+          background: rgba(12,12,18,0.82); backdrop-filter: blur(12px);
+          border: 1px solid rgba(255,255,255,0.16); border-radius: 999px;
+          padding: 5px 12px; display: flex; align-items: center; gap: 8px;
+          color: #e4e4e7; font: 600 12px Inter, system-ui, sans-serif; z-index: 99998;
+          box-shadow: 0 10px 25px rgba(0,0,0,0.6); user-select: none;
+        }
+        #__daed_cam_hud button {
+          background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14);
+          color: #fff; border-radius: 999px; padding: 2px 9px; cursor: pointer; font: inherit;
+        }
+        #__daed_cam_hud button:hover { background: rgba(255,255,255,0.18); }
+      </style><script>
+        (function() {
+          window.__daedZoom = 0.78; // Default 78% zoom-out so outer planets like Jupiter never clip!
+          window.__daedPanX = 0;
+          window.__daedPanY = 0;
+
+          // Patch CanvasRenderingContext2D so every 2D simulation gets automatic Zoom, Pan & Fullscreen sizing
+          const origGetContext = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+            const ctx = origGetContext.call(this, type, attrs);
+            if (type === "2d" && ctx && !ctx.__daedPatched) {
+              ctx.__daedPatched = true;
+              const canvas = this;
+
+              function syncSize() {
+                if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
+                  canvas.width = window.innerWidth;
+                  canvas.height = window.innerHeight;
+                }
+              }
+              syncSize();
+              window.addEventListener("resize", syncSize);
+
+              // Wrap clearRect & fillRect(0,0,w,h) to apply camera zoom/pan automatically each frame
+              const origClearRect = ctx.clearRect.bind(ctx);
+              const origFillRect = ctx.fillRect.bind(ctx);
+              let inFrameTransform = false;
+
+              function applyCamTransform() {
+                if (inFrameTransform) { ctx.restore(); inFrameTransform = false; }
+                syncSize();
+                ctx.save();
+                inFrameTransform = true;
+                const cx = canvas.width / 2, cy = canvas.height / 2;
+                ctx.translate(cx + window.__daedPanX, cy + window.__daedPanY);
+                ctx.scale(window.__daedZoom, window.__daedZoom);
+                ctx.translate(-cx, -cy);
+              }
+
+              ctx.clearRect = function(x, y, w, h) {
+                if (x === 0 && y === 0 && w >= canvas.width * 0.8) {
+                  if (inFrameTransform) { ctx.restore(); inFrameTransform = false; }
+                  origClearRect(0, 0, canvas.width, canvas.height);
+                  applyCamTransform();
+                } else {
+                  origClearRect(x, y, w, h);
+                }
+              };
+
+              ctx.fillRect = function(x, y, w, h) {
+                if (x === 0 && y === 0 && w >= canvas.width * 0.8 && h >= canvas.height * 0.8) {
+                  if (inFrameTransform) { ctx.restore(); inFrameTransform = false; }
+                  origFillRect(0, 0, canvas.width, canvas.height);
+                  applyCamTransform();
+                } else {
+                  origFillRect(x, y, w, h);
+                }
+              };
+            }
+            return ctx;
+          };
+
+          window.addEventListener("DOMContentLoaded", function() {
+            // Convert any sidebars blocking the canvas into sleek floating glass panels
+            document.querySelectorAll("aside, #controls, .controls, #telemetry, .telemetry").forEach(function(el, i) {
+              el.style.position = "fixed";
+              el.style.top = "14px";
+              if (i === 0) el.style.left = "14px"; else el.style.right = "14px";
+              el.style.zIndex = "50";
+              el.style.maxHeight = "calc(100vh - 28px)";
+              el.style.overflowY = "auto";
+              el.style.background = "rgba(12, 12, 18, 0.78)";
+              el.style.backdropFilter = "blur(12px)";
+              el.style.borderRadius = "14px";
+              el.style.border = "1px solid rgba(255,255,255,0.14)";
+            });
+
+            // Add floating camera zoom/pan HUD at bottom center
+            const hud = document.createElement("div");
+            hud.id = "__daed_cam_hud";
+            hud.innerHTML = '<button type="button" id="__z_out">−</button><span id="__z_lbl">Zoom: 78% (Scroll / Drag)</span><button type="button" id="__z_in">+</button><button type="button" id="__z_fit">Reset Fit</button>';
+            document.body.appendChild(hud);
+
+            function updateLbl() {
+              const lbl = document.getElementById("__z_lbl");
+              if (lbl) lbl.textContent = "Zoom: " + Math.round(window.__daedZoom * 100) + "%";
+            }
+            document.getElementById("__z_out").onclick = function() { window.__daedZoom = Math.max(0.15, window.__daedZoom * 0.82); updateLbl(); };
+            document.getElementById("__z_in").onclick = function() { window.__daedZoom = Math.min(5.0, window.__daedZoom * 1.22); updateLbl(); };
+            document.getElementById("__z_fit").onclick = function() { window.__daedZoom = 0.75; window.__daedPanX = 0; window.__daedPanY = 0; updateLbl(); };
+
+            window.addEventListener("wheel", function(e) {
+              if (e.target && e.target.tagName === "CANVAS") {
+                e.preventDefault();
+                const factor = e.deltaY < 0 ? 1.12 : 0.89;
+                window.__daedZoom = Math.min(6.0, Math.max(0.1, window.__daedZoom * factor));
+                updateLbl();
+              }
+            }, { passive: false });
+
+            let dragging = false, sx = 0, sy = 0;
+            window.addEventListener("mousedown", function(e) {
+              if (e.target && e.target.tagName === "CANVAS") { dragging = true; sx = e.clientX - window.__daedPanX; sy = e.clientY - window.__daedPanY; }
+            });
+            window.addEventListener("mousemove", function(e) {
+              if (dragging) { window.__daedPanX = e.clientX - sx; window.__daedPanY = e.clientY - sy; }
+            });
+            window.addEventListener("mouseup", function() { dragging = false; });
+          });
+
+          window.addEventListener("load", function() {
+            [30, 120, 350].forEach(function(ms) {
+              setTimeout(function() { window.dispatchEvent(new Event("resize")); }, ms);
+            });
+          });
+        })();
       <\/script>`;
       const rawHtml = codeEl.textContent;
       document.getElementById("artifact-iframe").srcdoc = rawHtml.includes("<head>")
-        ? rawHtml.replace("<head>", "<head>" + safetyShim)
-        : safetyShim + rawHtml;
+        ? rawHtml.replace("<head>", "<head>" + autoFillEngine)
+        : autoFillEngine + rawHtml;
       document.getElementById("artifact-modal").classList.add("open");
     };
 
