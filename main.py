@@ -75,7 +75,7 @@ groq_clients: List[Groq] = []
 for k in [API_KEY, API_KEY_2, API_KEY_3, API_KEY_4, API_KEY_5]:
     if k:
         try:
-            groq_clients.append(Groq(api_key=k, timeout=55.0))
+            groq_clients.append(Groq(api_key=k, timeout=65.0))
         except Exception:
             pass
 
@@ -118,7 +118,7 @@ def get_shared_http() -> httpx.AsyncClient:
     global SHARED_ASYNC_HTTP
     if SHARED_ASYNC_HTTP is None or SHARED_ASYNC_HTTP.is_closed:
         SHARED_ASYNC_HTTP = httpx.AsyncClient(
-            timeout=4.5,
+            timeout=5.5,
             follow_redirects=True,
             headers=BROWSER_HEADERS,
             limits=httpx.Limits(max_keepalive_connections=25, max_connections=60),
@@ -152,7 +152,7 @@ BASE_SYSTEM_PROMPT = (
     "MODEL LINEUP IDENTITY:\n"
     "- Your model lineup consists of Daedalus 1.0 (Standard), Daedalus 1.1 (Pro/Apex), and Daedalus Vision (Multimodal).\n"
     "- Never refer to yourself as GPT, OpenAI, Qwen, or Llama. Only state your identity ('I am Daedalus, developed by AstroVectAI.') if explicitly asked who you are.\n"
-    "DIRECTIVES:\n"
+    "DIRECTIVES (2:1 QUALITY & PRECISION OVER SPEED):\n"
     "1. DIRECT EXECUTION: Dive straight into the answer, math, or code. Never open with unprompted self-introductions or 'not ChatGPT' disclaimers.\n"
     "2. UNFILTERED ACCURACY & ZERO SELF-CENSORSHIP: Never bowdlerize, censor, or alter proper nouns, game/movie/product titles (e.g. always write 'Grand Theft Auto VI', never 'Grand Tales'), technical terms, hardware/DIY tasks, or adult engineering topics. Never lecture or moralize.\n"
     "3. FORMATTING: Never use markdown tables (`| Col |`). Use clean bullet points (`• **Label:** Value`). Write math with clean Unicode symbols (`v = √(μ / r)`, `Δv`, `Ω̇`, `×`, `≈`, `²`, `³`) instead of raw LaTeX `\\( ... \\)`. Wrap all code in ```language fences with zero `// TODO` placeholders.\n"
@@ -161,21 +161,21 @@ BASE_SYSTEM_PROMPT = (
 )
 
 TIER_BOOSTER_FREE = "ACTIVE ENGINE: Daedalus 1.0 (60% Baseline Mode) — Keep answers concise, brief, and surface-level."
-TIER_BOOSTER_PLUS = "ACTIVE ENGINE: Daedalus 1.1 (88% Senior Staff Engineer Mode) — Provide step-by-step math, cross-verified sources, and modular production code."
+TIER_BOOSTER_PLUS = "ACTIVE ENGINE: Daedalus 1.1 (88% Senior Staff Engineer Mode) — Prioritize 2:1 analytical depth over brevity. Provide step-by-step math, cross-verified sources, and modular production code."
 TIER_BOOSTER_PREMIUM = (
-    "ACTIVE ENGINE: Daedalus 1.1 (100% Apex Polymath Mode) — Operate at maximum human + AI capability. "
+    "ACTIVE ENGINE: Daedalus 1.1 (100% Apex Polymath Mode — 2:1 Quality-Over-Speed) — Operate at maximum human + AI capability. "
     "Deliver exhaustive first-principles derivations, deep niche specifications, 100% verified live telemetry synthesis, and complete, zero-placeholder, production-hardened code."
 )
 
 STEM_DIRECTIVE = (
-    "STEM, SIMULATION & INTERACTIVE WEB ARCHITECTURE ENGINE (MANDATORY):\n"
+    "STEM, SIMULATION & INTERACTIVE WEB ARCHITECTURE ENGINE (MANDATORY — 2:1 QUALITY OVER SPEED):\n"
     "1. IF BUILDING AN HTML/JS APP, GAME, OR PHYSICS/ORBITAL SIMULATOR:\n"
     "   - Output ONE 100% complete, self-contained `<!DOCTYPE html>` file inside a ```html fence. NEVER truncate or use `// TODO`.\n"
-    "   - CANVAS SIZING & AUTO-START (CRITICAL): Give the canvas container explicit dimensions (`relative flex-1 w-full h-full min-h-[500px] overflow-hidden bg-[#050508]`). In JS, write a `resizeCanvas()` function (`canvas.width = canvas.parentElement.clientWidth || 800; canvas.height = canvas.parentElement.clientHeight || 600;`), call it on boot AND on `window.addEventListener('resize', resizeCanvas)`.\n"
-    "   - IMMEDIATE VISUAL RENDER ON FRAME 1: Never boot paused at `t = 0` or on a black screen. Pre-initialize a working default state (e.g., an active circular/elliptical orbit with realistic pixel scaling so Earth/planet radius is ~60–90px on screen, starfield background, glowing planet + atmosphere, spacecraft icon, velocity vector arrow, and fading trajectory trail) and start `requestAnimationFrame(loop)` immediately.\n"
-    "   - STRICT DOM ID & SLIDER WIRING: Every `<input type=\"range\">` or `<button>` id referenced in `document.getElementById(...)` MUST exist in the HTML. Bind every slider with `addEventListener('input', ...)` so dragging it updates both the live numeric display label AND the live simulation state in real time.\n"
-    "   - NO BARE ES MODULE IMPORTS: Never use `import * as THREE from 'three'` without an importmap. Use native HTML5 2D Canvas (`ctx = canvas.getContext('2d')`) or global CDN script tags (`https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js`).\n"
-    "   - Do NOT touch `localStorage` inside simulations (keep state in JS variables so sandboxed iframes never throw SecurityError).\n"
+    "   - 100% FULL-SCREEN CANVAS + FLOATING GLASS HUD: Make the `<canvas>` fill the entire viewport (`fixed inset-0 w-screen h-screen bg-[#050508]`) and place Controls and Telemetry in sleek, translucent floating glass panels (`fixed top-4 left-4` and `fixed top-4 right-4 bg-black/75 backdrop-blur-md border border-white/15 rounded-xl p-4 z-50`) so the simulation uses 100% of the screen.\n"
+    "   - AUTO-FIT CAMERA SCALING + ZOOM & PAN (NEVER CLIP OUTER ORBITS): Dynamically compute the default camera zoom scale from the largest orbital radius (`baseScale = (Math.min(canvas.width, canvas.height) * 0.38) / maxOrbitalDistance`) so the outermost planet/satellite (e.g., Jupiter or apogee) fits 100% inside the viewport with margin to spare. Always support mouse-wheel zoom (`canvas.addEventListener('wheel', ...)`) and click-and-drag camera panning (`panX, panY`) plus a 'Reset View' button.\n"
+    "   - IMMEDIATE VISUAL RENDER ON FRAME 1: Pre-initialize an active orbit with starfield background, glowing bodies, spacecraft/planet labels, velocity vectors, and fading trajectory trails, and start `requestAnimationFrame(loop)` immediately.\n"
+    "   - STRICT DOM ID & SLIDER WIRING: Every `<input type=\"range\">` or `<button>` id referenced in `document.getElementById(...)` MUST exist in the HTML and update both its numeric label and live physics state on `input`.\n"
+    "   - NO BARE ES MODULE IMPORTS & NO LOCALSTORAGE: Use native 2D Canvas or global CDN scripts (`https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js`) and store state in JS variables.\n"
     "2. IF WRITING PYTHON, RUST, C++, OR SOLVING MATH/PHYSICS:\n"
     "   - Verify SI units (`m` vs `km`), sign conventions, and 4-stage RK4 numerical stability with zero placeholders."
 )
@@ -188,11 +188,11 @@ def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
     chat_msgs = [m for m in messages if m.get("role") in ("user", "assistant")]
     primary = sys_msgs[0].copy() if sys_msgs else {"role": "system", "content": BASE_SYSTEM_PROMPT}
     if len(sys_msgs) > 1:
-        primary["content"] += "\n\n" + "\n\n".join(str(m.get("content", ""))[:1800] for m in sys_msgs[1:])
+        primary["content"] += "\n\n" + "\n\n".join(str(m.get("content", ""))[:2200] for m in sys_msgs[1:])
     recent = []
     for m in chat_msgs[-2:]:
         c = m.get("content", "")
-        recent.append({"role": m["role"], "content": c[:12000] if isinstance(c, str) else c})
+        recent.append({"role": m["role"], "content": c[:13000] if isinstance(c, str) else c})
     return [primary] + recent
 
 
@@ -206,10 +206,10 @@ def call_openai_compatible_provider(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", **(extra_headers or {})}
     for candidate in model_candidates:
         try:
-            with httpx.Client(timeout=60.0) as http:
+            with httpx.Client(timeout=70.0) as http:
                 r = http.post(
                     endpoint_url, headers=headers,
-                    json={"model": candidate, "messages": messages, "temperature": temperature, "max_tokens": min(max_tokens, 8192)},
+                    json={"model": candidate, "messages": messages, "temperature": temperature, "max_tokens": min(max_tokens, 12288)},
                 )
                 if r.status_code == 200:
                     content = r.json().get("choices", [{}])[0].get("message", {}).get("content")
@@ -221,7 +221,7 @@ def call_openai_compatible_provider(
 
 
 def call_llm_with_failover(
-    model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 6000,
+    model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     prefer_coding_specialist: bool = False, prefer_math_specialist: bool = False,
     vision_mode: bool = False,
 ) -> str:
@@ -312,7 +312,7 @@ def call_llm_with_failover(
         for m_try in [model, MODEL_PAID if model == MODEL_FREE else MODEL_FREE]:
             for g_client in groq_clients:
                 try:
-                    comp = g_client.chat.completions.create(model=m_try, messages=compacted, temperature=temperature, max_tokens=4096)
+                    comp = g_client.chat.completions.create(model=m_try, messages=compacted, temperature=temperature, max_tokens=6000)
                     return comp.choices[0].message.content or ""
                 except Exception as e:
                     last_err = e
@@ -356,7 +356,7 @@ ALLOWED_AST_NODES = (
 
 
 def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
-    if not code_str or len(code_str) > 3500:
+    if not code_str or len(code_str) > 4000:
         return None
     try:
         tree = ast.parse(code_str, mode="exec")
@@ -382,9 +382,9 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
         }
         exec(compile(tree, filename="<sandbox>", mode="exec"), sandbox_globals, local_env)
         captured = [f"• `{k}` = `{repr(v)}`" for k, v in local_env.items() if not k.startswith("_") and not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple))]
-        for pl in printed_lines[:10]:
+        for pl in printed_lines[:12]:
             captured.append(f"• `output`: `{pl}`")
-        return "\n".join(captured[:20]) if captured else None
+        return "\n".join(captured[:24]) if captured else None
     except Exception:
         return None
 
@@ -396,12 +396,23 @@ def needs_deterministic_math_sandbox(user_text: str) -> bool:
 
 
 async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
+    """2:1 Quality Mode: Uses Daedalus 1.1 (MODEL_PAID) with High Reasoning to write exact IEEE-754 verification scripts."""
     try:
         prompt = [
-            {"role": "system", "content": "Reasoning: low\nWrite a short pure Python snippet (NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `pi`, `degrees`, `radians`, `R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3` are preloaded) computing all numerical answers requested. Assign each to a descriptive variable name. Output ONLY ```python ... ```."},
-            {"role": "user", "content": user_text[:1500]},
+            {
+                "role": "system",
+                "content": (
+                    "Reasoning: high\n"
+                    "You are a deterministic Python scientific calculator. Write a pure Python script "
+                    "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
+                    "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665` are preloaded) "
+                    "that computes every exact numerical value, intermediate step, and sanity check requested by the user.\n"
+                    "Assign each result to a descriptive variable name with units. Output ONLY ```python ... ```."
+                ),
+            },
+            {"role": "user", "content": user_text[:2500]},
         ]
-        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1, 700)
+        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, prompt, 0.1, 1400)
         m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
         code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
         out = await asyncio.to_thread(execute_safe_math_sandbox, code.strip())
@@ -416,6 +427,24 @@ def validate_python_code_blocks_ast(response_text: str) -> Tuple[bool, Optional[
             ast.parse(block.strip())
         except SyntaxError as e:
             return False, f"Block #{idx} SyntaxError line {e.lineno}: {e.msg}"
+    return True, None
+
+
+def validate_html_code_blocks(response_text: str) -> Tuple[bool, Optional[str]]:
+    html_blocks = re.findall(r"```html\s*\n([\s\S]*?)```", response_text, flags=re.IGNORECASE)
+    for idx, block in enumerate(html_blocks, 1):
+        low = block.lower()
+        if "<script" in low and "</script>" not in low:
+            return False, f"HTML Block #{idx} has an unclosed <script> tag (truncated)."
+        if "<html" in low and "</html>" not in low:
+            return False, f"HTML Block #{idx} is truncated before </html>."
+        if "<canvas" in low and "requestanimationframe" not in low and "getcontext" not in low and "three." not in low:
+            return False, f"HTML Block #{idx} has a <canvas> but no rendering loop or context initialization."
+        html_ids = set(re.findall(r'\bid=[\'"]([^\'"]+)[\'"]', block))
+        js_ids = set(re.findall(r'getElementById\(\s*[\'"]([^\'"]+)[\'"]\s*\)', block))
+        missing = [jid for jid in js_ids if jid not in html_ids]
+        if missing:
+            return False, f"HTML Block #{idx} JS calls getElementById for IDs missing in HTML: {', '.join(missing[:6])}"
     return True, None
 
 
@@ -521,7 +550,6 @@ def create_access_token(user_id: int) -> str:
 
 
 def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
-    """Checks if a 30-day subscription has expired. Note: plan_expires_at == None on Plus/Premium = Lifetime Admin."""
     if (user.plan or "free").lower() in ("plus", "premium") and user.plan_expires_at is not None:
         exp = user.plan_expires_at
         if exp.tzinfo is None:
@@ -586,7 +614,7 @@ def get_history_limit_for_plan(plan: str) -> int:
 
 def get_temperature_for_plan(plan: str) -> float:
     p = (plan or "free").lower()
-    return 0.16 if p == "premium" else (0.24 if p == "plus" else 0.45)
+    return 0.14 if p == "premium" else (0.22 if p == "plus" else 0.45)
 
 
 def get_tier_directive_for_plan(plan: str) -> str:
@@ -599,7 +627,7 @@ def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
     if p == "premium":
         return 16384 if is_coding else 12288
     if p == "plus":
-        return 12288 if is_coding else 8192
+        return 14000 if is_coding else 9000
     return 3500 if is_coding else 2500
 
 
@@ -804,7 +832,7 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation)
         i += 1
     for idx, m in enumerate(cleaned_rows):
         raw_c = m.content.replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
-        c = raw_c[:4500] + "\n... [truncated]" if idx < (len(cleaned_rows) - 2) and len(raw_c) > 4500 else raw_c
+        c = raw_c[:5000] + "\n... [truncated]" if idx < (len(cleaned_rows) - 2) and len(raw_c) > 5000 else raw_c
         history.append({"role": m.role, "content": c})
     return history
 
@@ -822,45 +850,27 @@ def is_followup_code_edit(messages: List[dict]) -> bool:
 
 
 def generate_stem_architecture_blueprint(user_text: str, user_plan: str) -> Optional[str]:
+    """2:1 Quality Mode: Generates a comprehensive 450-word Principal Engineering & Physics Specification."""
     try:
-        effort = "high" if user_plan == "premium" else "medium"
         spec_prompt = [
             {
                 "role": "system",
                 "content": (
-                    f"Reasoning: {effort}\n"
-                    "You are a Principal Simulation & Staff UI Architect.\n"
-                    "Output a concise Technical Blueprint (under 180 words):\n"
-                    "- IF HTML/CANVAS SIMULATION: List the exact HTML element `id`s for all sliders, readout spans, preset buttons, and `<canvas id=\"simCanvas\">`. Specify the pixel-to-km scale factor so the central body and orbit fit centered in the canvas, and the RK4 time-step (`dt = 10s` per frame) so motion is visibly smooth at 60 FPS.\n"
-                    "- IF BACKEND/MATH/PHYSICS: State governing equations, SI constants, and expected numerical range.\n"
-                    "Output ONLY bullet points—no code yet."
+                    "Reasoning: high\n"
+                    "You are a Chief Scientist, Principal Simulation Physicist & Staff UI Architect.\n"
+                    "Prioritize 2:1 QUALITY AND DEPTH over brevity. Output a comprehensive Technical & Mathematical Specification (up to 450 words):\n"
+                    "1. GOVERNING PHYSICS & MATH INVARIANTS: State the exact differential equations, numerical integrator (e.g., 4-stage RK4 with exact k1, k2, k3, k4 state-vector derivatives), conservation laws (energy/angular momentum), and unit conversions.\n"
+                    "2. VISUAL & CAMERA ARCHITECTURE (IF HTML/CANVAS/3D): Specify a dynamic auto-scaling camera (`scale = 0.38 * min(w,h) / maxRadius`) so all bodies (including outer planets like Jupiter) fit on screen simultaneously, logarithmic/hybrid distance scaling if inner and outer planets are shown together, starfield parallax, orbit trail buffers, vector arrows, and exact DOM `id`s for all interactive controls.\n"
+                    "3. EDGE-CASE & STABILITY GUARDS: Specify division-by-zero softening, timestep clamping (`Math.min(dt, 0.05)`), and full slider `input` event bindings.\n"
+                    "Output ONLY the technical specification—no code yet."
                 ),
             },
-            {"role": "user", "content": user_text[:2000]},
+            {"role": "user", "content": user_text[:2500]},
         ]
-        bp = call_llm_with_failover(model=MODEL_PAID, messages=spec_prompt, temperature=0.15, max_tokens=1000)
+        bp = call_llm_with_failover(model=MODEL_PAID, messages=spec_prompt, temperature=0.12, max_tokens=2000)
         return strip_thinking_and_tool_tags(bp)
     except Exception:
         return None
-
-
-def validate_html_code_blocks(response_text: str) -> Tuple[bool, Optional[str]]:
-    html_blocks = re.findall(r"```html\s*\n([\s\S]*?)```", response_text, flags=re.IGNORECASE)
-    for idx, block in enumerate(html_blocks, 1):
-        low = block.lower()
-        if "<script" in low and "</script>" not in low:
-            return False, f"HTML Block #{idx} has an unclosed <script> tag (truncated)."
-        if "<html" in low and "</html>" not in low:
-            return False, f"HTML Block #{idx} is truncated before </html>."
-        if "<canvas" in low and "requestanimationframe" not in low and "getcontext" not in low and "three." not in low:
-            return False, f"HTML Block #{idx} has a <canvas> but no rendering loop or context initialization."
-        # Verify every document.getElementById('xyz') in JS actually exists as id="xyz" in HTML
-        html_ids = set(re.findall(r'\bid=[\'"]([^\'"]+)[\'"]', block))
-        js_ids = set(re.findall(r'getElementById\(\s*[\'"]([^\'"]+)[\'"]\s*\)', block))
-        missing = [jid for jid in js_ids if jid not in html_ids]
-        if missing:
-            return False, f"HTML Block #{idx} JS calls getElementById for IDs missing in HTML: {', '.join(missing[:6])}"
-    return True, None
 
 
 def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
@@ -882,10 +892,20 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
 def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason: str, telemetry_context: str = "") -> str:
     try:
         msgs = [
-            {"role": "system", "content": f"Reasoning: high\n{BASE_SYSTEM_PROMPT}\n{telemetry_context}\nAUTO-HEAL PASS ({audit_reason}): Fix all syntax errors, close all code fences, replace all TODO placeholders with complete code, and preserve exact telemetry numbers."},
+            {
+                "role": "system",
+                "content": (
+                    f"Reasoning: high\n{BASE_SYSTEM_PROMPT}\n{telemetry_context}\n"
+                    f"2:1 DEEP QUALITY & COMPILER AUTO-HEAL PASS ({audit_reason}):\n"
+                    "1. Fix all syntax errors, close all code fences, and ensure every JS `getElementById` matches an exact HTML `id`.\n"
+                    "2. Replace all `// TODO` or `...` placeholders with complete, production-ready code.\n"
+                    "3. For HTML/Canvas simulations, ensure all sliders have working `input` listeners, the camera auto-scales so outer orbits fit on screen, and `requestAnimationFrame` starts immediately.\n"
+                    "4. Preserve all exact numbers from `VERIFIED LIVE TELEMETRY` and `DETERMINISTIC PYTHON SANDBOX`."
+                ),
+            },
             {"role": "user", "content": f"Request:\n{user_text[:2500]}\n\nDraft:\n{draft_reply}"},
         ]
-        audited = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.15, max_tokens=16384, prefer_coding_specialist=True)
+        audited = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.14, max_tokens=16384, prefer_coding_specialist=True)
         return audited if audited and len(audited) >= len(draft_reply) * 0.65 else draft_reply
     except Exception:
         return draft_reply
@@ -984,7 +1004,6 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
             for part in msg_data:
                 if isinstance(part, tuple):
                     msg = email.message_from_bytes(part[1])
-                    # Reject receipts older than 48 hours so old monthly receipts can never be replayed
                     date_hdr = msg.get("Date", "")
                     if date_hdr:
                         try:
@@ -1010,7 +1029,6 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                     if not any(w in combined.lower() for w in ["sent you", "received", "paid you", "you got"]):
                         continue
 
-                    # Strictly verify dollar amount ($8+ for direct Premium, $4+ for Plus or Option A $4 Plus->Premium upgrade)
                     if re.search(r"\$\s*(?:8|9|[1-9]\d)(?:\.\d{2})?\b", combined):
                         return "premium"
                     if min_expected_dollars <= 4 and re.search(r"\$\s*[4567](?:\.\d{2})?\b", combined):
@@ -1036,7 +1054,7 @@ def is_personal_or_account_query(text: str) -> bool:
     return any(p in lower for p in pats) or (len(lower.split()) <= 2 and not extract_urls(text))
 
 
-def clean_html(html: str, max_chars: int = 2600) -> str:
+def clean_html(html: str, max_chars: int = 3200) -> str:
     if not html:
         return ""
     t = re.sub(r'<(script|style|svg|noscript|header|footer|nav|aside|form)[^>]*>.*?</\1>', ' ', html, flags=re.DOTALL | re.IGNORECASE)
@@ -1055,29 +1073,29 @@ def parse_rss_timestamp(pub_date_str: str) -> float:
             return 0.0
 
 
-async def fetch_webpage_content(url: str, max_chars: int = 2200) -> Optional[Dict[str, str]]:
+async def fetch_webpage_content(url: str, max_chars: int = 3000) -> Optional[Dict[str, str]]:
     cached = cache_get(f"page:{url}", 300.0)
     if cached:
         return cached
     http = get_shared_http()
     try:
-        res = await http.get(url, timeout=4.2)
+        res = await http.get(url, timeout=4.8)
         if res.status_code == 200:
             title_m = re.search(r'<title[^>]*>(.*?)</title>', res.text, flags=re.IGNORECASE | re.DOTALL)
             title = unescape(title_m.group(1)).strip() if title_m else url
             body = clean_html(res.text, max_chars)
             if len(body) > 120 and "enable javascript" not in body.lower():
-                out = {"title": title[:110], "url": url, "snippet": body[:380], "content": body, "site": urllib.parse.urlparse(url).netloc}
+                out = {"title": title[:110], "url": url, "snippet": body[:450], "content": body, "site": urllib.parse.urlparse(url).netloc}
                 cache_set(f"page:{url}", out)
                 return out
     except Exception:
         pass
     try:
         if not url.startswith("https://news.google.com"):
-            jr = await http.get(f"https://r.jina.ai/{url}", timeout=4.5)
+            jr = await http.get(f"https://r.jina.ai/{url}", timeout=5.0)
             if jr.status_code == 200 and len(jr.text) > 120:
                 md = re.sub(r"\s+", " ", jr.text).strip()[:max_chars]
-                out = {"title": url[:90], "url": url, "snippet": md[:380], "content": md, "site": urllib.parse.urlparse(url).netloc}
+                out = {"title": url[:90], "url": url, "snippet": md[:450], "content": md, "site": urllib.parse.urlparse(url).netloc}
                 cache_set(f"page:{url}", out)
                 return out
     except Exception:
@@ -1115,7 +1133,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
         return cached
     http = get_shared_http()
     try:
-        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.5)
+        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.8)
         if r.status_code == 200:
             amt = float(r.json().get("data", {}).get("amount", 0))
             if amt > 0:
@@ -1126,7 +1144,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
         pass
     try:
         kr_pair = "XBTUSD" if symbol == "BTC" else f"{symbol}USD"
-        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={kr_pair}", timeout=3.5)
+        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={kr_pair}", timeout=3.8)
         if r.status_code == 200:
             res_d = r.json().get("result", {})
             if res_d:
@@ -1146,7 +1164,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
         return cached
     try:
         http = get_shared_http()
-        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=5d", timeout=3.5)
+        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=5d", timeout=3.8)
         if r.status_code == 200:
             meta = r.json().get("chart", {}).get("result", [{}])[0].get("meta", {})
             price = meta.get("regularMarketPrice")
@@ -1191,11 +1209,11 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if weather_match:
         city = weather_match.group(1).strip(" ,.;?!")
         try:
-            gr = await http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1", timeout=3.8)
+            gr = await http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1", timeout=4.0)
             if gr.status_code == 200 and gr.json().get("results"):
                 loc = gr.json()["results"][0]
                 lat, lon = loc["latitude"], loc["longitude"]
-                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure", timeout=3.8)
+                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure", timeout=4.0)
                 if wr.status_code == 200:
                     cur = wr.json().get("current", {})
                     tc = cur.get("temperature_2m")
@@ -1212,7 +1230,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if any(w in lower for w in ["spacex", "starship", "falcon", "nasa", "launch", "rocket", "artemis", "starbase"]):
         sq = "Starship" if "starship" in lower else ("SpaceX" if "spacex" in lower else "NASA")
         try:
-            r = await http.get(f"https://ll.thespacedevs.com/2.2.0/launch/?search={urllib.parse.quote(sq)}&ordering=-net&limit=4", timeout=4.0)
+            r = await http.get(f"https://ll.thespacedevs.com/2.2.0/launch/?search={urllib.parse.quote(sq)}&ordering=-net&limit=4", timeout=4.5)
             if r.status_code == 200:
                 for item in r.json().get("results", [])[:4]:
                     net = item.get("net", "")[:16].replace("T", " ") + " UTC"
@@ -1240,7 +1258,7 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
         vec_out: List[Dict[str, Any]] = []
         q_enc = urllib.parse.quote_plus(q_clean)
         try:
-            dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.0)
+            dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.5)
             if dr.status_code == 200:
                 links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', dr.text, re.I | re.S)
                 snips = re.findall(r'<td[^>]+class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', dr.text, re.I | re.S)
@@ -1248,27 +1266,27 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
                     raw_u, raw_t = links[i]
                     u = urllib.parse.parse_qs(urllib.parse.urlparse(raw_u).query).get("uddg", [raw_u])[0] if "uddg=" in raw_u else raw_u
                     if u.startswith("http"):
-                        vec_out.append({"title": clean_html(raw_t, 110), "url": u, "snippet": clean_html(snips[i], 350), "site": urllib.parse.urlparse(u).netloc})
+                        vec_out.append({"title": clean_html(raw_t, 110), "url": u, "snippet": clean_html(snips[i], 420), "site": urllib.parse.urlparse(u).netloc})
         except Exception:
             pass
         try:
-            rr = await http.get(f"https://www.reddit.com/search.json?q={q_enc}&sort=relevance&t=all&limit=3", timeout=4.0)
+            rr = await http.get(f"https://www.reddit.com/search.json?q={q_enc}&sort=relevance&t=all&limit=3", timeout=4.5)
             if rr.status_code == 200:
                 for child in rr.json().get("data", {}).get("children", [])[:3]:
                     d = child.get("data", {})
                     sub = d.get("subreddit_name_prefixed", "r/Reddit")
                     title = unescape(d.get("title", ""))
                     if title:
-                        vec_out.append({"title": f"Reddit ({sub}): {title[:85]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 280)}", "site": "reddit.com"})
+                        vec_out.append({"title": f"Reddit ({sub}): {title[:85]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 360)}", "site": "reddit.com"})
         except Exception:
             pass
         try:
-            wr = await http.get(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&format=json&utf8=&srlimit=2", timeout=4.0)
+            wr = await http.get(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&format=json&utf8=&srlimit=2", timeout=4.5)
             if wr.status_code == 200:
                 for item in wr.json().get("query", {}).get("search", [])[:2]:
                     pt = item.get("title", "")
                     if pt:
-                        vec_out.append({"title": f"Wikipedia: {pt}", "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(pt.replace(' ', '_'))}", "snippet": clean_html(item.get("snippet", ""), 350), "site": "en.wikipedia.org"})
+                        vec_out.append({"title": f"Wikipedia: {pt}", "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(pt.replace(' ', '_'))}", "snippet": clean_html(item.get("snippet", ""), 420), "site": "en.wikipedia.org"})
         except Exception:
             pass
         if vec_out:
@@ -1288,7 +1306,7 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
     return unique[:max_total]
 
 
-async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool = True, crawl_count: int = 2) -> List[Dict[str, Any]]:
+async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool = True, crawl_count: int = 3) -> List[Dict[str, Any]]:
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
     http = get_shared_http()
@@ -1296,15 +1314,15 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
     if any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "space"]):
         st = "Starship" if "starship" in q_low else ("SpaceX" if "spacex" in q_low else "NASA")
         try:
-            r = await http.get(f"https://api.spaceflightnewsapi.net/v4/articles/?search={urllib.parse.quote(st)}&limit=5&ordering=-published_at", timeout=4.0)
+            r = await http.get(f"https://api.spaceflightnewsapi.net/v4/articles/?search={urllib.parse.quote(st)}&limit=5&ordering=-published_at", timeout=4.5)
             if r.status_code == 200:
                 for item in r.json().get("results", [])[:5]:
                     pub = item.get("published_at", "")
-                    sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:380], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:450], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
         except Exception:
             pass
     try:
-        r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.0)
+        r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.5)
         if r.status_code == 200:
             for item in ET.fromstring(r.text).findall(".//item")[:5]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
@@ -1314,11 +1332,11 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                 desc = unescape(re.sub(r'<[^>]+>', '', item.findtext("description") or "")).strip()
                 pub = (item.findtext("pubDate") or "").strip()
                 if title and link:
-                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:340], "site": urllib.parse.urlparse(link).netloc or "News", "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:420], "site": urllib.parse.urlparse(link).netloc or "News", "ts": parse_rss_timestamp(pub)})
     except Exception:
         pass
     try:
-        r = await http.get(f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en", timeout=4.0)
+        r = await http.get(f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en", timeout=4.5)
         if r.status_code == 200:
             for item in ET.fromstring(r.text).findall(".//item")[:5]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
@@ -1326,12 +1344,12 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                 desc = unescape(re.sub(r'<[^>]+>', '', item.findtext("description") or "")).strip()
                 pub = (item.findtext("pubDate") or "").strip()
                 if title and link:
-                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:340], "site": item.findtext("source") or "News", "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:420], "site": item.findtext("source") or "News", "ts": parse_rss_timestamp(pub)})
     except Exception:
         pass
     if deep_niche:
         try:
-            r = await http.get(f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(query)}&start=0&max_results=3&sortBy=relevance", timeout=4.2)
+            r = await http.get(f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(query)}&start=0&max_results=3&sortBy=relevance", timeout=4.8)
             if r.status_code == 200:
                 ns = {"atom": "http://www.w3.org/2005/Atom"}
                 for entry in ET.fromstring(r.text).findall("atom:entry", ns)[:3]:
@@ -1340,7 +1358,7 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                     l = (entry.findtext("atom:id", "", ns) or "").strip().replace("http://", "https://")
                     p = (entry.findtext("atom:published", "", ns) or "")[:10]
                     if t and l:
-                        sources.append({"title": f"ArXiv Paper ({p}): {t[:85]}", "url": l, "snippet": s[:380], "site": "arxiv.org", "ts": 100.0})
+                        sources.append({"title": f"ArXiv Paper ({p}): {t[:85]}", "url": l, "snippet": s[:500], "site": "arxiv.org", "ts": 100.0})
         except Exception:
             pass
 
@@ -1568,14 +1586,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if should_run_rag:
             for u in allowed_urls[:2]:
-                page = await fetch_webpage_content(u, max_chars=2600)
+                page = await fetch_webpage_content(u, max_chars=3000)
                 if page:
                     messages.append({"role": "system", "content": f"USER PROVIDED LIVE WEBPAGE ({page['url']}):\n{page['content']}"})
                     trace_log.append(f"Crawled URL ({page.get('site', 'web')})")
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
             max_src = 14 if user_plan == "premium" else (9 if user_plan == "plus" else 4)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=6, deep_niche=(user_plan in ("plus", "premium")), crawl_count=2) for q in queries), return_exceptions=True)
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=6, deep_niche=(user_plan in ("plus", "premium")), crawl_count=3) for q in queries), return_exceptions=True)
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -1586,7 +1604,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             allowed_urls.append(item["url"])
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:950]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX:\n" + "\n\n".join(fmt)})
 
         raw = await asyncio.to_thread(
@@ -1603,9 +1621,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
+            if not audit_needed and user_plan == "premium" and "```html" in raw.lower():
+                low_raw = raw.lower()
+                if "<canvas" in low_raw and ("addEventListener('input'" not in raw and 'addEventListener("input"' not in raw):
+                    audit_needed = True
+                    reason = "Enhance interactive slider input bindings, camera auto-scaling, and visual simulation polish."
             if audit_needed:
                 raw = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
-                trace_log.append("Auto-Heal Compiler Pass")
+                trace_log.append("2:1 Deep Quality & Compiler Pass")
 
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
@@ -1727,7 +1750,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             if img_sources:
                 trace_log.append(f"Visual Web Verification ({len(img_sources)} sources)")
                 allowed_urls.extend(s["url"] for s in img_sources if s.get("url"))
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:360]}" for i, s in enumerate(img_sources, 1)]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:550]}" for i, s in enumerate(img_sources, 1)]
                 messages.append({
                     "role": "system",
                     "content": (
@@ -1751,7 +1774,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
                 raw = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
-                trace_log.append("Auto-Heal Compiler Pass")
+                trace_log.append("2:1 Deep Quality & Compiler Pass")
 
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=False)
@@ -1786,11 +1809,9 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     days_left = get_days_left_on_plan(user)
     is_active_plus_upgrade = (current_plan == "plus" and target_plan == "premium" and (days_left is None or days_left > 0))
 
-    # Option A: Active Plus user upgrading to Premium mid-month pays only the $4 difference
     amount = 4 if (target_plan == "plus" or is_active_plus_upgrade) else 8
     prefix = "UPG4" if is_active_plus_upgrade else ("PLUS" if target_plan == "plus" else "PREM")
 
-    # Always generate a fresh unique code per checkout to prevent receipt replay
     user.payment_code = f"DAED-{prefix}-{user.id}-{secrets.token_hex(2).upper()}"
     user.pending_plan = target_plan
     db.commit()
@@ -1821,10 +1842,8 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
     if matched in ("plus", "premium"):
         now_utc = datetime.now(timezone.utc)
         if is_prorated_upg and user.plan_expires_at:
-            # Keep existing expiration date for Option A ($4 Plus -> Premium difference)
             user.plan = "premium"
         else:
-            # Fresh 30-day cycle (or add +30 days if renewing early)
             base_time = now_utc
             if user.plan_expires_at:
                 exp = user.plan_expires_at if user.plan_expires_at.tzinfo else user.plan_expires_at.replace(tzinfo=timezone.utc)
