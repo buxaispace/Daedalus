@@ -816,7 +816,7 @@ def is_refusal_message(content: str) -> bool:
         "last update in september 2024", "knowledge cutoff",
     ]
     return len(lower) < 500 and any(p in lower for p in refusal_phrases)
-    def extract_clean_display_name(raw_name: Optional[str]) -> Optional[str]:
+def extract_clean_display_name(raw_name: Optional[str]) -> Optional[str]:
     if not raw_name:
         return None
     name = raw_name.strip()
