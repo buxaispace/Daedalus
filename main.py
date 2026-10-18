@@ -168,10 +168,16 @@ TIER_BOOSTER_PREMIUM = (
 )
 
 STEM_DIRECTIVE = (
-    "STEM & ARCHITECTURE ENGINE:\n"
-    "- Verify SI units, sign conventions, and state invariants.\n"
-    "- For Web/HTML apps, output a complete self-contained `<!DOCTYPE html>` file inside ```html fences using Tailwind CDN.\n"
-    "- For Backend/Systems/Simulations, use optimal complexity and numerical stability (e.g., 4-stage RK4) with zero placeholders."
+    "STEM, SIMULATION & INTERACTIVE WEB ARCHITECTURE ENGINE (MANDATORY):\n"
+    "1. IF BUILDING AN HTML/JS APP, GAME, OR PHYSICS/ORBITAL SIMULATOR:\n"
+    "   - Output ONE 100% complete, self-contained `<!DOCTYPE html>` file inside a ```html fence. NEVER truncate or use `// TODO`.\n"
+    "   - CANVAS SIZING & AUTO-START (CRITICAL): Give the canvas container explicit dimensions (`relative flex-1 w-full h-full min-h-[500px] overflow-hidden bg-[#050508]`). In JS, write a `resizeCanvas()` function (`canvas.width = canvas.parentElement.clientWidth || 800; canvas.height = canvas.parentElement.clientHeight || 600;`), call it on boot AND on `window.addEventListener('resize', resizeCanvas)`.\n"
+    "   - IMMEDIATE VISUAL RENDER ON FRAME 1: Never boot paused at `t = 0` or on a black screen. Pre-initialize a working default state (e.g., an active circular/elliptical orbit with realistic pixel scaling so Earth/planet radius is ~60–90px on screen, starfield background, glowing planet + atmosphere, spacecraft icon, velocity vector arrow, and fading trajectory trail) and start `requestAnimationFrame(loop)` immediately.\n"
+    "   - STRICT DOM ID & SLIDER WIRING: Every `<input type=\"range\">` or `<button>` id referenced in `document.getElementById(...)` MUST exist in the HTML. Bind every slider with `addEventListener('input', ...)` so dragging it updates both the live numeric display label AND the live simulation state in real time.\n"
+    "   - NO BARE ES MODULE IMPORTS: Never use `import * as THREE from 'three'` without an importmap. Use native HTML5 2D Canvas (`ctx = canvas.getContext('2d')`) or global CDN script tags (`https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js`).\n"
+    "   - Do NOT touch `localStorage` inside simulations (keep state in JS variables so sandboxed iframes never throw SecurityError).\n"
+    "2. IF WRITING PYTHON, RUST, C++, OR SOLVING MATH/PHYSICS:\n"
+    "   - Verify SI units (`m` vs `km`), sign conventions, and 4-stage RK4 numerical stability with zero placeholders."
 )
 
 
@@ -823,20 +829,38 @@ def generate_stem_architecture_blueprint(user_text: str, user_plan: str) -> Opti
                 "role": "system",
                 "content": (
                     f"Reasoning: {effort}\n"
-                    "You are a Chief Scientist & Principal Systems Architect.\n"
-                    "Output a concise Technical & Mathematical Blueprint (under 200 words):\n"
-                    "- IF WEB/UI: Specify Bento Grid layout, interactive Canvas/SVG visuals, pre-populated demo state, and strict state invariants.\n"
-                    "- IF CODE/SIMULATION: Specify data structures, numerical integrator weights (e.g. 4-stage RK4), complexity, and modular functions with zero placeholders.\n"
-                    "- IF MATH/PHYSICS/SPACE: State governing equations, SI constants (Earth J2=1.08262668e-3, R_E=6378.137 km, μ=398600.4418 km³/s², SSO Ω̇=+0.985647°/day), and expected range.\n"
+                    "You are a Principal Simulation & Staff UI Architect.\n"
+                    "Output a concise Technical Blueprint (under 180 words):\n"
+                    "- IF HTML/CANVAS SIMULATION: List the exact HTML element `id`s for all sliders, readout spans, preset buttons, and `<canvas id=\"simCanvas\">`. Specify the pixel-to-km scale factor so the central body and orbit fit centered in the canvas, and the RK4 time-step (`dt = 10s` per frame) so motion is visibly smooth at 60 FPS.\n"
+                    "- IF BACKEND/MATH/PHYSICS: State governing equations, SI constants, and expected numerical range.\n"
                     "Output ONLY bullet points—no code yet."
                 ),
             },
             {"role": "user", "content": user_text[:2000]},
         ]
-        bp = call_llm_with_failover(model=MODEL_PAID, messages=spec_prompt, temperature=0.15, max_tokens=1200)
+        bp = call_llm_with_failover(model=MODEL_PAID, messages=spec_prompt, temperature=0.15, max_tokens=1000)
         return strip_thinking_and_tool_tags(bp)
     except Exception:
         return None
+
+
+def validate_html_code_blocks(response_text: str) -> Tuple[bool, Optional[str]]:
+    html_blocks = re.findall(r"```html\s*\n([\s\S]*?)```", response_text, flags=re.IGNORECASE)
+    for idx, block in enumerate(html_blocks, 1):
+        low = block.lower()
+        if "<script" in low and "</script>" not in low:
+            return False, f"HTML Block #{idx} has an unclosed <script> tag (truncated)."
+        if "<html" in low and "</html>" not in low:
+            return False, f"HTML Block #{idx} is truncated before </html>."
+        if "<canvas" in low and "requestanimationframe" not in low and "getcontext" not in low and "three." not in low:
+            return False, f"HTML Block #{idx} has a <canvas> but no rendering loop or context initialization."
+        # Verify every document.getElementById('xyz') in JS actually exists as id="xyz" in HTML
+        html_ids = set(re.findall(r'\bid=[\'"]([^\'"]+)[\'"]', block))
+        js_ids = set(re.findall(r'getElementById\(\s*[\'"]([^\'"]+)[\'"]\s*\)', block))
+        missing = [jid for jid in js_ids if jid not in html_ids]
+        if missing:
+            return False, f"HTML Block #{idx} JS calls getElementById for IDs missing in HTML: {', '.join(missing[:6])}"
+    return True, None
 
 
 def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
@@ -844,10 +868,15 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
         return False, ""
     if len(re.findall(r"```", reply_text)) % 2 == 1:
         return True, "Unclosed code fence."
-    if is_coding and any(p in reply_text for p in ["// TODO", "# TODO", "/* TODO", "todo!()"]):
+    if is_coding and any(p in reply_text for p in ["// TODO", "# TODO", "/* TODO", "todo!()", "// ..."]):
         return True, "TODO placeholder detected."
     ok_ast, ast_err = validate_python_code_blocks_ast(reply_text)
-    return (True, f"AST error: {ast_err}") if not ok_ast else (False, "")
+    if not ok_ast:
+        return True, f"Python AST error: {ast_err}"
+    ok_html, html_err = validate_html_code_blocks(reply_text)
+    if not ok_html:
+        return True, f"HTML/JS DOM verification error: {html_err}"
+    return False, ""
 
 
 def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason: str, telemetry_context: str = "") -> str:
