@@ -4,8 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#050507" />
-  <title>Daedalus</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cg transform='translate(100,100) rotate(-28)' fill='%23ffffff'%3E%3Cpath d='M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z'/%3E%3Cpath d='M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z'/%3E%3Cpath d='M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z'/%3E%3Cpath d='M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z'/%3E%3Cpath d='M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z'/%3E%3Ccircle cx='58' cy='-22' r='8'/%3E%3Ccircle cx='-58' cy='22' r='6.5'/%3E%3C/g%3E%3C/svg%3E" />
+  <title>Daedalus by AstroVectAI</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
+  <link rel="apple-touch-icon" href="/static/astrovect-logo-128.png" />
+  <meta name="description" content="Daedalus by AstroVectAI: an AI for science, code and live data, with a verified math sandbox, server-run tests and full-screen interactive previews." />
   <style>
     :root {
       --bg: #050507; --surface: #0c0c0f; --elevated: #16161b; --elevated-hover: #1f1f26;
@@ -315,13 +317,182 @@
       #sidebar.open { transform: translateX(0); }
       #sidebar-overlay.open { display: block; }
     }
+    #landing { display: none; position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #000; color: #f4f4f6; -webkit-overflow-scrolling: touch; }
+    #landing.open { display: block; }
+    #landing a { color: inherit; text-decoration: none; }
+    .ld-wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+    .ld-nav { position: sticky; top: 0; z-index: 5; background: rgba(0,0,0,0.78); backdrop-filter: blur(14px); border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .ld-nav .ld-wrap { display: flex; align-items: center; justify-content: space-between; height: 62px; gap: 12px; }
+    .ld-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.02em; }
+    .ld-brand picture, .ld-brand img { display: block; width: 34px; height: 34px; }
+    .ld-brand small { display: block; font-size: 0.68rem; color: #8e8e98; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; }
+    .ld-links { display: flex; gap: 22px; font-size: 0.86rem; color: #b4b4bc; }
+    .ld-links a:hover { color: #fff; }
+    .ld-actions { display: flex; gap: 8px; }
+    .ld-btn { display: inline-flex; align-items: center; justify-content: center; padding: 10px 18px; border-radius: 999px; font-weight: 600; font-size: 0.86rem; cursor: pointer; border: 1px solid rgba(255,255,255,0.22); background: transparent; color: #fff; font-family: inherit; }
+    .ld-btn:hover { border-color: #fff; }
+    .ld-btn.solid { background: #fff; color: #000; border-color: #fff; }
+    .ld-btn.solid:hover { background: #dcdce0; }
+    .ld-hero { position: relative; min-height: 640px; display: flex; align-items: center; overflow: hidden; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    #ld-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .ld-hero .ld-wrap { position: relative; z-index: 1; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 40px; align-items: center; width: 100%; padding-top: 60px; padding-bottom: 60px; }
+    .ld-eyebrow { font-size: 0.74rem; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9aa4; margin-bottom: 16px; }
+    .ld-hero h1 { font-size: clamp(2.3rem, 5.4vw, 4rem); line-height: 1.04; letter-spacing: -0.03em; font-weight: 800; }
+    .ld-hero p.lead { margin-top: 18px; font-size: 1.06rem; line-height: 1.6; color: #b8b8c0; max-width: 560px; }
+    .ld-hero .ld-cta { display: flex; gap: 10px; margin-top: 28px; flex-wrap: wrap; }
+    .ld-hero .ld-cta .ld-btn { padding: 13px 24px; font-size: 0.94rem; }
+    .ld-hero picture { justify-self: center; display: block; width: min(380px, 80%); }
+    .ld-hero-logo { display: block; width: 100%; height: auto; aspect-ratio: 1; mix-blend-mode: lighten; }
+    .ld-section { padding: 84px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .ld-section h2 { font-size: clamp(1.6rem, 3.4vw, 2.3rem); letter-spacing: -0.02em; font-weight: 750; }
+    .ld-section .ld-sub { color: #9a9aa4; margin-top: 10px; max-width: 640px; line-height: 1.6; }
+    .ld-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 36px; }
+    .ld-card { border: 1px solid rgba(255,255,255,0.1); border-radius: 18px; padding: 22px; background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.01)); }
+    .ld-card h3 { font-size: 1rem; font-weight: 700; margin-bottom: 8px; }
+    .ld-card p { color: #a4a4ad; font-size: 0.9rem; line-height: 1.55; }
+    .ld-card .ld-tag { display: inline-block; margin-top: 12px; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #d4d4d8; border: 1px solid rgba(255,255,255,0.18); border-radius: 999px; padding: 3px 9px; }
+    .ld-prompts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 30px; }
+    .ld-prompt { text-align: left; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 16px 18px; background: transparent; color: #e4e4e7; cursor: pointer; font-family: inherit; font-size: 0.9rem; line-height: 1.5; }
+    .ld-prompt:hover { border-color: #fff; background: rgba(255,255,255,0.04); }
+    .ld-prompt b { display: block; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: #8e8e98; margin-bottom: 6px; }
+    .ld-pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 36px; }
+    .ld-plan { border: 1px solid rgba(255,255,255,0.12); border-radius: 20px; padding: 26px; display: flex; flex-direction: column; }
+    .ld-plan.featured { border-color: #fff; box-shadow: 0 0 0 1px #fff inset; }
+    .ld-plan h3 { font-size: 1.05rem; }
+    .ld-plan .ld-price { font-size: 2.2rem; font-weight: 800; margin: 10px 0 4px; letter-spacing: -0.02em; }
+    .ld-plan .ld-price span { font-size: 0.9rem; color: #8e8e98; font-weight: 500; }
+    .ld-plan ul { list-style: none; margin: 16px 0 22px; display: grid; gap: 9px; font-size: 0.9rem; color: #c4c4cc; flex: 1; }
+    .ld-plan li::before { content: "\2014\00a0"; color: #6e6e78; }
+    .ld-note { margin-top: 18px; color: #8e8e98; font-size: 0.84rem; line-height: 1.6; }
+    .ld-faq { margin-top: 30px; display: grid; gap: 10px; max-width: 820px; }
+    .ld-faq details { border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; padding: 16px 18px; }
+    .ld-faq summary { cursor: pointer; font-weight: 600; list-style: none; }
+    .ld-faq summary::-webkit-details-marker { display: none; }
+    .ld-faq details p { margin-top: 10px; color: #a4a4ad; line-height: 1.6; font-size: 0.92rem; }
+    .ld-footer { padding: 34px 0 44px; color: #6e6e78; font-size: 0.82rem; }
+    .ld-footer .ld-wrap { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
+    #auth-back { background: none; border: none; color: var(--muted); cursor: pointer; font-family: inherit; font-size: 0.84rem; margin-top: 14px; }
+    #auth-back:hover { color: #fff; }
+    @media (max-width: 900px) {
+      .ld-grid, .ld-pricing { grid-template-columns: 1fr 1fr; }
+      .ld-hero .ld-wrap { grid-template-columns: 1fr; text-align: left; }
+      .ld-hero picture { width: 180px; justify-self: start; order: -1; }
+      .ld-links { display: none; }
+    }
+    @media (max-width: 600px) {
+      .ld-grid, .ld-pricing, .ld-prompts { grid-template-columns: 1fr; }
+      .ld-hero { min-height: 0; }
+      .ld-section { padding: 60px 0; }
+      .ld-actions .ld-btn:not(.solid) { display: none; }
+      .ld-brand small { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { #ld-canvas { display: none; } }
   </style>
 </head>
 <body>
+  <div id="landing">
+    <nav class="ld-nav">
+      <div class="ld-wrap">
+        <a class="ld-brand" href="#ld-top">
+          <picture><source srcset="/static/astrovect-logo-128.webp" type="image/webp" /><img src="/static/astrovect-logo-128.png" alt="AstroVectAI logo" width="34" height="34" /></picture>
+          <span>Daedalus<small>by AstroVectAI</small></span>
+        </a>
+        <div class="ld-links">
+          <a href="#ld-features">Capabilities</a><a href="#ld-examples">Examples</a><a href="#ld-pricing">Pricing</a><a href="#ld-faq">FAQ</a>
+        </div>
+        <div class="ld-actions">
+          <button type="button" class="ld-btn" data-auth="login">Sign in</button>
+          <button type="button" class="ld-btn solid" data-auth="register">Get started</button>
+        </div>
+      </div>
+    </nav>
+
+    <header class="ld-hero" id="ld-top">
+      <canvas id="ld-canvas" aria-hidden="true"></canvas>
+      <div class="ld-wrap">
+        <div>
+          <div class="ld-eyebrow">Daedalus by AstroVectAI</div>
+          <h1>An AI for science, code and live data.</h1>
+          <p class="lead">Daedalus works through physics and math, writes and checks code, pulls live crypto prices, weather and web sources, and turns simulations into full-screen interactive previews you can run in the browser.</p>
+          <div class="ld-cta">
+            <button type="button" class="ld-btn solid" data-auth="register">Create a free account</button>
+            <button type="button" class="ld-btn" data-auth="login">Sign in</button>
+          </div>
+        </div>
+        <picture><source srcset="/static/astrovect-logo-512.webp" type="image/webp" /><img class="ld-hero-logo" src="/static/astrovect-logo-512.png" alt="AstroVectAI galaxy mark" width="512" height="512" /></picture>
+      </div>
+    </header>
+
+    <section class="ld-section" id="ld-features">
+      <div class="ld-wrap">
+        <h2>What Daedalus actually does</h2>
+        <p class="ld-sub">Every capability below is part of the live product today.</p>
+        <div class="ld-grid">
+          <div class="ld-card"><h3>Two model tiers</h3><p>Daedalus 1.0 is the fast everyday model. Daedalus 1.1 is the deep-reasoning model that takes on hard math, proofs and large coding tasks. Simple messages are answered quickly, while harder ones get more reasoning.</p><span class="ld-tag">1.0 and 1.1</span></div>
+          <div class="ld-card"><h3>Verified math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a small calculation script and runs it in a locked-down Python sandbox. The final numbers come from that run, not from mental arithmetic.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>Live data</h3><p>Live crypto prices, stock quotes, current weather, launch and space news, and web search with cited sources. Links in answers come only from sources Daedalus actually fetched.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Code with server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>Full-screen live previews</h3><p>HTML answers come with a Run Live Preview button that opens the result full-screen. Canvas simulations get zoom and pan controls, and Three.js scenes load automatically. Python code blocks can run right in your browser.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files or a .zip of a project (up to 20 MB). Daedalus Vision describes images and checks them against web sources, and code files get reviewed and debugged.</p><span class="ld-tag">Plus and Premium</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="ld-section" id="ld-examples">
+      <div class="ld-wrap">
+        <h2>Try a prompt</h2>
+        <p class="ld-sub">Pick one and it will be waiting in your chat as soon as you sign in.</p>
+        <div class="ld-prompts">
+          <button type="button" class="ld-prompt" data-prompt="Calculate the orbital velocity and orbital period of a satellite at 400 km altitude, and also what is the current BTC price?"><b>Math and live data</b>Orbital velocity and period at 400 km, plus the current BTC price.</button>
+          <button type="button" class="ld-prompt" data-prompt="Build a full-screen Three.js ferrofluid simulation in a single HTML file: a glossy black magnetic fluid blob with spikes that respond to the mouse, sliders for magnetic field strength and viscosity."><b>Interactive 3D</b>A full-screen Three.js ferrofluid simulation with sliders.</button>
+          <button type="button" class="ld-prompt" data-prompt="Falcon 9 second stage: m0 = 111670 kg, mf = 19000 kg, exhaust velocity 3412.71 m/s. Calculate the delta-v."><b>Rocket physics</b>Falcon 9 second-stage delta-v from the rocket equation.</button>
+          <button type="button" class="ld-prompt" data-prompt="Write a Python FRACTRAN interpreter and a FRACTRAN program that maps 2^x to 3^(x^3). Include asserts testing x = 0..5."><b>Code with tests</b>A FRACTRAN interpreter with tests the server actually runs.</button>
+          <button type="button" class="ld-prompt" data-prompt="Build a 2D solar system simulation in a single HTML file with all eight planets on correctly scaled orbits, a time-speed slider and a log-scale radius toggle."><b>Canvas simulation</b>A scaled solar system with time and radius controls.</button>
+          <button type="button" class="ld-prompt" data-prompt="Prove that the integral from 0 to infinity of sin(x)/x dx equals pi/2, then compute d/dx of x^x."><b>Proofs</b>The Dirichlet integral, step by step.</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="ld-section" id="ld-pricing">
+      <div class="ld-wrap">
+        <h2>Pricing</h2>
+        <p class="ld-sub">Start free. Upgrade with Cash App for 30 days at a time.</p>
+        <div class="ld-pricing">
+          <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
+            <ul><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
+            <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
+          <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span>/mo</span></div>
+            <ul><li>Daedalus 1.1 and Daedalus Vision</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
+            <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
+          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
+            <ul><li>Daedalus 1.1 on every task, deepest reasoning</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
+            <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
+        </div>
+        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.</p>
+      </div>
+    </section>
+
+    <section class="ld-section" id="ld-faq">
+      <div class="ld-wrap">
+        <h2>FAQ</h2>
+        <div class="ld-faq">
+          <details><summary>What is the difference between Daedalus 1.0 and 1.1?</summary><p>1.0 is the fast model, and every account gets it. 1.1 is the stronger reasoning model on Plus and Premium. Premium uses 1.1 for every task except simple greetings.</p></details>
+          <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
+          <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
+          <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <footer class="ld-footer">
+      <div class="ld-wrap"><span>Daedalus by AstroVectAI</span><span><a href="#ld-top">Back to top</a></span></div>
+    </footer>
+  </div>
   <div id="auth-screen">
     <div class="auth-card">
       <div class="auth-logo">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g transform="translate(100,100) rotate(-28)" fill="#ffffff"><path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/><path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/><path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/><path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/><path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/><circle cx="58" cy="-22" r="8"/><circle cx="-58" cy="22" r="6.5"/></g></svg>
+        <picture><source srcset="/static/astrovect-logo-128.webp" type="image/webp" /><img src="/static/astrovect-logo-128.png" alt="AstroVectAI" width="56" height="56" style="width:56px;height:56px;border-radius:12px;" /></picture>
       </div>
       <h1>Daedalus</h1>
       <p class="sub" id="auth-sub">Sign in to continue</p>
@@ -342,6 +513,7 @@
         <button type="button" class="btn-primary" id="auth-submit">Continue</button>
       </form>
       <div class="auth-toggle"><span id="toggle-text">No account?</span><a id="toggle-link">Create one</a></div>
+      <button type="button" id="auth-back">Back to overview</button>
     </div>
   </div>
 
@@ -734,7 +906,7 @@ window.previewHtmlArtifact = function(btn) {
       Gamma:"Γ", Delta:"Δ", Theta:"Θ", Lambda:"Λ", Pi:"Π", Sigma:"Σ", Phi:"Φ", Psi:"Ψ", Omega:"Ω", times:"×", cdot:"·", div:"÷", pm:"±", mp:"∓", approx:"≈", sim:"∼", equiv:"≡", neq:"≠", ne:"≠",
       le:"≤", leq:"≤", ge:"≥", geq:"≥", ll:"≪", gg:"≫", propto:"∝", infty:"∞", to:"→", rightarrow:"→", Rightarrow:"⇒", leftarrow:"←", implies:"⇒", sum:"Σ", prod:"Π", int:"∫", partial:"∂", nabla:"∇",
       circ:"°", degree:"°", in:"∈", hbar:"ħ", ell:"ℓ", dots:"…", ldots:"…", cdots:"⋯", angle:"∠", perp:"⊥", sin:"sin", cos:"cos", tan:"tan", ln:"ln", log:"log", exp:"exp", lim:"lim", max:"max", min:"min" };
-    const SUP_MAP = { "0":"⁰","1":"¹","2":"²","3":"³","4":"⁴","5":"⁵","6":"⁶","7":"⁷","8":"⁸","9":"⁹","+":"⁺","-":"⁻","=":"⁼","(":"⁽",")":"⁾","n":"ⁿ","i":"ⁱ","a":"ᵃ","x":"ˣ" };
+    const SUP_MAP = {}; (function() { const a = "0123456789+-=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW", b = [..."⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ"]; [...a].forEach((c, i) => { SUP_MAP[c] = b[i]; }); })();
     const SUB_MAP = { "0":"₀","1":"₁","2":"₂","3":"₃","4":"₄","5":"₅","6":"₆","7":"₇","8":"₈","9":"₉","+":"₊","-":"₋","=":"₌","(":"₍",")":"₎","a":"ₐ","e":"ₑ","o":"ₒ","x":"ₓ","i":"ᵢ","j":"ⱼ","k":"ₖ","n":"ₙ","m":"ₘ","p":"ₚ","r":"ᵣ","s":"ₛ","t":"ₜ" };
     function texGroup(t, i) {
       while (i < t.length && t[i] === " ") i++;
@@ -773,13 +945,13 @@ window.previewHtmlArtifact = function(btn) {
             let a, b; [a, i] = texGroup(t, i); [b, i] = texGroup(t, i);
             let den = latexToUnicode(b).trim();
             if (!/^(?:[\d.]+|[A-Za-z\u0370-\u03ff]|\(.*\))$/.test(den)) den = "(" + den + ")";
-            out += texWrap(latexToUnicode(a)) + "/" + den;
+            out += texWrap(latexToUnicode(a)) + "/" + den + (i < t.length && /[A-Za-z0-9]/.test(t[i]) ? " " : "");
           } else if (cmd === "sqrt") {
             let deg = "";
             if (t[i] === "[") { const k = t.indexOf("]", i); if (k !== -1) { deg = t.slice(i + 1, k).trim(); i = k + 1; } }
             let a; [a, i] = texGroup(t, i);
             out += (deg === "3" ? "∛" : deg === "4" ? "∜" : "√") + texWrap(latexToUnicode(a));
-          } else if (/^(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|mathcal|boldsymbol|mathsf|unit|vec|hat|bar|dot|ddot|overline|tilde)$/.test(cmd)) {
+          } else if (/^(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|mathcal|boldsymbol|mathsf|unit|boxed|fbox|mathbb|vec|hat|bar|dot|ddot|overline|tilde)$/.test(cmd)) {
             let a; [a, i] = texGroup(t, i); out += latexToUnicode(a);
           } else {
             const sym = LATEX_SYM[cmd] !== undefined ? LATEX_SYM[cmd] : cmd;
@@ -788,7 +960,17 @@ window.previewHtmlArtifact = function(btn) {
           continue;
         }
         if ((ch === "^" || ch === "_") && i + 1 < t.length) {
-          let a; [a, i] = texGroup(t, i + 1); a = latexToUnicode(a).trim();
+          const map0 = ch === "^" ? SUP_MAP : SUB_MAP;
+          if (t[i + 1] === "(") {
+            let k = i + 1, depth = 0;
+            for (; k < t.length; k++) { if (t[k] === "(") depth++; else if (t[k] === ")") { depth--; if (depth === 0) break; } }
+            const inner = latexToUnicode(t.slice(i + 2, k)).replace(/\u2212/g, "-").replace(/ /g, "");
+            out += inner && [...inner].every(c => map0[c]) ? map0["("] + [...inner].map(c => map0[c]).join("") + map0[")"] : ch + "(" + inner + ")";
+            i = k + 1; continue;
+          }
+          let a;
+          if (/\d/.test(t[i + 1])) { const md = t.slice(i + 1).match(/^\d+/)[0]; a = md; i = i + 1 + md.length; }
+          else { [a, i] = texGroup(t, i + 1); a = latexToUnicode(a).trim(); }
           const map = ch === "^" ? SUP_MAP : SUB_MAP;
           if (a && [...a].every(c => map[c])) out += [...a].map(c => map[c]).join("");
           else out += a.length > 1 ? ch + "(" + a + ")" : ch + a;
@@ -805,7 +987,8 @@ window.previewHtmlArtifact = function(btn) {
       if (!str) return "";
       str = str.replace(/^\s*(?:(?:Hello|Hi|Hey|Greetings)[!,\.]?\s*)?(?:I am|I'm|I’m)\s+Daedalus,\s*developed by AstroVectAI,\s*not ChatGPT[\.\!]?\s*(?:How can I help you[^\n\?\!]*[\?\!]?\s*)?(?:---\s*)?/i, "");
       return str.split("\n").map(function(line) {
-        if (!/\\[A-Za-z]+|\\[()\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]/.test(line)) return line;
+        line = line.replace(/\bboxed\(([^()]*)\)/g, "$1");
+        if (!/\\[A-Za-z]+|\\[()\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]|[\w)\]]\^[\w(\-]/.test(line)) return line;
         return line.split(/(`[^`\n]+`)/).map(p => p.startsWith("`") ? p : latexToUnicode(p)).join("");
       }).join("\n").trim();
     }
@@ -846,6 +1029,7 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+|\/[^\s\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$1 ↗</a>')
         .replace(/(^|[\s\n(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2 ↗</a>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^\w*])\*(?=\S)([^*\n]{1,80}?\S|\S)\*(?![\w*])/g, '$1<em>$2</em>')
         .replace(/\n{3,}/g, "\n\n");
 
       return escaped.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
@@ -890,8 +1074,8 @@ window.previewHtmlArtifact = function(btn) {
     function authHeaders() { const t = getToken(); return t ? { Authorization: "Bearer " + t } : {}; }
     function showError(msg) { authError.textContent = msg; authError.style.display = "block"; }
     function hideError() { authError.style.display = "none"; }
-    function showAuth() { authScreen.style.display = "flex"; chatScreen.style.display = "none"; }
-    function showChatUI(name) { authScreen.style.display = "none"; chatScreen.style.display = "flex"; userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
+    function showAuth() { showLanding(); }
+    function showChatUI(name) { landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
     function setStatus(text, color) { statusEl.textContent = text; statusEl.style.color = color || "var(--green)"; }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
 
@@ -1261,12 +1445,14 @@ window.previewHtmlArtifact = function(btn) {
       setStatus("Thinking…", "var(--amber)"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
+      setTimeout(refreshConversations, 600);
       try {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", selectedModel);
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
         if (data.error) addMessage("system", "Error: " + data.error);
-        else { addMessage("ai", data.reply, data.trace, true); if (data.title) refreshConversations(); }
+        else addMessage("ai", data.reply, data.trace, true);
+        refreshConversations();
       } catch (err) {
         hideTyping();
         if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
@@ -1292,7 +1478,8 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
         if (data.error) addMessage("system", "Error: " + data.error);
-        else { addMessage("ai", data.reply, data.trace, true); if (data.title) refreshConversations(); }
+        else addMessage("ai", data.reply, data.trace, true);
+        refreshConversations();
       } catch (err) {
         hideTyping();
         if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
@@ -1341,6 +1528,62 @@ window.previewHtmlArtifact = function(btn) {
       if (e.dataTransfer?.files?.length) attachSelectedFile(e.dataTransfer.files[0]);
     });
 
+    const landingEl = document.getElementById("landing");
+    let ldAnimId = null;
+    function startLandingCanvas() {
+      const cv = document.getElementById("ld-canvas");
+      if (!cv || ldAnimId || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const ctx = cv.getContext("2d");
+      const stars = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.2 + 0.2, p: Math.random() * 6.28 }));
+      const bodies = [0.16, 0.25, 0.35, 0.47].map((rad, i) => ({ rad, a: i * 1.7, w: 0.5 / Math.pow(rad * 10, 1.5) }));
+      let last = performance.now();
+      function frame(now) {
+        const dt = Math.min((now - last) / 1000, 0.05); last = now;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = cv.clientWidth, h = cv.clientHeight;
+        if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+        for (const s of stars) {
+          s.p += dt * 1.4;
+          ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.p);
+          ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, 6.2832); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        const cx = w > 900 ? w * 0.72 : w * 0.5, cy = h * 0.5, scale = Math.min(w, h) * 0.95;
+        ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.42);
+        ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 1;
+        for (const b of bodies) { ctx.beginPath(); ctx.arc(0, 0, b.rad * scale, 0, 6.2832); ctx.stroke(); }
+        ctx.restore();
+        for (const b of bodies) {
+          b.a += b.w * dt;
+          const x = cx + Math.cos(b.a) * b.rad * scale, y = cy + Math.sin(b.a) * b.rad * scale * 0.42;
+          ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.beginPath(); ctx.arc(x, y, 2.4, 0, 6.2832); ctx.fill();
+        }
+        ldAnimId = landingEl.classList.contains("open") ? requestAnimationFrame(frame) : null;
+      }
+      ldAnimId = requestAnimationFrame(frame);
+    }
+    function showLanding() {
+      authScreen.style.display = "none"; chatScreen.style.display = "none";
+      landingEl.classList.add("open"); startLandingCanvas();
+    }
+    function openAuthFromLanding(mode) {
+      landingEl.classList.remove("open");
+      if ((mode === "register") !== isRegister) toggleLink.click();
+      authScreen.style.display = "flex"; chatScreen.style.display = "none";
+      (isRegister ? authName : authEmail).focus();
+    }
+    landingEl.querySelectorAll("[data-auth]").forEach(function(b) { b.addEventListener("click", function() { openAuthFromLanding(b.dataset.auth); }); });
+    landingEl.querySelectorAll("[data-prompt]").forEach(function(b) {
+      b.addEventListener("click", function() { sessionStorage.setItem("daed_prefill", b.dataset.prompt); openAuthFromLanding("register"); });
+    });
+    document.getElementById("auth-back").addEventListener("click", showLanding);
+    function applyLandingPrefill() {
+      const p = sessionStorage.getItem("daed_prefill");
+      if (p) { sessionStorage.removeItem("daed_prefill"); msgInput.value = p; msgInput.dispatchEvent(new Event("input")); msgInput.focus(); }
+    }
+
     (async function init() {
       if (getToken()) {
         try {
@@ -1351,8 +1594,8 @@ window.previewHtmlArtifact = function(btn) {
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             showChatUI(data.display_name); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
           }
+          if (res.status === 401 || res.status === 403) clearToken();
         } catch (e) {}
-        clearToken();
       }
       showAuth();
     })();

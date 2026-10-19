@@ -43,8 +43,8 @@ from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 
 app = FastAPI(title="Daedalus")
 templates = Jinja2Templates(directory="templates")
-if os.path.exists("static"):
-    app.mount("/static", StaticFiles(directory="static"), name="static")
+os.makedirs("static", exist_ok=True)
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
@@ -53,7 +53,32 @@ API_KEY_4 = os.getenv("GROQ_API_KEY_4", "").strip()
 API_KEY_5 = os.getenv("GROQ_API_KEY_5", "").strip()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
+def _load_secret_key() -> str:
+    """JWT signing key. Set SECRET_KEY in the environment (required for multi-instance deploys). Without it, a random
+    key is generated once and persisted to SECRET_KEY_FILE (default ./.daedalus_secret_key) so sessions survive restarts."""
+    env_key = os.getenv("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    path = os.getenv("SECRET_KEY_FILE", ".daedalus_secret_key")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            stored = fh.read().strip()
+        if len(stored) >= 32:
+            return stored
+    except OSError:
+        pass
+    new_key = secrets.token_urlsafe(48)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_key)
+        print(f"SECRET_KEY not set; generated and persisted a signing key at {path}. Set SECRET_KEY in the environment for production.")
+    except OSError:
+        print("SECRET_KEY not set and key file not writable; sessions will reset on restart. Set SECRET_KEY in the environment.")
+    return new_key
+
+
+SECRET_KEY = _load_secret_key()
 APP_URL = os.getenv("APP_URL", "").rstrip("/")
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 FROM_EMAIL = os.getenv("FROM_EMAIL", "onboarding@resend.dev")
@@ -284,7 +309,8 @@ STEM_DIRECTIVE = (
 HARD_TASK_CHECK = (
     "Hard task: plan briefly, solve, then silently self-check (recompute numbers and units, test edge cases, "
     "trace code paths for errors) and fix issues before the final answer. Show only the final verified answer. "
-    "Never fabricate test results or hardcode expected outputs."
+    "Never fabricate test results or hardcode expected outputs. Never write output, expected-output or test-runner blocks: "
+    "the server runs Python tests and appends the real output itself."
 )
 FOLLOWUP_PATTERNS = re.compile(
     r"^\s*(?:and\s+)?(?:explain(?: (?:more|further|that|it|again))?|elaborate|more|why\??|how\??|how so|continue|go on|keep going|"
@@ -909,6 +935,11 @@ def can_use_uploads(plan: str) -> bool:
     return (plan or "free").lower() in ("plus", "premium")
 
 
+def make_conversation_title(text: str) -> str:
+    t = re.sub(r"\s+", " ", re.sub(r"```[\s\S]*?(```|$)", " ", text or "")).strip(" .:-") or "New chat"
+    return (t[:48].rstrip() + "...") if len(t) > 48 else t
+
+
 def get_user_conversation(db: Session, user: User, conversation_id: int) -> Conversation:
     conv = db.query(Conversation).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first()
     if not conv:
@@ -960,9 +991,11 @@ _LATEX_SYMBOLS = {
     "dots": "…", "ldots": "…", "cdots": "⋯", "angle": "∠", "perp": "⊥", "parallel": "∥", "dot": "", "vec": "", "hat": "", "bar": "",
     "sin": "sin", "cos": "cos", "tan": "tan", "ln": "ln", "log": "log", "exp": "exp", "max": "max", "min": "min", "lim": "lim",
 }
-_SUP = str.maketrans("0123456789+-=()niax", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱᵃˣ")
+_SUP_SRC = "0123456789+-=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW"
+_SUP_DST = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ"
+_SUP = str.maketrans(_SUP_SRC, _SUP_DST)
 _SUB = str.maketrans("0123456789+-=()aeoxijknmprst", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚᵣₛₜ")
-_SUP_OK = set("0123456789+-=()niax")
+_SUP_OK = set(_SUP_SRC)
 _SUB_OK = set("0123456789+-=()aeoxijknmprst")
 
 
@@ -1031,7 +1064,7 @@ def latex_to_unicode(t: str) -> str:
                 b, i = _read_group(t, i)
                 den = latex_to_unicode(b).strip()
                 den = den if re.fullmatch(r"[\d\.]+|[^\W\d]|\(.*\)", den) else f"({den})"
-                out.append(f"{_wrap(latex_to_unicode(a))}/{den}")
+                out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
             elif cmd == "sqrt":
                 deg = ""
                 if i < n and t[i] == "[":
@@ -1041,7 +1074,7 @@ def latex_to_unicode(t: str) -> str:
                 a, i = _read_group(t, i)
                 root = {"3": "∛", "4": "∜"}.get(deg.strip(), (deg.strip().translate(_SUP) + "√") if deg.strip() else "√")
                 out.append(root + _wrap(latex_to_unicode(a)))
-            elif cmd in ("text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathcal", "boldsymbol", "mathsf", "unit"):
+            elif cmd in ("text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathcal", "boldsymbol", "mathsf", "unit", "boxed", "fbox", "mathbb"):
                 a, i = _read_group(t, i)
                 out.append(latex_to_unicode(a))
             elif cmd in ("vec", "hat", "bar", "dot", "ddot", "overline", "tilde"):
@@ -1054,7 +1087,26 @@ def latex_to_unicode(t: str) -> str:
                 out.append(sym + " " if sym.isalpha() and sym.isascii() and i < n and t[i] not in " ({^_" else sym)
             continue
         if ch in "^_" and i + 1 < n:
-            a, i = _read_group(t, i + 1)
+            if t[i + 1] == "(":
+                k, depth = i + 1, 0
+                while k < n:
+                    depth += 1 if t[k] == "(" else (-1 if t[k] == ")" else 0)
+                    if depth == 0:
+                        break
+                    k += 1
+                inner = latex_to_unicode(t[i + 2:k]).replace("−", "-").replace(" ", "")
+                table, ok = (_SUP, _SUP_OK) if ch == "^" else (_SUB, _SUB_OK)
+                if inner and all(c in ok for c in inner):
+                    out.append(("(" + inner + ")").translate(table))
+                else:
+                    out.append(ch + "(" + inner + ")")
+                i = k + 1
+                continue
+            if t[i + 1].isdigit():
+                m_d = re.match(r"\d+", t[i + 1:])
+                a, i = m_d.group(0), i + 1 + len(m_d.group(0))
+            else:
+                a, i = _read_group(t, i + 1)
             a = latex_to_unicode(a).strip()
             ok, table = (_SUP_OK, _SUP) if ch == "^" else (_SUB_OK, _SUB)
             if a and all(c in ok for c in a):
@@ -1075,7 +1127,8 @@ def _latex_line_filter(seg: str) -> str:
     """Apply LaTeX conversion only to lines that look like math, leaving prose, JSON-ish text and inline code untouched."""
     lines = []
     for line in seg.split("\n"):
-        if re.search(r"\\[A-Za-z]+|\\[\(\)\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]", line):
+        line = re.sub(r"\bboxed\(([^()]*)\)", r"\1", line)
+        if re.search(r"\\[A-Za-z]+|\\[\(\)\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]|[\w\)\]]\^[\w\(\-]", line):
             parts = re.split(r"(`[^`\n]+`)", line)
             line = "".join(p if p.startswith("`") else latex_to_unicode(p) for p in parts)
         lines.append(line)
@@ -1322,6 +1375,83 @@ def python_block_is_safe_to_run(code: str) -> bool:
     return True
 
 
+def drop_local_module_imports(code: str) -> str:
+    """Answers often split code into 'module' and 'tests' blocks and import one from the other
+    (e.g. `from lru_cache import LRUCache`). Once blocks are concatenated those imports are redundant, so drop any
+    import from a non-allowlisted module whose imported names are all defined in the combined code."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    defined = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    defined |= {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    drop_lines = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] not in PY_TEST_ALLOWED_IMPORTS:
+            if all(a.name in defined for a in node.names):
+                drop_lines.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    if not drop_lines:
+        return code
+    return "\n".join(l for i, l in enumerate(code.splitlines(), 1) if i not in drop_lines)
+
+
+_OUTPUT_LABEL = re.compile(r"(?:actual|real|expected|sample|example|test|console|program|script|runner)?\s*(?:output|result|results|run|running|prints?|log)\b|tests? (?:pass|passed)|you should see|will (?:print|output|show)", re.IGNORECASE)
+_OUTPUT_LANGS = {"", "text", "txt", "console", "output", "bash", "sh", "shell", "plaintext", "log", "terminal", "none"}
+
+
+def strip_model_claimed_outputs(text: str, server_ran: bool) -> str:
+    """Remove model-written 'output' blocks so the only execution output a reply can show is the server's own run."""
+    if not text:
+        return text
+    lines = text.split("\n")
+    out: List[str] = []
+    i, removed = 0, 0
+    while i < len(lines):
+        line = lines[i]
+        m = re.match(r"^\s*```\s*([\w+-]*)", line)
+        if m:
+            j = i + 1
+            while j < len(lines) and not re.match(r"^\s*```\s*$", lines[j]):
+                j += 1
+            if m.group(1).lower() not in _OUTPUT_LANGS:
+                out.extend(lines[i:j + 1])
+                i = j + 1
+                continue
+            body = lines[i + 1:j]
+            context = "\n".join(l for l in out[-3:] if l.strip())
+            only_commands = body and all(re.match(r"^\s*(?:\$\s*)?(?:python3?|pip3?|pytest|cd|ls)\b", b) for b in body if b.strip())
+            looks_like_output = bool(_OUTPUT_LABEL.search(context)) or any(re.match(r"^\s*\$\s*python", b) for b in body) or any(re.search(r"\bRan \d+ tests?\b|^OK$|PASS|passed", b) for b in body)
+            if looks_like_output and not only_commands:
+                while out and (not out[-1].strip() or (_OUTPUT_LABEL.search(out[-1]) and len(out[-1]) < 160)):
+                    out.pop()
+                removed += 1
+                i = j + 1
+                continue
+            out.extend(lines[i:j + 1])
+            i = j + 1
+            continue
+        out.append(line)
+        i += 1
+    cleaned = "\n".join(out)
+    inline_claim = re.compile(
+        r"^\s*(?:[•\-\*]\s*)?\**\s*(?:actual |real |expected |sample |example |program |test |console )?(?:output|result|test results?)\s*\**\s*:\**\s*\S.*$"
+        r"|^\s*(?:[•\-\*]\s*)?\**\s*all \d* ?tests? (?:pass|passed|succeeded)\b.*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    cleaned, n_inline = inline_claim.subn("", cleaned)
+    removed += n_inline
+    cleaned = re.sub(r"^.*\bX\.X{2,}.*$", "", cleaned, flags=re.MULTILINE)
+    if removed:
+        cleaned = re.sub(
+            r"^.*\b(?:output (?:shown )?above|shown above is|typical (?:format|output)|will (?:generate|display|produce) the (?:real|actual|standard)|should (?:see|print|output)|expected to (?:print|output))\b.*$",
+            "", cleaned, flags=re.MULTILINE | re.IGNORECASE,
+        )
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    if removed and not server_ran:
+        cleaned = cleaned.rstrip() + "\n\n_Model-written output was removed because the server did not execute this code._"
+    return cleaned
+
+
 def _limit_child_resources() -> None:
     import resource
     resource.setrlimit(resource.RLIMIT_CPU, (4, 4))
@@ -1340,10 +1470,10 @@ def execute_python_tests_in_sandbox(response_text: str) -> Optional[Tuple[Option
     candidates = [b for b in blocks if re.search(r"\bassert\b|unittest|def test_|__main__", b) and len(b) < 20000]
     if not candidates or os.name != "posix":
         return None
-    code = candidates[-1]
+    code = drop_local_module_imports(candidates[-1])
     if len(blocks) > 1:
-        idx = max(i for i, b in enumerate(blocks) if b is code)
-        combined = "\n\n".join(blocks[: idx + 1])
+        idx = max(i for i, b in enumerate(blocks) if b is candidates[-1])
+        combined = drop_local_module_imports("\n\n".join(blocks[: idx + 1]))
         if python_block_is_safe_to_run(combined):
             code = combined
     if not python_block_is_safe_to_run(code):
@@ -1930,6 +2060,15 @@ async def update_memory(memory: str = Form(""), user: User = Depends(get_current
 @app.get("/conversations")
 async def list_conversations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).all()
+    changed = False
+    for c in rows:
+        if (c.title or "New chat") == "New chat":
+            first = db.query(Message).filter(Message.conversation_id == c.id, Message.role == "user").order_by(Message.id.asc()).first()
+            if first:
+                c.title = make_conversation_title(strip_hidden_ctx_for_ui(first.content))
+                changed = True
+    if changed:
+        db.commit()
     return JSONResponse({"conversations": [{"id": c.id, "title": c.title, "updated_at": c.updated_at.isoformat() if c.updated_at else None} for c in rows]})
 
 
@@ -1981,8 +2120,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         user_text = message.strip()
         if not user_text:
             return JSONResponse({"error": "Empty message"}, status_code=400)
-        if db.query(Message).filter(Message.conversation_id == conv.id).count() == 0 and conv.title == "New chat":
-            conv.title = (user_text[:48] + "...") if len(user_text) > 48 else user_text
+        if (conv.title or "New chat") == "New chat":
+            conv.title = make_conversation_title(user_text)
 
         db.add(Message(conversation_id=conv.id, role="user", content=user_text))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
@@ -2086,6 +2225,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 0.2, max_out, False, "high",
             ) or raw
 
+        server_ran = False
         if cached is None and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
             if audit_needed:
@@ -2102,6 +2242,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         if retest is None or retest[0] is not False:
                             raw, test_run = healed, retest
                             trace_log.append("Auto-Heal Compiler Pass")
+                server_ran = bool(test_run) and test_run[0] is not None
+                raw = strip_model_claimed_outputs(raw, server_ran)
                 if test_run is None and re.search(r"\b(?:all tests pass(?:ed)?|tests? (?:pass|passed)|PASS(?:ED)?)\b", raw):
                     trace_log.append("Python Tests Not Executed")
                     raw = raw.rstrip() + "\n\n**Server execution check (NOT RUN):** no runnable test block was found, so any test claims above are unverified."
@@ -2115,6 +2257,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
+        if stem_mode and not server_ran and "```" in raw and "Server execution check" not in raw:
+            raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
         if cache_key and cached is None and final and not is_false_refusal(final):
@@ -2223,8 +2367,8 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n### Uploaded File: `{fname}`\n```\n{decoded_txt}\n```\nRequest: {(caption or 'Analyze this file.').strip()}\n<!--DAEDALUS_CTX_END-->"
 
-        if db.query(Message).filter(Message.conversation_id == conv.id).count() == 0 and conv.title == "New chat":
-            conv.title = ((caption or f"File: {fname}")[:48] + "...") if len(caption or f"File: {fname}") > 48 else (caption or f"File: {fname}")
+        if (conv.title or "New chat") == "New chat":
+            conv.title = make_conversation_title(caption or f"File: {fname}")
 
         db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
