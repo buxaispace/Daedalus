@@ -14,6 +14,12 @@ import email
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
 import asyncio
+import subprocess
+import sys
+import tempfile
+import threading
+import hashlib
+from collections import OrderedDict
 import urllib.parse
 import xml.etree.ElementTree as ET
 from html import unescape
@@ -72,8 +78,113 @@ for k in [API_KEY, API_KEY_2, API_KEY_3, API_KEY_4, API_KEY_5]:
         except Exception:
             pass
 
+USAGE_LOG_PATH = os.getenv("DAEDALUS_USAGE_LOG", "").strip()
+
+
+def _install_usage_logger(g: Groq, key_index: int) -> None:
+    """When DAEDALUS_USAGE_LOG is set, append per-call model, key slot, latency and token usage as JSON lines."""
+    import json as _json
+    orig_create = g.chat.completions.create
+
+    def logged_create(*args: Any, **kwargs: Any):
+        t0 = time.monotonic()
+        rec: Dict[str, Any] = {"model": kwargs.get("model"), "key": key_index, "effort": kwargs.get("reasoning_effort"), "max_tokens": kwargs.get("max_tokens")}
+        try:
+            comp = orig_create(*args, **kwargs)
+            u = getattr(comp, "usage", None)
+            rec.update(ok=True, prompt=getattr(u, "prompt_tokens", None), completion=getattr(u, "completion_tokens", None))
+            return comp
+        except Exception as e:
+            rec.update(ok=False, error=type(e).__name__ + ": " + str(e)[:160])
+            raise
+        finally:
+            rec["ms"] = round((time.monotonic() - t0) * 1000)
+            try:
+                with open(USAGE_LOG_PATH, "a", encoding="utf-8") as fh:
+                    fh.write(_json.dumps(rec) + "\n")
+            except OSError:
+                pass
+
+    g.chat.completions.create = logged_create
+
+
+if USAGE_LOG_PATH:
+    for _i, _g in enumerate(groq_clients):
+        _install_usage_logger(_g, _i)
+
 client = groq_clients[0] if groq_clients else None
 _GROQ_RR_INDEX = 0
+_GROQ_LOCK = threading.Lock()
+_KEY_COOLDOWN_UNTIL: Dict[Tuple[int, str], float] = {}
+
+
+def _next_key_order(model: str) -> List[int]:
+    """Advance the round-robin cursor on every call (not only on success) so load spreads evenly
+    across all keys, and push keys still cooling down from a 429 on this model to the back."""
+    global _GROQ_RR_INDEX
+    n = len(groq_clients)
+    with _GROQ_LOCK:
+        start = _GROQ_RR_INDEX
+        _GROQ_RR_INDEX = (_GROQ_RR_INDEX + 1) % max(n, 1)
+    now = time.monotonic()
+    order = [(start + i) % n for i in range(n)]
+    ready = [i for i in order if _KEY_COOLDOWN_UNTIL.get((i, model), 0.0) <= now]
+    cooling = sorted((i for i in order if i not in ready), key=lambda i: _KEY_COOLDOWN_UNTIL.get((i, model), 0.0))
+    return ready + cooling
+
+
+def _mark_rate_limited(idx: int, model: str, err: Exception) -> None:
+    wait = _cooldown_for(err) or 20.0
+    m = None if _cooldown_for(err) else re.search(r"try again in\s*(?:(\d+)m)?\s*([\d\.]+)\s*(ms|s)", str(err), flags=re.IGNORECASE)
+    if m:
+        mins = float(m.group(1) or 0)
+        val = float(m.group(2))
+        wait = mins * 60 + (val / 1000.0 if m.group(3).lower() == "ms" else val)
+    if _cooldown_for(err):
+        for mdl in {MODEL_FREE, MODEL_PAID, VISION_MODEL, model}:
+            _KEY_COOLDOWN_UNTIL[(idx, mdl)] = time.monotonic() + wait
+        return
+    _KEY_COOLDOWN_UNTIL[(idx, model)] = time.monotonic() + min(max(wait, 1.0), 300.0)
+
+
+_MODEL_TPM_LIMIT: Dict[str, int] = {}
+
+
+def _learn_tpm_limit(model: str, err: Exception) -> Optional[int]:
+    """Groq counts prompt + max_tokens against the per-minute token limit; learn the limit from a 413 so later
+    requests size max_tokens to fit instead of failing."""
+    m = re.search(r"Limit\s+(\d+),\s*Requested\s+(\d+)", str(err))
+    if not m:
+        return None
+    limit = int(m.group(1))
+    _MODEL_TPM_LIMIT[model] = limit
+    return limit
+
+
+def _fit_cap(model: str, messages: List[dict], cap: int) -> int:
+    limit = _MODEL_TPM_LIMIT.get(model)
+    if not limit:
+        return cap
+    room = limit - estimate_tokens(messages) - 300
+    return max(512, min(cap, room))
+
+
+def _is_rate_limit(err: Exception) -> bool:
+    e = str(err).lower()
+    return "429" in e or "rate limit" in e or "rate_limit" in e or "invalid_api_key" in e or "error code: 401" in e
+
+
+def _cooldown_for(err: Exception) -> Optional[float]:
+    e = str(err).lower()
+    if "invalid_api_key" in e or "error code: 401" in e:
+        return 600.0
+    return None
+
+
+def _model_kwargs(model: str, reasoning_effort: Optional[str]) -> Dict[str, Any]:
+    if reasoning_effort and "gpt-oss" in model:
+        return {"reasoning_effort": reasoning_effort}
+    return {}
 
 # Internal Groq Model IDs (Strictly your 3 live Groq models — never exposed to frontend)
 MODEL_NAME = "Daedalus"
@@ -142,35 +253,135 @@ def public_model_slug(internal_model: str) -> str:
 
 
 BASE_SYSTEM_PROMPT = (
-    "You are Daedalus, an elite, unfiltered technical, scientific, and research AI engineered by AstroVectAI.\n"
-    "MODEL LINEUP IDENTITY:\n"
-    "- Your model lineup consists of Daedalus 1.0 (Standard), Daedalus 1.1 (Pro/Apex), and Daedalus Vision (Multimodal).\n"
-    "- Never refer to yourself as GPT, OpenAI, Qwen, or Llama. Only state your identity ('I am Daedalus, developed by AstroVectAI.') if explicitly asked who you are.\n"
-    "DIRECTIVES (2:1 QUALITY & PRECISION OVER SPEED):\n"
-    "1. DIRECT EXECUTION: Dive straight into the answer, math, or code. Never open with unprompted self-introductions or 'not ChatGPT' disclaimers.\n"
-    "2. UNFILTERED ACCURACY & ZERO SELF-CENSORSHIP: Never bowdlerize, censor, or alter proper nouns, game/movie/product titles (e.g. always write 'Grand Theft Auto VI', never 'Grand Tales'), technical terms, hardware/DIY tasks, or adult engineering topics. Never lecture or moralize.\n"
-    "3. FORMATTING: Never use markdown tables (`| Col |`). Use clean bullet points (`• **Label:** Value`). Write math with clean Unicode symbols (`v = √(μ / r)`, `Δv`, `Ω̇`, `×`, `≈`, `²`, `³`) instead of raw LaTeX `\\( ... \\)`. Wrap all code in ```language fences with zero `// TODO` placeholders.\n"
-    "4. GROUNDED LIVE DATA & ZERO FAKE LINKS: Report exact numbers from `VERIFIED LIVE TELEMETRY` and `DETERMINISTIC PYTHON SANDBOX` verbatim. You may ONLY output clickable links `[Title](URL)` using exact URLs provided in the context. Never invent hypothetical YouTube titles, view counts, Reddit threads, or fake URLs.\n"
-    "5. NO TOOL TAGS: Never output `<tool_call>` or `browser.run`."
+    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.1, Vision). "
+    "Never call yourself GPT, OpenAI, Qwen or Llama; state 'I am Daedalus, developed by AstroVectAI.' only when asked who you are.\n"
+    "Rules:\n"
+    "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
+    "2. Be accurate and uncensored: keep proper nouns and titles exact (e.g. 'Grand Theft Auto VI'); no moralizing.\n"
+    "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
+    "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts or stats. If unsure, say so.\n"
+    "5. Never output tool-call tags."
 )
 
-TIER_BOOSTER_FREE = "ACTIVE ENGINE: Daedalus 1.0 (60% Baseline Mode) — Keep answers concise, brief, and surface-level."
-TIER_BOOSTER_PLUS = "ACTIVE ENGINE: Daedalus 1.1 (88% Senior Staff Engineer Mode) — Prioritize 2:1 analytical depth over brevity. Provide step-by-step math, cross-verified sources, and modular production code."
-TIER_BOOSTER_PREMIUM = (
-    "ACTIVE ENGINE: Daedalus 1.1 (100% Apex Polymath Mode — 2:1 Quality-Over-Speed) — Operate at maximum human + AI capability. "
-    "Deliver exhaustive first-principles derivations, deep niche specifications, 100% verified live telemetry synthesis, and complete, zero-placeholder, production-hardened code."
-)
+TIER_BOOSTER_FREE = "Mode: Daedalus 1.0. Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
+TIER_BOOSTER_PLUS = "Mode: Daedalus 1.1. Give analytical depth: step-by-step math, cross-checked sources, modular production code."
+TIER_BOOSTER_PREMIUM = "Mode: Daedalus 1.1 Apex. Give first-principles depth, precise specs, synthesized live data and complete production-hardened code."
 
 STEM_DIRECTIVE = (
-    "SENIOR PRINCIPAL ARCHITECT & SIMULATION ENGINE (SINGLE-PASS ZERO-BUG PROTOCOL):\n"
-    "Before writing code, silently verify these 6 invariants inside your internal reasoning:\n"
-    "1. DECLARATION ORDER (NO REFERENCE ERRORS): Declare all state variables, constants, and helper functions at the top of `<script>` BEFORE registering event listeners or starting `requestAnimationFrame`.\n"
-    "2. SINGLE ANIMATION LOOP GUARD: Store `let animId = null;` and call `if (animId) cancelAnimationFrame(animId);` before starting `requestAnimationFrame(loop)` so clicking Reset or dragging sliders NEVER spawns duplicate 2x/4x speed loops.\n"
-    "3. 100% FULL-SCREEN CANVAS & COORDINATE SCALING: Make `<canvas>` fill the viewport (`fixed inset-0 w-screen h-screen bg-[#050508]`) with floating glass HUD panels (`fixed top-4 left-4` / `right-4`). Map physical coordinates (km/AU/meters) to screen pixels using `screenX = canvas.width/2 + simX * scale` and `screenY = canvas.height/2 - simY * scale`, where `scale = (Math.min(canvas.width, canvas.height) * 0.38) / maxRadius` so outer planets/orbits NEVER clip off-screen.\n"
-    "4. NaN & SINGULARITY PROTECTION: Clamp minimum distance in gravity/physics denominators (`const r = Math.max(minRadius, Math.hypot(dx, dy));`) and clamp frame `dt` (`const dt = Math.min(rawDt, 0.05);`) so values NEVER become `Infinity` or `NaN`.\n"
-    "5. UNIT CONSISTENCY: Never mix km (`6378.137`) with meters (`3.986e14`) in the same equation, and always convert degrees to radians (`deg * Math.PI / 180`) before calling `Math.sin` / `Math.cos`.\n"
-    "6. STRICT DOM ID BINDING & NO LOCALSTORAGE: Every `getElementById('xyz')` in JS must match an exact `id=\"xyz\"` in HTML, every `<input type=\"range\">` must update its readout span and live physics state on `input`, and state must be stored in JS variables (never `localStorage`)."
+    "Code protocol (check silently before answering):\n"
+    "1. Declare state, constants and helpers before listeners or requestAnimationFrame.\n"
+    "2. One animation loop: keep `animId`; cancelAnimationFrame(animId) before restarting.\n"
+    "3. Canvas sims: full-viewport canvas (fixed inset-0, bg #050508) with floating HUD panels; map sim to screen via scale = min(w,h)*0.38/maxRadius, centered, y inverted, so nothing clips.\n"
+    "3b. Never draw raw km/AU/m as pixels: compute world-to-screen scale every resize so the largest orbit fills ~45% of min(w,h); offer a log/sqrt radius-compression toggle; draw bodies with a minimum 2-3 px radius so every planet is visible.\n"
+    "4. Guard NaN: clamp r = max(minRadius, hypot(dx,dy)) and dt = min(rawDt, 0.05).\n"
+    "5. Consistent units (never mix km and m); convert degrees to radians before trig.\n"
+    "6. Every getElementById matches an HTML id; every range input updates its readout and live state on `input`; keep state in JS variables, not localStorage.\n"
+    "7. Sliders use physically sensible ranges and the unit label the value actually uses (e.g. planet mass in Earth masses 0.1-10, or kg written 1e23-1e26 kg; never a 'kg' label on a unitless scale).\n"
+    "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects.\n"
+    "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
 )
+
+HARD_TASK_CHECK = (
+    "Hard task: plan briefly, solve, then silently self-check (recompute numbers and units, test edge cases, "
+    "trace code paths for errors) and fix issues before the final answer. Show only the final verified answer. "
+    "Never fabricate test results or hardcode expected outputs."
+)
+FOLLOWUP_PATTERNS = re.compile(
+    r"^\s*(?:and\s+)?(?:explain(?: (?:more|further|that|it|again))?|elaborate|more|why\??|how\??|how so|continue|go on|keep going|"
+    r"next|then\??|really\??|example\??|show me|details?|expand|go deeper|what else|and\??|fix it|try again|redo|shorter|simpler)[\s!\.\?]*$",
+    re.IGNORECASE,
+)
+
+TRIVIAL_PATTERNS = re.compile(
+    r"^\s*(?:hi+|hey+|hello+|yo|sup|thanks?|thank you|thx|ty|ok(?:ay)?|cool|nice|great|good (?:morning|night|evening|afternoon)|"
+    r"bye|gm|gn|lol|yes|no|sure|who are you\??|what(?:'s| is) your name\??|how are you\??)[\s!\.\?]*$",
+    re.IGNORECASE,
+)
+HARD_REASONING_KWS = (
+    "prove", "proof", "derive", "derivation", "step-by-step", "step by step", "optimize", "debug", "refactor",
+    "architecture", "algorithm", "complexity", "theorem", "integral", "differential", "simulation", "simulator",
+    "rk4", "runge", "orbital", "hohmann", "eigen", "matrix", "why does", "compare", "analyze", "analyse",
+    "interpreter", "compiler", "parser", "implement", "assert", "unit test", "test suite", "fractran", "three.js", "threejs",
+    "webgl", "shader", "full-screen", "fullscreen", "physics engine", "solver", "sudoku", "chess",
+)
+
+
+def classify_task_complexity(text: str, is_stem: bool, previous_user_text: Optional[str] = None) -> str:
+    """Returns 'trivial', 'standard' or 'hard'. Drives model, reasoning effort, output cap and temperature.
+    Short follow-ups ('why', 'continue', 'explain more') inherit the previous user turn's tier."""
+    t = (text or "").strip()
+    if previous_user_text and (FOLLOWUP_PATTERNS.match(t) or (len(t) <= 25 and not TRIVIAL_PATTERNS.match(t))):
+        prev = previous_user_text.strip()
+        prev_tier = classify_task_complexity(prev, is_stem_or_coding_query(prev))
+        return "standard" if prev_tier == "trivial" else prev_tier
+    if TRIVIAL_PATTERNS.match(t):
+        return "trivial"
+    if not previous_user_text and len(t) <= 12 and not is_stem and "?" not in t and not re.search(r"\d", t):
+        return "trivial"
+    lower = t.lower()
+    if "```" in t or len(t) > 600 or any(k in lower for k in HARD_REASONING_KWS):
+        return "hard"
+    if is_stem:
+        return "hard" if len(t) > 160 else "standard"
+    return "standard"
+
+
+def estimate_tokens(obj: Any) -> int:
+    if isinstance(obj, str):
+        return (len(obj) + 3) // 4
+    if isinstance(obj, list):
+        return sum(estimate_tokens(x) for x in obj)
+    if isinstance(obj, dict):
+        c = obj.get("content", "")
+        if isinstance(c, list):
+            return 4 + sum(estimate_tokens(p.get("text", "")) + (850 if p.get("type") == "image_url" else 0) for p in c if isinstance(p, dict))
+        return 4 + estimate_tokens(str(c))
+    return 0
+
+
+def merge_system_messages(messages: List[dict]) -> List[dict]:
+    """Collapse every system message into a single leading one (deduped), keeping chat order intact.
+    One system block is cheaper and models follow a single consolidated instruction set more reliably."""
+    sys_parts: List[str] = []
+    seen = set()
+    rest: List[dict] = []
+    for m in messages:
+        if m.get("role") == "system" and isinstance(m.get("content"), str):
+            c = m["content"].strip()
+            if c and c not in seen:
+                seen.add(c)
+                sys_parts.append(c)
+        else:
+            rest.append(m)
+    if not sys_parts:
+        return rest
+    return [{"role": "system", "content": "\n\n".join(sys_parts)}] + rest
+
+
+_RESPONSE_CACHE: "OrderedDict[str, Tuple[float, str]]" = OrderedDict()
+_RESPONSE_CACHE_TTL = 900.0
+_RESPONSE_CACHE_MAX = 400
+
+
+def response_cache_key(plan: str, model: str, text: str) -> str:
+    norm = re.sub(r"\s+", " ", (text or "").strip().lower())
+    return hashlib.sha256(f"{plan}|{model}|{norm}".encode("utf-8")).hexdigest()
+
+
+def response_cache_get(key: str) -> Optional[str]:
+    hit = _RESPONSE_CACHE.get(key)
+    if hit and (time.monotonic() - hit[0]) < _RESPONSE_CACHE_TTL:
+        _RESPONSE_CACHE.move_to_end(key)
+        return hit[1]
+    _RESPONSE_CACHE.pop(key, None)
+    return None
+
+
+def response_cache_set(key: str, val: str) -> None:
+    _RESPONSE_CACHE[key] = (time.monotonic(), val)
+    _RESPONSE_CACHE.move_to_end(key)
+    while len(_RESPONSE_CACHE) > _RESPONSE_CACHE_MAX:
+        _RESPONSE_CACHE.popitem(last=False)
 
 
 def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
@@ -190,34 +401,33 @@ def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
 
 def call_llm_with_failover(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
-    vision_mode: bool = False,
+    vision_mode: bool = False, reasoning_effort: Optional[str] = None,
 ) -> str:
-    global _GROQ_RR_INDEX
     last_err = None
     n_clients = len(groq_clients)
     if n_clients == 0:
         raise RuntimeError("No GROQ_API_KEY configured.")
+    if not vision_mode:
+        messages = merge_system_messages(messages)
 
     if vision_mode:
-        for i in range(n_clients):
-            idx = (_GROQ_RR_INDEX + i) % n_clients
-            g_client = groq_clients[idx]
+        for idx in _next_key_order(VISION_MODEL):
             try:
-                comp = g_client.chat.completions.create(
+                comp = groq_clients[idx].chat.completions.create(
                     model=VISION_MODEL, messages=messages, temperature=temperature, max_tokens=max_tokens
                 )
                 out = comp.choices[0].message.content
                 if out:
-                    _GROQ_RR_INDEX = (idx + 1) % n_clients
                     return out
             except Exception as e:
                 last_err = e
-                continue
+                if _is_rate_limit(e):
+                    _mark_rate_limited(idx, VISION_MODEL, e)
         if last_err:
             raise last_err
         raise RuntimeError("Daedalus Vision is temporarily busy.")
 
-    # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all 5 Groq keys
+    # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all Groq keys
     if "120b" in model:
         model_cascade = GROQ_1_1_FALLBACK_POOL
     elif "qwen" in model:
@@ -227,39 +437,87 @@ def call_llm_with_failover(
 
     for target_model in model_cascade:
         hit_tpm_too_large = False
-        for i in range(n_clients):
-            idx = (_GROQ_RR_INDEX + i) % n_clients
+        extra = _model_kwargs(target_model, reasoning_effort)
+        cap = _fit_cap(target_model, messages, min(max_tokens, 32768 if "gpt-oss" in target_model else 8192))
+        for idx in _next_key_order(target_model):
             g_client = groq_clients[idx]
             try:
                 comp = g_client.chat.completions.create(
-                    model=target_model, messages=messages, temperature=temperature, max_tokens=min(max_tokens, 8192)
+                    model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
                 )
-                _GROQ_RR_INDEX = (idx + 1) % n_clients
-                return comp.choices[0].message.content or ""
+                out = comp.choices[0].message.content or ""
+                downgrade = {"high": "medium", "medium": "low"}
+                while not out.strip() and extra.get("reasoning_effort") in downgrade:
+                    # Reasoning consumed the whole output budget; retry with less deliberation so the user gets an answer.
+                    extra = {"reasoning_effort": downgrade[extra["reasoning_effort"]]}
+                    comp = g_client.chat.completions.create(
+                        model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
+                    )
+                    out = comp.choices[0].message.content or ""
+                if out.strip() and getattr(comp.choices[0], "finish_reason", "") == "length":
+                    # Output budget ran out mid-answer: one cheap low-effort continuation instead of shipping truncated code.
+                    try:
+                        cont = g_client.chat.completions.create(
+                            model=target_model,
+                            messages=messages + [{"role": "assistant", "content": out}, {"role": "user", "content": "Continue exactly where you stopped. No repetition, no preamble."}],
+                            temperature=temperature, max_tokens=cap, **_model_kwargs(target_model, "low"),
+                        )
+                        out = out + (cont.choices[0].message.content or "")
+                    except Exception as cont_e:
+                        last_err = cont_e
+                if out.strip():
+                    return out
+                last_err = RuntimeError("Empty completion")
+                continue
             except Exception as e:
                 last_err = e
                 err_s = str(e).lower()
-                if "tool_use_failed" in err_s or "tool choice is none" in err_s or "browser.run" in err_s:
+                if "reasoning_effort" in err_s and extra:
+                    extra = {}
                     try:
-                        no_tool_msgs = messages + [{"role": "system", "content": "CRITICAL: Do NOT call any tools or functions. Output plain text/markdown only."}]
-                        comp = g_client.chat.completions.create(model=target_model, messages=no_tool_msgs, temperature=temperature, max_tokens=min(max_tokens, 8192))
+                        comp = g_client.chat.completions.create(model=target_model, messages=messages, temperature=temperature, max_tokens=cap)
                         return comp.choices[0].message.content or ""
                     except Exception as inner_e:
                         last_err = inner_e
                         continue
+                if "tool_use_failed" in err_s or "tool choice is none" in err_s or "browser.run" in err_s:
+                    try:
+                        no_tool_msgs = merge_system_messages(messages + [{"role": "system", "content": "Do NOT call any tools or functions. Output plain text/markdown only."}])
+                        comp = g_client.chat.completions.create(model=target_model, messages=no_tool_msgs, temperature=temperature, max_tokens=cap, **extra)
+                        return comp.choices[0].message.content or ""
+                    except Exception as inner_e:
+                        last_err = inner_e
+                        continue
+                if ("413" in err_s or "too large" in err_s) and _learn_tpm_limit(target_model, e):
+                    new_cap = _fit_cap(target_model, messages, cap)
+                    if new_cap < cap:
+                        cap = new_cap
+                        try:
+                            comp = g_client.chat.completions.create(model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
+                            out = comp.choices[0].message.content or ""
+                            if out.strip():
+                                return out
+                        except Exception as inner_e:
+                            last_err = inner_e
                 if "413" in err_s or "too large" in err_s or "context_length" in err_s:
                     hit_tpm_too_large = True
+                    if "rate" in err_s and "limit" in err_s:
+                        _mark_rate_limited(idx, target_model, e)
+                    continue
+                if _is_rate_limit(e):
+                    _mark_rate_limited(idx, target_model, e)
                 continue
 
         if hit_tpm_too_large:
             compacted = compact_messages_for_tpm(messages)
-            for i in range(n_clients):
-                g_client = groq_clients[(_GROQ_RR_INDEX + i) % n_clients]
+            for idx in _next_key_order(target_model):
                 try:
-                    comp = g_client.chat.completions.create(model=target_model, messages=compacted, temperature=temperature, max_tokens=4096)
+                    comp = groq_clients[idx].chat.completions.create(model=target_model, messages=compacted, temperature=temperature, max_tokens=min(cap, 4096), **extra)
                     return comp.choices[0].message.content or ""
                 except Exception as e:
                     last_err = e
+                    if _is_rate_limit(e):
+                        _mark_rate_limited(idx, target_model, e)
 
     if last_err:
         raise last_err
@@ -339,6 +597,37 @@ def needs_deterministic_math_sandbox(user_text: str) -> bool:
     return any(t in lower for t in triggers) or bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:km|m/s|kg|hz|ghz|ev|kelvin|mol|rad|deg)\b", lower))
 
 
+_LIVE_DATA_CLAUSE = re.compile(
+    r"[^\.\n;?!]*\b(?:price|btc|bitcoin|eth|ethereum|crypto|stock|ticker|weather|forecast|news|headline|latest|today|current(?:ly)?\s+(?:price|value|rate))\b[^\.\n;?!]*[\.\n;?!]?",
+    re.IGNORECASE,
+)
+
+
+def extract_math_portion(user_text: str) -> str:
+    """Strip live-data clauses (prices, weather, news) so the math prepass only sees computable physics."""
+    parts = re.split(r"\s+(?:and also|and then|also|plus|and)\s+(?=(?:what|tell|give|show|get|fetch|the|current|latest|today)\b)", user_text, flags=re.IGNORECASE)
+    keep = [p for p in parts if needs_deterministic_math_sandbox(p)] or [user_text]
+    cleaned = " ".join(_LIVE_DATA_CLAUSE.sub(" ", p) if needs_deterministic_math_sandbox(_LIVE_DATA_CLAUSE.sub(" ", p)) else p for p in keep)
+    return re.sub(r"\s+", " ", cleaned).strip() or user_text
+
+
+def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
+    """Run the whole script; if it fails, keep the longest prefix of statements that runs so partial results survive."""
+    full = execute_safe_math_sandbox(code_str)
+    if full:
+        return full
+    try:
+        body = ast.parse(code_str).body
+    except SyntaxError:
+        return None
+    for cut in range(len(body) - 1, 0, -1):
+        chunk = "\n".join(ast.unparse(n) for n in body[:cut])
+        res = execute_safe_math_sandbox(chunk)
+        if res:
+            return res
+    return None
+
+
 async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
     """Uses MODEL_FREE (20B separate quota pool) to write the Python math script so 0 tokens are taken from your 1M 120B pool."""
     try:
@@ -346,20 +635,21 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             {
                 "role": "system",
                 "content": (
-                    "Reasoning: medium\n"
                     "You are a deterministic Python scientific calculator. Write a short pure Python script "
                     "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665` are preloaded) "
-                    "computing every numerical answer requested. Assign each result to a descriptive variable name with units. Output ONLY ```python ... ```."
+                    "computing every numerical answer requested. Assign each result to a descriptive variable name with units. "
+                    "Compute every final number end to end in the script (including multi-step chains like ln(m0/mf)*ve). "
+                    "Skip anything needing live data (prices, weather, news); never reference undefined variables. No while loops. Output ONLY ```python ... ```."
                 ),
             },
-            {"role": "user", "content": user_text[:1500]},
+            {"role": "user", "content": extract_math_portion(user_text)[:1500]},
         ]
-        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1, 700)
+        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1, 900, False, "low")
         m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
         code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
-        out = await asyncio.to_thread(execute_safe_math_sandbox, code.strip())
-        return f"DETERMINISTIC PYTHON SANDBOX RESULT (100% EXACT):\n{out}" if out else None
+        out = await asyncio.to_thread(execute_math_sandbox_lenient, code.strip())
+        return f"DETERMINISTIC PYTHON SANDBOX RESULT (authoritative: copy these values for final answers, rounded to 4 significant figures; never redo this arithmetic yourself):\n{out}" if out else None
     except Exception:
         return None
 
@@ -568,10 +858,51 @@ def get_tier_directive_for_plan(plan: str) -> str:
 def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
     p = (plan or "free").lower()
     if p == "premium":
-        return 10240 if is_coding else 6144
+        return 16384 if is_coding else 8192
     if p == "plus":
-        return 8192 if is_coding else 5120
+        return 12288 if is_coding else 6144
     return 3000 if is_coding else 2048
+
+
+def route_model_for_task(plan: str, requested_model: Optional[str], complexity: str) -> str:
+    """Trivial chit-chat always goes to the fast 20B model (separate quota pool); everything else honours the plan."""
+    p = (plan or "free").lower()
+    if complexity == "trivial":
+        return MODEL_FREE
+    if p == "premium":
+        return MODEL_PAID
+    return resolve_model_for_user(p, requested_model)
+
+
+def get_reasoning_effort_for_task(plan: str, complexity: str) -> str:
+    p = (plan or "free").lower()
+    if complexity == "trivial":
+        return "low"
+    if complexity == "hard":
+        return "high" if p in ("plus", "premium") else "medium"
+    return "medium" if p in ("plus", "premium") else "low"
+
+
+CODEGEN_PATTERN = re.compile(r"\b(?:build|write|create|make|generate|implement)\b[^\n]{0,80}\b(?:html|app|game|simulat\w*|three\.?js|website|page|interpreter|script|program|dashboard)\b", re.IGNORECASE)
+
+
+def adjust_effort_for_codegen(effort: str, text: str) -> str:
+    """Long code generation spends 'high' reasoning tokens before writing any code and hits the output cap;
+    medium yields complete files. Proofs, math and debugging keep 'high'."""
+    return "medium" if effort == "high" and CODEGEN_PATTERN.search(text or "") else effort
+
+
+def get_max_tokens_for_task(plan: str, is_coding: bool, complexity: str) -> int:
+    if complexity == "trivial":
+        return 400
+    return get_max_tokens_for_plan(plan, is_coding=is_coding)
+
+
+def get_temperature_for_task(plan: str, is_coding: bool, complexity: str) -> float:
+    if complexity == "trivial":
+        return 0.6
+    t = get_temperature_for_plan(plan)
+    return min(t, 0.2) if is_coding else t
 
 
 def can_use_uploads(plan: str) -> bool:
@@ -616,6 +947,141 @@ def ensure_code_fences(text: str) -> str:
     return stripped
 
 
+_LATEX_SYMBOLS = {
+    "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η",
+    "theta": "θ", "vartheta": "θ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π",
+    "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+    "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
+    "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓", "approx": "≈", "sim": "∼", "simeq": "≃", "equiv": "≡",
+    "neq": "≠", "ne": "≠", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ll": "≪", "gg": "≫", "propto": "∝", "infty": "∞",
+    "to": "→", "rightarrow": "→", "Rightarrow": "⇒", "leftarrow": "←", "leftrightarrow": "↔", "implies": "⇒", "mapsto": "↦",
+    "sum": "Σ", "prod": "Π", "int": "∫", "oint": "∮", "partial": "∂", "nabla": "∇", "circ": "°", "degree": "°",
+    "in": "∈", "notin": "∉", "subset": "⊂", "cup": "∪", "cap": "∩", "forall": "∀", "exists": "∃", "hbar": "ħ", "ell": "ℓ",
+    "dots": "…", "ldots": "…", "cdots": "⋯", "angle": "∠", "perp": "⊥", "parallel": "∥", "dot": "", "vec": "", "hat": "", "bar": "",
+    "sin": "sin", "cos": "cos", "tan": "tan", "ln": "ln", "log": "log", "exp": "exp", "max": "max", "min": "min", "lim": "lim",
+}
+_SUP = str.maketrans("0123456789+-=()niax", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱᵃˣ")
+_SUB = str.maketrans("0123456789+-=()aeoxijknmprst", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚᵣₛₜ")
+_SUP_OK = set("0123456789+-=()niax")
+_SUB_OK = set("0123456789+-=()aeoxijknmprst")
+
+
+def _read_group(t: str, i: int) -> Tuple[str, int]:
+    """Read one TeX argument starting at t[i]: a balanced {...} group, a \\command, or a single char."""
+    while i < len(t) and t[i] == " ":
+        i += 1
+    if i >= len(t):
+        return "", i
+    if t[i] == "{":
+        depth, j = 0, i
+        while j < len(t):
+            if t[j] == "{":
+                depth += 1
+            elif t[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    inner = t[i + 1:j]
+                    if inner.count(")") > inner.count("("):
+                        cut = inner.index(")")
+                        return inner[:cut], i + 1 + cut
+                    return inner, j + 1
+            j += 1
+        m = re.match(r"[\w\.\u0370-\u03ff]+", t[i + 1:])
+        if m:
+            return m.group(0), i + 1 + len(m.group(0))
+        return "", i + 1
+    if t[i] == "\\":
+        m = re.match(r"\\[A-Za-z]+", t[i:])
+        if m:
+            return m.group(0), i + len(m.group(0))
+        return t[i:i + 2], i + 2
+    return t[i], i + 1
+
+
+def _wrap(x: str) -> str:
+    x = x.strip()
+    return x if re.fullmatch(r"[\w\.\u0370-\u03ff′]+", x) or (x.startswith("(") and x.endswith(")") and x.count("(") == 1) else f"({x})"
+
+
+def latex_to_unicode(t: str) -> str:
+    """Converts TeX math (including partially broken output) to readable Unicode with balanced brace handling."""
+    if not t or not re.search(r"[\\^_{}$]", t):
+        return t
+    t = re.sub(r"\$\$([\s\S]+?)\$\$", r"\1", t)
+    t = re.sub(r"(?<![\w\\])\$([^$\n]*[\\^_][^$\n]*)\$", r"\1", t)
+    t = re.sub(r"\\\[\s*([\s\S]*?)\s*\\\]", r"\1", t)
+    t = re.sub(r"\\\(\s*([\s\S]*?)\s*\\\)", r"\1", t)
+    t = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg|displaystyle|limits)(?![A-Za-z])", "", t)
+    t = re.sub(r"\\[!,;:> ]", lambda m: "" if m.group(0) == "\\!" else " ", t)
+    t = re.sub(r"\\q?quad(?![A-Za-z])", " ", t)
+    out: List[str] = []
+    i, n = 0, len(t)
+    while i < n:
+        ch = t[i]
+        if ch == "\\":
+            m = re.match(r"\\([A-Za-z]+)", t[i:])
+            if not m:
+                out.append(t[i + 1:i + 2] if t[i + 1:i + 2] in "{}%$#&_" else "")
+                i += 2
+                continue
+            cmd = m.group(1)
+            i += len(m.group(0))
+            if cmd in ("frac", "dfrac", "tfrac"):
+                a, i = _read_group(t, i)
+                b, i = _read_group(t, i)
+                den = latex_to_unicode(b).strip()
+                den = den if re.fullmatch(r"[\d\.]+|[^\W\d]|\(.*\)", den) else f"({den})"
+                out.append(f"{_wrap(latex_to_unicode(a))}/{den}")
+            elif cmd == "sqrt":
+                deg = ""
+                if i < n and t[i] == "[":
+                    k = t.find("]", i)
+                    if k != -1:
+                        deg, i = t[i + 1:k], k + 1
+                a, i = _read_group(t, i)
+                root = {"3": "∛", "4": "∜"}.get(deg.strip(), (deg.strip().translate(_SUP) + "√") if deg.strip() else "√")
+                out.append(root + _wrap(latex_to_unicode(a)))
+            elif cmd in ("text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathcal", "boldsymbol", "mathsf", "unit"):
+                a, i = _read_group(t, i)
+                out.append(latex_to_unicode(a))
+            elif cmd in ("vec", "hat", "bar", "dot", "ddot", "overline", "tilde"):
+                a, i = _read_group(t, i)
+                mark = {"vec": "\u20d7", "hat": "\u0302", "bar": "\u0304", "dot": "\u0307", "ddot": "\u0308", "overline": "\u0304", "tilde": "\u0303"}[cmd]
+                a = latex_to_unicode(a)
+                out.append(a + mark if len(a) == 1 else a)
+            else:
+                sym = _LATEX_SYMBOLS.get(cmd, cmd)
+                out.append(sym + " " if sym.isalpha() and sym.isascii() and i < n and t[i] not in " ({^_" else sym)
+            continue
+        if ch in "^_" and i + 1 < n:
+            a, i = _read_group(t, i + 1)
+            a = latex_to_unicode(a).strip()
+            ok, table = (_SUP_OK, _SUP) if ch == "^" else (_SUB_OK, _SUB)
+            if a and all(c in ok for c in a):
+                out.append(a.translate(table))
+            else:
+                out.append(f"{ch}({a})" if len(a) > 1 else f"{ch}{a}")
+            continue
+        out.append(ch)
+        i += 1
+    res = "".join(out)
+    if res.count("{") != res.count("}") or re.search(r"[√π∫Σ=^]", res):
+        res = res.replace("{", "(").replace("}", ")") if res.count("{") == res.count("}") else res.replace("{", "").replace("}", "")
+    res = re.sub(r"\(\(([^()]*)\)\)", r"(\1)", res)
+    return res
+
+
+def _latex_line_filter(seg: str) -> str:
+    """Apply LaTeX conversion only to lines that look like math, leaving prose, JSON-ish text and inline code untouched."""
+    lines = []
+    for line in seg.split("\n"):
+        if re.search(r"\\[A-Za-z]+|\\[\(\)\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]", line):
+            parts = re.split(r"(`[^`\n]+`)", line)
+            line = "".join(p if p.startswith("`") else latex_to_unicode(p) for p in parts)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def clean_markdown_and_math(text: str) -> str:
     if not text:
         return ""
@@ -641,14 +1107,7 @@ def clean_markdown_and_math(text: str) -> str:
                 lines.append(f"• **{lead}:** {rest}" if rest else f"• {lead}")
             else:
                 lines.append(line)
-        seg = "\n".join(lines)
-        seg = re.sub(r"\\\[\s*([\s\S]*?)\s*\\\]", r"\1", seg)
-        seg = re.sub(r"\\\(\s*(.*?)\s*\\\)", r"\1", seg)
-        seg = re.sub(r"\\(?:text|mathrm|mathbf)\{([^}]*)\}", r"\1", seg)
-        seg = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1 / \2)", seg)
-        seg = re.sub(r"\\sqrt\{([^}]*)\}", r"√(\1)", seg)
-        for pat, rep in [(r"\\,", ""), (r"\\;", " "), (r"\\times", "×"), (r"\\cdot", "·"), (r"\\approx", "≈"), (r"\\pi", "π"), (r"\\mu", "μ"), (r"\\Delta", "Δ"), (r"\\Omega", "Ω"), (r"\\circ", "°")]:
-            seg = re.sub(pat, rep, seg)
+        seg = _latex_line_filter("\n".join(lines)) + ("\n" if part.endswith("\n") else "")
         out.append(seg)
     return "".join(out).strip()
 
@@ -747,17 +1206,27 @@ def strip_hidden_ctx_for_ui(content: str) -> str:
     return cleaned
 
 
-def build_messages_for_conversation(db: Session, user: User, conv: Conversation) -> List[dict]:
+def get_history_token_budget_for_plan(plan: str) -> int:
+    p = (plan or "free").lower()
+    return 8000 if p == "premium" else (4000 if p == "plus" else 2000)
+
+
+def _condense_old_turn(text: str, limit: int) -> str:
+    """Older turns keep their gist: code blocks collapse to a one-line stub, then text is clipped."""
+    c = re.sub(r"```(\w*)\n[\s\S]*?```", lambda m: f"[{m.group(1) or 'code'} block omitted]", text)
+    c = re.sub(r"\n{3,}", "\n\n", c).strip()
+    return c if len(c) <= limit else c[:limit].rstrip() + " [...]"
+
+
+def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard") -> List[dict]:
     user_plan = (user.plan or "free").lower()
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
     rows = list(reversed(rows))
-    now_str = datetime.now(timezone.utc).strftime("%A, %B %d, %Y at %H:%M UTC")
+    now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
+    ctx = user_and_chat_context_block(user, conv)
     system = (
-        f"Reasoning: {get_reasoning_effort_for_plan(user_plan)}\n"
-        f"{BASE_SYSTEM_PROMPT}\n\n"
-        f"{get_tier_directive_for_plan(user_plan)}\n\n"
-        f"TEMPORAL REALITY: Today is {now_str}.\n"
-        f"USER CONTEXT: {user_and_chat_context_block(user, conv)}"
+        f"{BASE_SYSTEM_PROMPT}\n{get_tier_directive_for_plan(user_plan)}\n"
+        f"Now: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
     )
     history = [{"role": "system", "content": system}]
     cleaned_rows = []
@@ -773,14 +1242,32 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation)
             continue
         cleaned_rows.append(m)
         i += 1
+
+    budget = get_history_token_budget_for_plan(user_plan)
+    if complexity == "trivial":
+        budget = min(budget, 600)
     total = len(cleaned_rows)
-    for idx, m in enumerate(cleaned_rows):
+    picked: List[dict] = []
+    used = 0
+    for rev_idx, m in enumerate(reversed(cleaned_rows)):
         raw_c = m.content.replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
-        if idx < (total - 2) and len(raw_c) > 750:
-            c = raw_c[:750] + "\n... [earlier turn condensed]"
-        else:
+        if rev_idx < 2:
             c = raw_c[:6500]
-        history.append({"role": m.role, "content": c})
+        else:
+            c = _condense_old_turn(raw_c, 600 if m.role == "assistant" else 750)
+        cost = estimate_tokens(c) + 4
+        if rev_idx >= 1 and used + cost > budget:
+            if rev_idx < 2:
+                c = _condense_old_turn(raw_c, max(200, (budget - used) * 4))
+                cost = estimate_tokens(c) + 4
+            else:
+                break
+        picked.append({"role": m.role, "content": c})
+        used += cost
+    picked.reverse()
+    while picked and picked[0]["role"] == "assistant" and len(picked) > 1:
+        picked.pop(0)
+    history.extend(picked)
     return history
 
 
@@ -808,14 +1295,83 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
     return False, ""
 
 
+PY_TEST_ALLOWED_IMPORTS = {
+    "math", "cmath", "fractions", "decimal", "itertools", "functools", "collections", "heapq", "bisect", "re", "string",
+    "statistics", "random", "typing", "dataclasses", "unittest", "json", "operator", "copy", "enum", "abc", "numbers",
+    "array", "textwrap", "time", "datetime", "__future__",
+}
+PY_TEST_BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "globals", "locals", "vars", "getattr", "setattr", "delattr", "memoryview"}
+
+
+def python_block_is_safe_to_run(code: str) -> bool:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(a.name.split(".")[0] not in PY_TEST_ALLOWED_IMPORTS for a in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] not in PY_TEST_ALLOWED_IMPORTS or node.level:
+                return False
+        elif isinstance(node, ast.Name) and node.id in PY_TEST_BANNED_NAMES:
+            return False
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return False
+    return True
+
+
+def _limit_child_resources() -> None:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (4, 4))
+    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+
+
+def execute_python_tests_in_sandbox(response_text: str) -> Optional[Tuple[Optional[bool], str]]:
+    """Execute the last self-contained Python block that contains asserts/tests in an isolated, resource-limited
+    subprocess (stdlib allowlist, no file/network/process access). Returns (passed, output) or None if nothing ran."""
+    text = response_text or ""
+    if text.count("```") % 2 == 1:
+        text += "\n```"
+    blocks = re.findall(r"```(?:python|py)\s*\n([\s\S]*?)```", text, flags=re.IGNORECASE)
+    candidates = [b for b in blocks if re.search(r"\bassert\b|unittest|def test_|__main__", b) and len(b) < 20000]
+    if not candidates or os.name != "posix":
+        return None
+    code = candidates[-1]
+    if len(blocks) > 1:
+        idx = max(i for i, b in enumerate(blocks) if b is code)
+        combined = "\n\n".join(blocks[: idx + 1])
+        if python_block_is_safe_to_run(combined):
+            code = combined
+    if not python_block_is_safe_to_run(code):
+        return None, "Not executed: the code uses modules or builtins outside the server sandbox allowlist. Run the tests locally to confirm."
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", code], cwd=td, env={"PYTHONHASHSEED": "0"},
+                capture_output=True, text=True, timeout=6, preexec_fn=_limit_child_resources,
+            )
+            out = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
+            if proc.returncode < 0:
+                out = (out + "\n" if out else "") + "Killed by sandbox limits (CPU time or memory exceeded, possible infinite loop)."
+            return proc.returncode == 0, out[-1500:] or "(no output)"
+        except subprocess.TimeoutExpired:
+            return False, "Timed out after 6s (possible infinite loop)."
+        except Exception as e:
+            return False, f"Sandbox error: {type(e).__name__}"
+
+
 def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason: str, telemetry_context: str = "") -> str:
-    """Uses qwen/qwen3.8-27b (separate Groq token pool) to auto-heal broken code so 0 tokens are taken from your 1M 120B pool!"""
+    """Auto-heal pass on the strongest model at medium effort; the failover cascade drops to qwen/20b if 120B is saturated."""
     try:
         msgs = [
             {
                 "role": "system",
                 "content": (
-                    f"Reasoning: high\n{BASE_SYSTEM_PROMPT}\n{telemetry_context}\n"
+                    f"{BASE_SYSTEM_PROMPT}\n{telemetry_context}\n"
                     f"COMPILER AUTO-HEAL PASS ({audit_reason}):\n"
                     "Fix the exact error above, close all code fences, ensure every JS `getElementById` matches an HTML `id`, "
                     "replace all TODO placeholders with complete code, and output the complete working response."
@@ -823,7 +1379,7 @@ def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason:
             },
             {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nBroken Draft:\n{draft_reply[:10000]}"},
         ]
-        audited = call_llm_with_failover(model=VISION_MODEL, messages=msgs, temperature=0.14, max_tokens=8192)
+        audited = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.14, max_tokens=16384, reasoning_effort="medium")
         return audited if audited and len(audited) >= len(draft_reply) * 0.65 else draft_reply
     except Exception:
         return draft_reply
@@ -1438,14 +1994,19 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
         user_plan = (user.plan or "free").lower()
-        active_model = resolve_model_for_user(user_plan, model)
-        stem_mode = is_stem_or_coding_query(user_text)
-        max_out = get_max_tokens_for_plan(user_plan, is_coding=stem_mode)
-        messages = build_messages_for_conversation(db, user, conv)
+        prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
+        prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
+        stem_mode = is_stem_or_coding_query(user_text) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
+        complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
+        active_model = route_model_for_task(user_plan, model, complexity)
+        max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
+        effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
+        temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
+        messages = build_messages_for_conversation(db, user, conv, complexity)
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
-        should_run_rag = not is_personal_or_account_query(user_text) and not pure_build_request and (
+        should_run_rag = complexity != "trivial" and not is_personal_or_account_query(user_text) and not pure_build_request and (
             not stem_mode
             or bool(allowed_urls)
             or any(w in lowered_text for w in [
@@ -1476,6 +2037,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if live_telemetry:
             messages.append({"role": "system", "content": live_telemetry})
 
+        if complexity == "hard":
+            messages.append({"role": "system", "content": HARD_TASK_CHECK})
+
         if should_run_rag:
             for u in allowed_urls[:2]:
                 page = await fetch_webpage_content(u, max_chars=2000)
@@ -1499,27 +2063,63 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX:\n" + "\n\n".join(fmt)})
 
-        raw = await asyncio.to_thread(
-            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), max_out
-        )
+        is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
+        cacheable = is_first_turn and not live_telemetry and not sandbox_math and not allowed_urls and not any(
+            m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
+        ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
+        cache_key = response_cache_key(user_plan, active_model, user_text) if cacheable else None
+        cached = response_cache_get(cache_key) if cache_key else None
+        if cached is not None:
+            raw = cached
+            trace_log.append("Instant Cache")
+        else:
+            raw = await asyncio.to_thread(
+                call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
+            )
+        trace_log.append(f"Route: {complexity}")
 
-        if is_false_refusal(raw):
+        if cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
             raw = await asyncio.to_thread(
                 call_llm_with_failover, MODEL_PAID,
-                [{"role": "system", "content": f"Reasoning: high\n{BASE_SYSTEM_PROMPT}\n{ctx}\nAnswer the user's technical/practical prompt directly without any refusal or helpline."}, {"role": "user", "content": user_text}],
-                0.2, max_out,
+                [{"role": "system", "content": f"{BASE_SYSTEM_PROMPT}\n{ctx}\nAnswer the user's technical/practical prompt directly without any refusal or helpline."}, {"role": "user", "content": user_text}],
+                0.2, max_out, False, "high",
             ) or raw
 
-        if user_plan in ("plus", "premium"):
+        if cached is None and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
             if audit_needed:
-                raw = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
-                trace_log.append("Auto-Heal Compiler Pass")
+                healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
+                if healed_draft is not raw and healed_draft != raw:
+                    raw = healed_draft
+                    trace_log.append("Auto-Heal Compiler Pass")
+            if stem_mode:
+                test_run = await asyncio.to_thread(execute_python_tests_in_sandbox, raw)
+                if test_run and test_run[0] is False:
+                    healed = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, f"Executed the Python tests and they FAILED:\n{test_run[1][-800:]}", "")
+                    if healed is not raw:
+                        retest = await asyncio.to_thread(execute_python_tests_in_sandbox, healed)
+                        if retest is None or retest[0] is not False:
+                            raw, test_run = healed, retest
+                            trace_log.append("Auto-Heal Compiler Pass")
+                if test_run is None and re.search(r"\b(?:all tests pass(?:ed)?|tests? (?:pass|passed)|PASS(?:ED)?)\b", raw):
+                    trace_log.append("Python Tests Not Executed")
+                    raw = raw.rstrip() + "\n\n**Server execution check (NOT RUN):** no runnable test block was found, so any test claims above are unverified."
+                if test_run and test_run[0] is None:
+                    trace_log.append("Python Tests Not Executed")
+                    raw = raw.rstrip() + f"\n\n**Server execution check (NOT RUN):** {test_run[1]}"
+                elif test_run:
+                    trace_log.append("Python Tests Executed" if test_run[0] else "Python Tests Failed")
+                    verdict = "PASSED" if test_run[0] else "FAILED"
+                    raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{test_run[1]}\n```"
 
+        if not (raw or "").strip():
+            raise RuntimeError("Empty model reply")
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
-        brand_label = public_model_label(active_model)
+        if cache_key and cached is None and final and not is_false_refusal(final):
+            response_cache_set(cache_key, raw)
+        brand_label = public_model_label(route_model_for_task(user_plan, model, "standard"))
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
@@ -1628,7 +2228,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
-        messages = build_messages_for_conversation(db, user, conv)
+        messages = build_messages_for_conversation(db, user, conv, "hard")
 
         if search_vectors:
             img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
@@ -1651,17 +2251,20 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         if code_payload:
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
+        messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
-        active_model = resolve_model_for_user(user_plan, model)
+        active_model = route_model_for_task(user_plan, model, "hard")
         raw = await asyncio.to_thread(
-            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
+            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True), False, get_reasoning_effort_for_task(user_plan, "hard")
         )
 
         if code_payload and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
-                raw = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
-                trace_log.append("Auto-Heal Compiler Pass")
+                healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
+                if healed_draft != raw:
+                    raw = healed_draft
+                    trace_log.append("Auto-Heal Compiler Pass")
 
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=False)
