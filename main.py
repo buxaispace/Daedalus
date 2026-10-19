@@ -46,12 +46,6 @@ API_KEY_3 = os.getenv("GROQ_API_KEY_3", "").strip()
 API_KEY_4 = os.getenv("GROQ_API_KEY_4", "").strip()
 API_KEY_5 = os.getenv("GROQ_API_KEY_5", "").strip()
 
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_API_KEY_2 = os.getenv("OPENROUTER_API_KEY_2", "").strip()
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "").strip()
-CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "").strip()
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
-
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 SECRET_KEY = os.getenv("SECRET_KEY", "change-me-in-production")
 APP_URL = os.getenv("APP_URL", "").rstrip("/")
@@ -65,7 +59,6 @@ CASHAPP_TAG = os.getenv("CASHAPP_TAG", "").strip()
 EMAIL_USER = os.getenv("EMAIL_USER", "").strip()
 EMAIL_APP_PASSWORD = os.getenv("EMAIL_APP_PASSWORD", "").replace(" ", "").strip()
 EMAIL_IMAP_HOST = os.getenv("EMAIL_IMAP_HOST", "imap.gmail.com").strip()
-TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 30
@@ -82,15 +75,16 @@ for k in [API_KEY, API_KEY_2, API_KEY_3, API_KEY_4, API_KEY_5]:
 client = groq_clients[0] if groq_clients else None
 _GROQ_RR_INDEX = 0
 
-# Internal Provider Model IDs (Kept strictly private on backend)
+# Internal Groq Model IDs (Strictly your 3 live Groq models — never exposed to frontend)
 MODEL_NAME = "Daedalus"
 MODEL_FREE = "openai/gpt-oss-20b"
 MODEL_PAID = "openai/gpt-oss-120b"
 VISION_MODEL = "qwen/qwen3.8-27b"
-VISION_FALLBACKS = [
+
+GROQ_1_1_FALLBACK_POOL = [
+    "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-20b",
 ]
 MAX_FILE_SIZE = 20 * 1024 * 1024
 
@@ -118,7 +112,7 @@ def get_shared_http() -> httpx.AsyncClient:
     global SHARED_ASYNC_HTTP
     if SHARED_ASYNC_HTTP is None or SHARED_ASYNC_HTTP.is_closed:
         SHARED_ASYNC_HTTP = httpx.AsyncClient(
-            timeout=5.5,
+            timeout=5.0,
             follow_redirects=True,
             headers=BROWSER_HEADERS,
             limits=httpx.Limits(max_keepalive_connections=25, max_connections=60),
@@ -140,11 +134,11 @@ def cache_set(key: str, val: Any) -> None:
 
 
 def public_model_label(internal_model: str) -> str:
-    return "Daedalus 1.1" if "120b" in (internal_model or "").lower() else "Daedalus 1.0"
+    return "Daedalus 1.1" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "Daedalus 1.0"
 
 
 def public_model_slug(internal_model: str) -> str:
-    return "daedalus-1.1" if "120b" in (internal_model or "").lower() else "daedalus-1.0"
+    return "daedalus-1.1" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "daedalus-1.0"
 
 
 BASE_SYSTEM_PROMPT = (
@@ -168,16 +162,14 @@ TIER_BOOSTER_PREMIUM = (
 )
 
 STEM_DIRECTIVE = (
-    "STEM, SIMULATION & INTERACTIVE WEB ARCHITECTURE ENGINE (MANDATORY — 2:1 QUALITY OVER SPEED):\n"
-    "1. IF BUILDING AN HTML/JS APP, GAME, OR PHYSICS/ORBITAL SIMULATOR:\n"
-    "   - Output ONE 100% complete, self-contained `<!DOCTYPE html>` file inside a ```html fence. NEVER truncate or use `// TODO`.\n"
-    "   - 100% FULL-SCREEN CANVAS + FLOATING GLASS HUD: Make the `<canvas>` fill the entire viewport (`fixed inset-0 w-screen h-screen bg-[#050508]`) and place Controls and Telemetry in sleek, translucent floating glass panels (`fixed top-4 left-4` and `fixed top-4 right-4 bg-black/75 backdrop-blur-md border border-white/15 rounded-xl p-4 z-50`) so the simulation uses 100% of the screen.\n"
-    "   - AUTO-FIT CAMERA SCALING + ZOOM & PAN (NEVER CLIP OUTER ORBITS): Dynamically compute the default camera zoom scale from the largest orbital radius (`baseScale = (Math.min(canvas.width, canvas.height) * 0.38) / maxOrbitalDistance`) so the outermost planet/satellite (e.g., Jupiter or apogee) fits 100% inside the viewport with margin to spare. Always support mouse-wheel zoom (`canvas.addEventListener('wheel', ...)`) and click-and-drag camera panning (`panX, panY`) plus a 'Reset View' button.\n"
-    "   - IMMEDIATE VISUAL RENDER ON FRAME 1: Pre-initialize an active orbit with starfield background, glowing bodies, spacecraft/planet labels, velocity vectors, and fading trajectory trails, and start `requestAnimationFrame(loop)` immediately.\n"
-    "   - STRICT DOM ID & SLIDER WIRING: Every `<input type=\"range\">` or `<button>` id referenced in `document.getElementById(...)` MUST exist in the HTML and update both its numeric label and live physics state on `input`.\n"
-    "   - NO BARE ES MODULE IMPORTS & NO LOCALSTORAGE: Use native 2D Canvas or global CDN scripts (`https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js`) and store state in JS variables.\n"
-    "2. IF WRITING PYTHON, RUST, C++, OR SOLVING MATH/PHYSICS:\n"
-    "   - Verify SI units (`m` vs `km`), sign conventions, and 4-stage RK4 numerical stability with zero placeholders."
+    "SENIOR PRINCIPAL ARCHITECT & SIMULATION ENGINE (SINGLE-PASS ZERO-BUG PROTOCOL):\n"
+    "Before writing code, silently verify these 6 invariants inside your internal reasoning:\n"
+    "1. DECLARATION ORDER (NO REFERENCE ERRORS): Declare all state variables, constants, and helper functions at the top of `<script>` BEFORE registering event listeners or starting `requestAnimationFrame`.\n"
+    "2. SINGLE ANIMATION LOOP GUARD: Store `let animId = null;` and call `if (animId) cancelAnimationFrame(animId);` before starting `requestAnimationFrame(loop)` so clicking Reset or dragging sliders NEVER spawns duplicate 2x/4x speed loops.\n"
+    "3. 100% FULL-SCREEN CANVAS & COORDINATE SCALING: Make `<canvas>` fill the viewport (`fixed inset-0 w-screen h-screen bg-[#050508]`) with floating glass HUD panels (`fixed top-4 left-4` / `right-4`). Map physical coordinates (km/AU/meters) to screen pixels using `screenX = canvas.width/2 + simX * scale` and `screenY = canvas.height/2 - simY * scale`, where `scale = (Math.min(canvas.width, canvas.height) * 0.38) / maxRadius` so outer planets/orbits NEVER clip off-screen.\n"
+    "4. NaN & SINGULARITY PROTECTION: Clamp minimum distance in gravity/physics denominators (`const r = Math.max(minRadius, Math.hypot(dx, dy));`) and clamp frame `dt` (`const dt = Math.min(rawDt, 0.05);`) so values NEVER become `Infinity` or `NaN`.\n"
+    "5. UNIT CONSISTENCY: Never mix km (`6378.137`) with meters (`3.986e14`) in the same equation, and always convert degrees to radians (`deg * Math.PI / 180`) before calling `Math.sin` / `Math.cos`.\n"
+    "6. STRICT DOM ID BINDING & NO LOCALSTORAGE: Every `getElementById('xyz')` in JS must match an exact `id=\"xyz\"` in HTML, every `<input type=\"range\">` must update its readout span and live physics state on `input`, and state must be stored in JS variables (never `localStorage`)."
 )
 
 
@@ -188,82 +180,60 @@ def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
     chat_msgs = [m for m in messages if m.get("role") in ("user", "assistant")]
     primary = sys_msgs[0].copy() if sys_msgs else {"role": "system", "content": BASE_SYSTEM_PROMPT}
     if len(sys_msgs) > 1:
-        primary["content"] += "\n\n" + "\n\n".join(str(m.get("content", ""))[:2200] for m in sys_msgs[1:])
+        primary["content"] += "\n\n" + "\n\n".join(str(m.get("content", ""))[:1600] for m in sys_msgs[1:])
     recent = []
     for m in chat_msgs[-2:]:
         c = m.get("content", "")
-        recent.append({"role": m["role"], "content": c[:13000] if isinstance(c, str) else c})
+        recent.append({"role": m["role"], "content": c[:9000] if isinstance(c, str) else c})
     return [primary] + recent
-
-
-def call_openai_compatible_provider(
-    endpoint_url: str, api_key: str, model_candidates: List[str],
-    messages: List[dict], temperature: float, max_tokens: int,
-    extra_headers: Optional[Dict[str, str]] = None,
-) -> Optional[str]:
-    if not api_key:
-        return None
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", **(extra_headers or {})}
-    for candidate in model_candidates:
-        try:
-            with httpx.Client(timeout=70.0) as http:
-                r = http.post(
-                    endpoint_url, headers=headers,
-                    json={"model": candidate, "messages": messages, "temperature": temperature, "max_tokens": min(max_tokens, 12288)},
-                )
-                if r.status_code == 200:
-                    content = r.json().get("choices", [{}])[0].get("message", {}).get("content")
-                    if content:
-                        return content
-        except Exception:
-            pass
-    return None
 
 
 def call_llm_with_failover(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
-    prefer_coding_specialist: bool = False, prefer_math_specialist: bool = False,
     vision_mode: bool = False,
 ) -> str:
     global _GROQ_RR_INDEX
     last_err = None
-    hit_limit = False
     n_clients = len(groq_clients)
+    if n_clients == 0:
+        raise RuntimeError("No GROQ_API_KEY configured.")
 
     if vision_mode:
-        if n_clients > 0:
-            for v_model in VISION_FALLBACKS:
-                for i in range(n_clients):
-                    g_client = groq_clients[(_GROQ_RR_INDEX + i) % n_clients]
-                    try:
-                        comp = g_client.chat.completions.create(model=v_model, messages=messages, temperature=temperature, max_tokens=max_tokens)
-                        out = comp.choices[0].message.content
-                        if out:
-                            _GROQ_RR_INDEX = (_GROQ_RR_INDEX + 1) % n_clients
-                            return out
-                    except Exception as e:
-                        last_err = e
-                        continue
-        for or_key in [OPENROUTER_API_KEY, OPENROUTER_API_KEY_2]:
-            if or_key:
-                res = call_openai_compatible_provider(
-                    "https://openrouter.ai/api/v1/chat/completions", or_key,
-                    ["qwen/qwen2.5-vl-32b-instruct:free", "meta-llama/llama-4-maverick:free"],
-                    messages, temperature, max_tokens,
-                    extra_headers={"HTTP-Referer": APP_URL or "https://astrovect.online", "X-Title": "Daedalus AI"},
-                )
-                if res:
-                    return res
-        if last_err:
-            raise last_err
-        raise RuntimeError("Daedalus Vision is temporarily busy.")
-
-    if n_clients > 0:
         for i in range(n_clients):
             idx = (_GROQ_RR_INDEX + i) % n_clients
             g_client = groq_clients[idx]
             try:
-                comp = g_client.chat.completions.create(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens)
+                comp = g_client.chat.completions.create(
+                    model=VISION_MODEL, messages=messages, temperature=temperature, max_tokens=max_tokens
+                )
+                out = comp.choices[0].message.content
+                if out:
+                    _GROQ_RR_INDEX = (idx + 1) % n_clients
+                    return out
+            except Exception as e:
+                last_err = e
+                continue
+        if last_err:
+            raise last_err
+        raise RuntimeError("Daedalus Vision is temporarily busy.")
+
+    # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all 5 Groq keys
+    if "120b" in model:
+        model_cascade = GROQ_1_1_FALLBACK_POOL
+    elif "qwen" in model:
+        model_cascade = [VISION_MODEL, MODEL_PAID, MODEL_FREE]
+    else:
+        model_cascade = [MODEL_FREE, VISION_MODEL]
+
+    for target_model in model_cascade:
+        hit_tpm_too_large = False
+        for i in range(n_clients):
+            idx = (_GROQ_RR_INDEX + i) % n_clients
+            g_client = groq_clients[idx]
+            try:
+                comp = g_client.chat.completions.create(
+                    model=target_model, messages=messages, temperature=temperature, max_tokens=min(max_tokens, 8192)
+                )
                 _GROQ_RR_INDEX = (idx + 1) % n_clients
                 return comp.choices[0].message.content or ""
             except Exception as e:
@@ -272,54 +242,28 @@ def call_llm_with_failover(
                 if "tool_use_failed" in err_s or "tool choice is none" in err_s or "browser.run" in err_s:
                     try:
                         no_tool_msgs = messages + [{"role": "system", "content": "CRITICAL: Do NOT call any tools or functions. Output plain text/markdown only."}]
-                        comp = g_client.chat.completions.create(model=model, messages=no_tool_msgs, temperature=temperature, max_tokens=max_tokens)
+                        comp = g_client.chat.completions.create(model=target_model, messages=no_tool_msgs, temperature=temperature, max_tokens=min(max_tokens, 8192))
                         return comp.choices[0].message.content or ""
                     except Exception as inner_e:
                         last_err = inner_e
                         continue
-                if any(k in err_s for k in ["413", "429", "rate_limit", "too large", "tpm", "quota"]):
-                    hit_limit = True
+                if "413" in err_s or "too large" in err_s or "context_length" in err_s:
+                    hit_tpm_too_large = True
                 continue
 
-    if CEREBRAS_API_KEY:
-        cb_models = ["gpt-oss-120b", "qwen-3-32b", "llama-3.3-70b"] if "120b" in model else ["gpt-oss-20b", "llama3.1-8b"]
-        res = call_openai_compatible_provider("https://api.cerebras.ai/v1/chat/completions", CEREBRAS_API_KEY, cb_models, messages, temperature, max_tokens)
-        if res:
-            return res
-
-    if NVIDIA_API_KEY:
-        nv_models = ["qwen/qwen2.5-coder-32b-instruct", model] if prefer_coding_specialist else (["deepseek-ai/deepseek-r1", model] if prefer_math_specialist else [model, "meta/llama-3.3-70b-instruct"])
-        res = call_openai_compatible_provider("https://integrate.api.nvidia.com/v1/chat/completions", NVIDIA_API_KEY, nv_models, messages, temperature, max_tokens)
-        if res:
-            return res
-
-    for or_key in [OPENROUTER_API_KEY, OPENROUTER_API_KEY_2]:
-        if or_key:
-            cands = [f"{model}:free" if not model.endswith(":free") else model, model]
-            if prefer_coding_specialist:
-                cands.insert(0, "qwen/qwen3-coder:free")
-            elif prefer_math_specialist:
-                cands.insert(0, "deepseek/deepseek-r1:free")
-            res = call_openai_compatible_provider(
-                "https://openrouter.ai/api/v1/chat/completions", or_key, cands, messages, temperature, max_tokens,
-                extra_headers={"HTTP-Referer": APP_URL or "https://astrovect.online", "X-Title": "Daedalus AI"},
-            )
-            if res:
-                return res
-
-    if hit_limit and n_clients > 0:
-        compacted = compact_messages_for_tpm(messages)
-        for m_try in [model, MODEL_PAID if model == MODEL_FREE else MODEL_FREE]:
-            for g_client in groq_clients:
+        if hit_tpm_too_large:
+            compacted = compact_messages_for_tpm(messages)
+            for i in range(n_clients):
+                g_client = groq_clients[(_GROQ_RR_INDEX + i) % n_clients]
                 try:
-                    comp = g_client.chat.completions.create(model=m_try, messages=compacted, temperature=temperature, max_tokens=6000)
+                    comp = g_client.chat.completions.create(model=target_model, messages=compacted, temperature=temperature, max_tokens=4096)
                     return comp.choices[0].message.content or ""
                 except Exception as e:
                     last_err = e
 
     if last_err:
         raise last_err
-    raise RuntimeError("No LLM API keys configured.")
+    raise RuntimeError("All Groq API keys are currently busy.")
 
 
 def _safe_range(*args: int):
@@ -356,7 +300,7 @@ ALLOWED_AST_NODES = (
 
 
 def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
-    if not code_str or len(code_str) > 4000:
+    if not code_str or len(code_str) > 3500:
         return None
     try:
         tree = ast.parse(code_str, mode="exec")
@@ -382,9 +326,9 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
         }
         exec(compile(tree, filename="<sandbox>", mode="exec"), sandbox_globals, local_env)
         captured = [f"• `{k}` = `{repr(v)}`" for k, v in local_env.items() if not k.startswith("_") and not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple))]
-        for pl in printed_lines[:12]:
+        for pl in printed_lines[:10]:
             captured.append(f"• `output`: `{pl}`")
-        return "\n".join(captured[:24]) if captured else None
+        return "\n".join(captured[:20]) if captured else None
     except Exception:
         return None
 
@@ -396,23 +340,22 @@ def needs_deterministic_math_sandbox(user_text: str) -> bool:
 
 
 async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
-    """2:1 Quality Mode: Uses Daedalus 1.1 (MODEL_PAID) with High Reasoning to write exact IEEE-754 verification scripts."""
+    """Uses MODEL_FREE (20B separate quota pool) to write the Python math script so 0 tokens are taken from your 1M 120B pool."""
     try:
         prompt = [
             {
                 "role": "system",
                 "content": (
-                    "Reasoning: high\n"
-                    "You are a deterministic Python scientific calculator. Write a pure Python script "
+                    "Reasoning: medium\n"
+                    "You are a deterministic Python scientific calculator. Write a short pure Python script "
                     "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665` are preloaded) "
-                    "that computes every exact numerical value, intermediate step, and sanity check requested by the user.\n"
-                    "Assign each result to a descriptive variable name with units. Output ONLY ```python ... ```."
+                    "computing every numerical answer requested. Assign each result to a descriptive variable name with units. Output ONLY ```python ... ```."
                 ),
             },
-            {"role": "user", "content": user_text[:2500]},
+            {"role": "user", "content": user_text[:1500]},
         ]
-        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, prompt, 0.1, 1400)
+        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1, 700)
         m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
         code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
         out = await asyncio.to_thread(execute_safe_math_sandbox, code.strip())
@@ -609,7 +552,7 @@ def get_reasoning_effort_for_plan(plan: str) -> str:
 
 def get_history_limit_for_plan(plan: str) -> int:
     p = (plan or "free").lower()
-    return 32 if p == "premium" else (22 if p == "plus" else 10)
+    return 14 if p == "premium" else (10 if p == "plus" else 6)
 
 
 def get_temperature_for_plan(plan: str) -> float:
@@ -625,10 +568,10 @@ def get_tier_directive_for_plan(plan: str) -> str:
 def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
     p = (plan or "free").lower()
     if p == "premium":
-        return 16384 if is_coding else 12288
+        return 10240 if is_coding else 6144
     if p == "plus":
-        return 14000 if is_coding else 9000
-    return 3500 if is_coding else 2500
+        return 8192 if is_coding else 5120
+    return 3000 if is_coding else 2048
 
 
 def can_use_uploads(plan: str) -> bool:
@@ -830,9 +773,13 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation)
             continue
         cleaned_rows.append(m)
         i += 1
+    total = len(cleaned_rows)
     for idx, m in enumerate(cleaned_rows):
         raw_c = m.content.replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
-        c = raw_c[:5000] + "\n... [truncated]" if idx < (len(cleaned_rows) - 2) and len(raw_c) > 5000 else raw_c
+        if idx < (total - 2) and len(raw_c) > 750:
+            c = raw_c[:750] + "\n... [earlier turn condensed]"
+        else:
+            c = raw_c[:6500]
         history.append({"role": m.role, "content": c})
     return history
 
@@ -843,34 +790,6 @@ def is_stem_or_coding_query(text: str) -> bool:
         return True
     kws = ["code", "script", "python", "javascript", "typescript", "html", "css", "react", "fastapi", "sql", "luau", "roblox", "c#", "c++", "java", "rust", "golang", "function", "bug", "error", "algorithm", "app with", "dashboard", "calculate", "equation", "formula", "derivative", "integral", "physics", "orbit", "orbital", "rocket", "delta-v", "gravity", "velocity", "trajectory", "engineering", "circuit", "theorem", "solve", "simulation", "precession", "inclination", "rk4", "simulator"]
     return any(k in lower for k in kws)
-
-
-def is_followup_code_edit(messages: List[dict]) -> bool:
-    return any(m.get("role") == "assistant" and ("```" in str(m.get("content", "")) or "<!DOCTYPE html>" in str(m.get("content", ""))) for m in messages[:-1])
-
-
-def generate_stem_architecture_blueprint(user_text: str, user_plan: str) -> Optional[str]:
-    """2:1 Quality Mode: Generates a comprehensive 450-word Principal Engineering & Physics Specification."""
-    try:
-        spec_prompt = [
-            {
-                "role": "system",
-                "content": (
-                    "Reasoning: high\n"
-                    "You are a Chief Scientist, Principal Simulation Physicist & Staff UI Architect.\n"
-                    "Prioritize 2:1 QUALITY AND DEPTH over brevity. Output a comprehensive Technical & Mathematical Specification (up to 450 words):\n"
-                    "1. GOVERNING PHYSICS & MATH INVARIANTS: State the exact differential equations, numerical integrator (e.g., 4-stage RK4 with exact k1, k2, k3, k4 state-vector derivatives), conservation laws (energy/angular momentum), and unit conversions.\n"
-                    "2. VISUAL & CAMERA ARCHITECTURE (IF HTML/CANVAS/3D): Specify a dynamic auto-scaling camera (`scale = 0.38 * min(w,h) / maxRadius`) so all bodies (including outer planets like Jupiter) fit on screen simultaneously, logarithmic/hybrid distance scaling if inner and outer planets are shown together, starfield parallax, orbit trail buffers, vector arrows, and exact DOM `id`s for all interactive controls.\n"
-                    "3. EDGE-CASE & STABILITY GUARDS: Specify division-by-zero softening, timestep clamping (`Math.min(dt, 0.05)`), and full slider `input` event bindings.\n"
-                    "Output ONLY the technical specification—no code yet."
-                ),
-            },
-            {"role": "user", "content": user_text[:2500]},
-        ]
-        bp = call_llm_with_failover(model=MODEL_PAID, messages=spec_prompt, temperature=0.12, max_tokens=2000)
-        return strip_thinking_and_tool_tags(bp)
-    except Exception:
-        return None
 
 
 def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
@@ -890,51 +809,34 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
 
 
 def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason: str, telemetry_context: str = "") -> str:
+    """Uses qwen/qwen3.8-27b (separate Groq token pool) to auto-heal broken code so 0 tokens are taken from your 1M 120B pool!"""
     try:
         msgs = [
             {
                 "role": "system",
                 "content": (
                     f"Reasoning: high\n{BASE_SYSTEM_PROMPT}\n{telemetry_context}\n"
-                    f"2:1 DEEP QUALITY & COMPILER AUTO-HEAL PASS ({audit_reason}):\n"
-                    "1. Fix all syntax errors, close all code fences, and ensure every JS `getElementById` matches an exact HTML `id`.\n"
-                    "2. Replace all `// TODO` or `...` placeholders with complete, production-ready code.\n"
-                    "3. For HTML/Canvas simulations, ensure all sliders have working `input` listeners, the camera auto-scales so outer orbits fit on screen, and `requestAnimationFrame` starts immediately.\n"
-                    "4. Preserve all exact numbers from `VERIFIED LIVE TELEMETRY` and `DETERMINISTIC PYTHON SANDBOX`."
+                    f"COMPILER AUTO-HEAL PASS ({audit_reason}):\n"
+                    "Fix the exact error above, close all code fences, ensure every JS `getElementById` matches an HTML `id`, "
+                    "replace all TODO placeholders with complete code, and output the complete working response."
                 ),
             },
-            {"role": "user", "content": f"Request:\n{user_text[:2500]}\n\nDraft:\n{draft_reply}"},
+            {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nBroken Draft:\n{draft_reply[:10000]}"},
         ]
-        audited = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.14, max_tokens=16384, prefer_coding_specialist=True)
+        audited = call_llm_with_failover(model=VISION_MODEL, messages=msgs, temperature=0.14, max_tokens=8192)
         return audited if audited and len(audited) >= len(draft_reply) * 0.65 else draft_reply
     except Exception:
         return draft_reply
 
 
-async def extract_memory_notes_async(user_text: str) -> Tuple[Optional[str], Optional[str]]:
-    if not (client or OPENROUTER_API_KEY):
-        return None, None
-    lower = user_text.lower()
+def extract_memory_notes_fast(user_text: str) -> Tuple[Optional[str], Optional[str]]:
     u_note, c_note = None, None
-    try:
-        if any(t in lower for t in ["i am a ", "i'm a ", "i live in", "my background is", "about me:"]):
-            raw_u = await asyncio.to_thread(
-                call_llm_with_failover, MODEL_FREE,
-                [{"role": "system", "content": "Reasoning: low\nExtract 1 brief personal fact about the user (max 15 words)."}, {"role": "user", "content": user_text[:600]}],
-                0.1, 80,
-            )
-            if raw_u and not is_false_refusal(raw_u):
-                u_note = raw_u.strip()
-        if any(t in lower for t in ["remember that", "remember our", "for this project", "in this chat", "codename is", "mission is"]):
-            raw_c = await asyncio.to_thread(
-                call_llm_with_failover, MODEL_FREE,
-                [{"role": "system", "content": "Reasoning: low\nExtract 1 brief note (max 20 words) about the project state or codename."}, {"role": "user", "content": user_text[:600]}],
-                0.1, 80,
-            )
-            if raw_c and not is_false_refusal(raw_c):
-                c_note = raw_c.strip()
-    except Exception:
-        pass
+    m_u = re.search(r"\b(?:i am a|i'm a|i live in|my background is|about me:)\s+([^\.!\?\n]{3,60})", user_text, flags=re.I)
+    if m_u:
+        u_note = m_u.group(0).strip()[:80]
+    m_c = re.search(r"\b(?:remember that|remember our|for this project|in this chat|codename is|mission is)\s+([^\.!\?\n]{3,80})", user_text, flags=re.I)
+    if m_c:
+        c_note = m_c.group(0).strip()[:100]
     return u_note, c_note
 
 
@@ -1054,7 +956,7 @@ def is_personal_or_account_query(text: str) -> bool:
     return any(p in lower for p in pats) or (len(lower.split()) <= 2 and not extract_urls(text))
 
 
-def clean_html(html: str, max_chars: int = 3200) -> str:
+def clean_html(html: str, max_chars: int = 2400) -> str:
     if not html:
         return ""
     t = re.sub(r'<(script|style|svg|noscript|header|footer|nav|aside|form)[^>]*>.*?</\1>', ' ', html, flags=re.DOTALL | re.IGNORECASE)
@@ -1073,29 +975,29 @@ def parse_rss_timestamp(pub_date_str: str) -> float:
             return 0.0
 
 
-async def fetch_webpage_content(url: str, max_chars: int = 3000) -> Optional[Dict[str, str]]:
+async def fetch_webpage_content(url: str, max_chars: int = 2000) -> Optional[Dict[str, str]]:
     cached = cache_get(f"page:{url}", 300.0)
     if cached:
         return cached
     http = get_shared_http()
     try:
-        res = await http.get(url, timeout=4.8)
+        res = await http.get(url, timeout=4.2)
         if res.status_code == 200:
             title_m = re.search(r'<title[^>]*>(.*?)</title>', res.text, flags=re.IGNORECASE | re.DOTALL)
             title = unescape(title_m.group(1)).strip() if title_m else url
             body = clean_html(res.text, max_chars)
             if len(body) > 120 and "enable javascript" not in body.lower():
-                out = {"title": title[:110], "url": url, "snippet": body[:450], "content": body, "site": urllib.parse.urlparse(url).netloc}
+                out = {"title": title[:110], "url": url, "snippet": body[:380], "content": body, "site": urllib.parse.urlparse(url).netloc}
                 cache_set(f"page:{url}", out)
                 return out
     except Exception:
         pass
     try:
         if not url.startswith("https://news.google.com"):
-            jr = await http.get(f"https://r.jina.ai/{url}", timeout=5.0)
+            jr = await http.get(f"https://r.jina.ai/{url}", timeout=4.5)
             if jr.status_code == 200 and len(jr.text) > 120:
                 md = re.sub(r"\s+", " ", jr.text).strip()[:max_chars]
-                out = {"title": url[:90], "url": url, "snippet": md[:450], "content": md, "site": urllib.parse.urlparse(url).netloc}
+                out = {"title": url[:90], "url": url, "snippet": md[:380], "content": md, "site": urllib.parse.urlparse(url).netloc}
                 cache_set(f"page:{url}", out)
                 return out
     except Exception:
@@ -1124,7 +1026,7 @@ def generate_smart_search_queries(messages: List[dict], user_text: str, user_pla
             queries.append(s_clean[:95])
     if not queries:
         queries.append(re.sub(r'\s+', ' ', user_text).strip()[:95])
-    return queries[:(4 if user_plan == "premium" else (3 if user_plan == "plus" else 2))]
+    return queries[:(3 if user_plan == "premium" else 2)]
 
 
 async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
@@ -1133,7 +1035,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
         return cached
     http = get_shared_http()
     try:
-        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.8)
+        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.5)
         if r.status_code == 200:
             amt = float(r.json().get("data", {}).get("amount", 0))
             if amt > 0:
@@ -1144,7 +1046,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
         pass
     try:
         kr_pair = "XBTUSD" if symbol == "BTC" else f"{symbol}USD"
-        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={kr_pair}", timeout=3.8)
+        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={kr_pair}", timeout=3.5)
         if r.status_code == 200:
             res_d = r.json().get("result", {})
             if res_d:
@@ -1164,7 +1066,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
         return cached
     try:
         http = get_shared_http()
-        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=5d", timeout=3.8)
+        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=5d", timeout=3.5)
         if r.status_code == 200:
             meta = r.json().get("chart", {}).get("result", [{}])[0].get("meta", {})
             price = meta.get("regularMarketPrice")
@@ -1209,11 +1111,11 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if weather_match:
         city = weather_match.group(1).strip(" ,.;?!")
         try:
-            gr = await http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1", timeout=4.0)
+            gr = await http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1", timeout=3.8)
             if gr.status_code == 200 and gr.json().get("results"):
                 loc = gr.json()["results"][0]
                 lat, lon = loc["latitude"], loc["longitude"]
-                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure", timeout=4.0)
+                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure", timeout=3.8)
                 if wr.status_code == 200:
                     cur = wr.json().get("current", {})
                     tc = cur.get("temperature_2m")
@@ -1230,7 +1132,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if any(w in lower for w in ["spacex", "starship", "falcon", "nasa", "launch", "rocket", "artemis", "starbase"]):
         sq = "Starship" if "starship" in lower else ("SpaceX" if "spacex" in lower else "NASA")
         try:
-            r = await http.get(f"https://ll.thespacedevs.com/2.2.0/launch/?search={urllib.parse.quote(sq)}&ordering=-net&limit=4", timeout=4.5)
+            r = await http.get(f"https://ll.thespacedevs.com/2.2.0/launch/?search={urllib.parse.quote(sq)}&ordering=-net&limit=4", timeout=4.0)
             if r.status_code == 200:
                 for item in r.json().get("results", [])[:4]:
                     net = item.get("net", "")[:16].replace("T", " ") + " UTC"
@@ -1244,7 +1146,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     return ("VERIFIED LIVE TELEMETRY (FETCHED THIS SECOND — MANDATORY EXACT VALUES):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
 
 
-async def universal_web_and_entity_search(queries: List[str], max_total: int = 10) -> List[Dict[str, Any]]:
+async def universal_web_and_entity_search(queries: List[str], max_total: int = 8) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     http = get_shared_http()
 
@@ -1258,7 +1160,7 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
         vec_out: List[Dict[str, Any]] = []
         q_enc = urllib.parse.quote_plus(q_clean)
         try:
-            dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.5)
+            dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.0)
             if dr.status_code == 200:
                 links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', dr.text, re.I | re.S)
                 snips = re.findall(r'<td[^>]+class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', dr.text, re.I | re.S)
@@ -1266,27 +1168,27 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
                     raw_u, raw_t = links[i]
                     u = urllib.parse.parse_qs(urllib.parse.urlparse(raw_u).query).get("uddg", [raw_u])[0] if "uddg=" in raw_u else raw_u
                     if u.startswith("http"):
-                        vec_out.append({"title": clean_html(raw_t, 110), "url": u, "snippet": clean_html(snips[i], 420), "site": urllib.parse.urlparse(u).netloc})
+                        vec_out.append({"title": clean_html(raw_t, 110), "url": u, "snippet": clean_html(snips[i], 360), "site": urllib.parse.urlparse(u).netloc})
         except Exception:
             pass
         try:
-            rr = await http.get(f"https://www.reddit.com/search.json?q={q_enc}&sort=relevance&t=all&limit=3", timeout=4.5)
+            rr = await http.get(f"https://www.reddit.com/search.json?q={q_enc}&sort=relevance&t=all&limit=3", timeout=4.0)
             if rr.status_code == 200:
                 for child in rr.json().get("data", {}).get("children", [])[:3]:
                     d = child.get("data", {})
                     sub = d.get("subreddit_name_prefixed", "r/Reddit")
                     title = unescape(d.get("title", ""))
                     if title:
-                        vec_out.append({"title": f"Reddit ({sub}): {title[:85]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 360)}", "site": "reddit.com"})
+                        vec_out.append({"title": f"Reddit ({sub}): {title[:85]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 280)}", "site": "reddit.com"})
         except Exception:
             pass
         try:
-            wr = await http.get(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&format=json&utf8=&srlimit=2", timeout=4.5)
+            wr = await http.get(f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&format=json&utf8=&srlimit=2", timeout=4.0)
             if wr.status_code == 200:
                 for item in wr.json().get("query", {}).get("search", [])[:2]:
                     pt = item.get("title", "")
                     if pt:
-                        vec_out.append({"title": f"Wikipedia: {pt}", "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(pt.replace(' ', '_'))}", "snippet": clean_html(item.get("snippet", ""), 420), "site": "en.wikipedia.org"})
+                        vec_out.append({"title": f"Wikipedia: {pt}", "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(pt.replace(' ', '_'))}", "snippet": clean_html(item.get("snippet", ""), 360), "site": "en.wikipedia.org"})
         except Exception:
             pass
         if vec_out:
@@ -1306,7 +1208,7 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 1
     return unique[:max_total]
 
 
-async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool = True, crawl_count: int = 3) -> List[Dict[str, Any]]:
+async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool = True, crawl_count: int = 1) -> List[Dict[str, Any]]:
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
     http = get_shared_http()
@@ -1314,15 +1216,15 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
     if any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "space"]):
         st = "Starship" if "starship" in q_low else ("SpaceX" if "spacex" in q_low else "NASA")
         try:
-            r = await http.get(f"https://api.spaceflightnewsapi.net/v4/articles/?search={urllib.parse.quote(st)}&limit=5&ordering=-published_at", timeout=4.5)
+            r = await http.get(f"https://api.spaceflightnewsapi.net/v4/articles/?search={urllib.parse.quote(st)}&limit=5&ordering=-published_at", timeout=4.0)
             if r.status_code == 200:
                 for item in r.json().get("results", [])[:5]:
                     pub = item.get("published_at", "")
-                    sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:450], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:380], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
         except Exception:
             pass
     try:
-        r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.5)
+        r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.0)
         if r.status_code == 200:
             for item in ET.fromstring(r.text).findall(".//item")[:5]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
@@ -1332,11 +1234,11 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                 desc = unescape(re.sub(r'<[^>]+>', '', item.findtext("description") or "")).strip()
                 pub = (item.findtext("pubDate") or "").strip()
                 if title and link:
-                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:420], "site": urllib.parse.urlparse(link).netloc or "News", "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": urllib.parse.urlparse(link).netloc or "News", "ts": parse_rss_timestamp(pub)})
     except Exception:
         pass
     try:
-        r = await http.get(f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en", timeout=4.5)
+        r = await http.get(f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en", timeout=4.0)
         if r.status_code == 200:
             for item in ET.fromstring(r.text).findall(".//item")[:5]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
@@ -1344,12 +1246,12 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                 desc = unescape(re.sub(r'<[^>]+>', '', item.findtext("description") or "")).strip()
                 pub = (item.findtext("pubDate") or "").strip()
                 if title and link:
-                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:420], "site": item.findtext("source") or "News", "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": item.findtext("source") or "News", "ts": parse_rss_timestamp(pub)})
     except Exception:
         pass
     if deep_niche:
         try:
-            r = await http.get(f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(query)}&start=0&max_results=3&sortBy=relevance", timeout=4.8)
+            r = await http.get(f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(query)}&start=0&max_results=3&sortBy=relevance", timeout=4.2)
             if r.status_code == 200:
                 ns = {"atom": "http://www.w3.org/2005/Atom"}
                 for entry in ET.fromstring(r.text).findall("atom:entry", ns)[:3]:
@@ -1358,11 +1260,11 @@ async def execute_python_rag(query: str, max_sources: int = 8, deep_niche: bool 
                     l = (entry.findtext("atom:id", "", ns) or "").strip().replace("http://", "https://")
                     p = (entry.findtext("atom:published", "", ns) or "")[:10]
                     if t and l:
-                        sources.append({"title": f"ArXiv Paper ({p}): {t[:85]}", "url": l, "snippet": s[:500], "site": "arxiv.org", "ts": 100.0})
+                        sources.append({"title": f"ArXiv Paper ({p}): {t[:85]}", "url": l, "snippet": s[:420], "site": "arxiv.org", "ts": 100.0})
         except Exception:
             pass
 
-    web_extra = await universal_web_and_entity_search([query], max_total=4)
+    web_extra = await universal_web_and_entity_search([query], max_total=3)
     for w in web_extra:
         w["ts"] = 25.0
         sources.append(w)
@@ -1529,6 +1431,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         db.add(Message(conversation_id=conv.id, role="user", content=user_text))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
 
+        u_note, c_note = extract_memory_notes_fast(user_text)
+        if u_note and u_note not in (user.memory or ""):
+            user.memory = (((user.memory or "") + " | " + u_note).strip(" |"))[:3500]; db.commit()
+        if c_note and c_note not in (conv.chat_memory or ""):
+            conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
+
         user_plan = (user.plan or "free").lower()
         active_model = resolve_model_for_user(user_plan, model)
         stem_mode = is_stem_or_coding_query(user_text)
@@ -1536,64 +1444,48 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         messages = build_messages_for_conversation(db, user, conv)
         lowered_text = user_text.lower()
 
-        should_run_rag = not is_personal_or_account_query(user_text) and (
+        pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
+        should_run_rag = not is_personal_or_account_query(user_text) and not pure_build_request and (
             not stem_mode
             or bool(allowed_urls)
             or any(w in lowered_text for w in [
                 "docs", "documentation", "latest", "2026", "2025", "search", "news",
-                "mission", "nasa", "spacex", "starship", "flight", "data",
-                "constant", "fact-check", "fact check", "this week", "today",
-                "price", "current", "who", "when", "where", "history", "paper", "arxiv", "pinn"
+                "mission", "nasa", "spacex", "starship", "flight", "fact-check", "fact check",
+                "this week", "today", "price", "current", "history", "paper", "arxiv", "pinn"
             ])
         )
 
         async def _opt_math():
-            if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text):
+            if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
                 return await run_deterministic_math_prepass(user_text)
             return None
 
-        async def _opt_bp():
-            if stem_mode and user_plan in ("plus", "premium") and not is_followup_code_edit(messages):
-                return await asyncio.to_thread(generate_stem_architecture_blueprint, user_text, user_plan)
-            return None
-
-        sandbox_math, bp, live_telemetry, (u_note, c_note) = await asyncio.gather(
+        sandbox_math, live_telemetry = await asyncio.gather(
             _opt_math(),
-            _opt_bp(),
             fetch_live_telemetry(user_text, trace_log),
-            extract_memory_notes_async(user_text),
         )
-
-        if u_note and u_note not in (user.memory or ""):
-            user.memory = (((user.memory or "") + " | " + u_note).strip(" |"))[:3500]
-            db.commit()
-        if c_note and c_note not in (conv.chat_memory or ""):
-            conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]
-            db.commit()
 
         if sandbox_math:
             messages.append({"role": "system", "content": sandbox_math})
             trace_log.append("Verified Math Sandbox")
 
         if stem_mode and user_plan in ("plus", "premium"):
-            bp_section = f"\n\nARCHITECTURAL BLUEPRINT:\n{bp}\n" if bp else ""
-            if bp:
-                trace_log.append("Architecture Blueprint")
-            messages.append({"role": "system", "content": STEM_DIRECTIVE + bp_section})
+            messages.append({"role": "system", "content": STEM_DIRECTIVE})
+            trace_log.append("Senior Architect Protocol")
 
         if live_telemetry:
             messages.append({"role": "system", "content": live_telemetry})
 
         if should_run_rag:
             for u in allowed_urls[:2]:
-                page = await fetch_webpage_content(u, max_chars=3000)
+                page = await fetch_webpage_content(u, max_chars=2000)
                 if page:
                     messages.append({"role": "system", "content": f"USER PROVIDED LIVE WEBPAGE ({page['url']}):\n{page['content']}"})
                     trace_log.append(f"Crawled URL ({page.get('site', 'web')})")
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
-            max_src = 14 if user_plan == "premium" else (9 if user_plan == "plus" else 4)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=6, deep_niche=(user_plan in ("plus", "premium")), crawl_count=3) for q in queries), return_exceptions=True)
+            max_src = 8 if user_plan == "premium" else (6 if user_plan == "plus" else 3)
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), return_exceptions=True)
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -1604,11 +1496,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             allowed_urls.append(item["url"])
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:950]}" for i, s in enumerate(live_sources[:max_src], 1)]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX:\n" + "\n\n".join(fmt)})
 
         raw = await asyncio.to_thread(
-            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), max_out, stem_mode, bool(sandbox_math)
+            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), max_out
         )
 
         if is_false_refusal(raw):
@@ -1621,14 +1513,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
-            if not audit_needed and user_plan == "premium" and "```html" in raw.lower():
-                low_raw = raw.lower()
-                if "<canvas" in low_raw and ("addEventListener('input'" not in raw and 'addEventListener("input"' not in raw):
-                    audit_needed = True
-                    reason = "Enhance interactive slider input bindings, camera auto-scaling, and visual simulation polish."
             if audit_needed:
                 raw = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
-                trace_log.append("2:1 Deep Quality & Compiler Pass")
+                trace_log.append("Auto-Heal Compiler Pass")
 
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
@@ -1716,7 +1603,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             img_desc = (await asyncio.to_thread(
                 call_llm_with_failover, VISION_MODEL,
                 [{"role": "user", "content": [{"type": "text", "text": v_prompt}, {"type": "image_url", "image_url": {"url": data_url}}]}],
-                0.15, 1800, False, False, True,
+                0.15, 1800, True,
             )).strip()
             trace_log.append("Daedalus Vision")
 
@@ -1744,13 +1631,13 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         messages = build_messages_for_conversation(db, user, conv)
 
         if search_vectors:
-            img_sources = await universal_web_and_entity_search(search_vectors, max_total=10)
+            img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
             if not img_sources:
-                img_sources = await execute_python_rag(search_vectors[0], max_sources=6, deep_niche=False, crawl_count=2)
+                img_sources = await execute_python_rag(search_vectors[0], max_sources=5, deep_niche=False, crawl_count=1)
             if img_sources:
                 trace_log.append(f"Visual Web Verification ({len(img_sources)} sources)")
                 allowed_urls.extend(s["url"] for s in img_sources if s.get("url"))
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:550]}" for i, s in enumerate(img_sources, 1)]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:450]}" for i, s in enumerate(img_sources, 1)]
                 messages.append({
                     "role": "system",
                     "content": (
@@ -1767,14 +1654,14 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         active_model = resolve_model_for_user(user_plan, model)
         raw = await asyncio.to_thread(
-            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True), bool(code_payload)
+            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
         )
 
         if code_payload and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
                 raw = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
-                trace_log.append("2:1 Deep Quality & Compiler Pass")
+                trace_log.append("Auto-Heal Compiler Pass")
 
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=False)
