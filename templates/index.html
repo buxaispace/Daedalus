@@ -263,14 +263,15 @@
 
     #sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 20; }
     #artifact-modal {
-      display: none; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.82);
-      backdrop-filter: blur(10px); align-items: center; justify-content: center; padding: 18px;
+      display: none; position: fixed; inset: 0; z-index: 60; background: #050508;
+      width: 100vw; height: 100vh; height: 100dvh; padding: 0; margin: 0;
     }
     #artifact-modal.open { display: flex; }
     .artifact-window {
-      width: 100%; max-width: 1180px; height: 88vh; background: var(--surface);
-      border: 1px solid var(--border-strong); border-radius: 20px; display: flex; flex-direction: column; overflow: hidden;
+      width: 100vw; height: 100vh; height: 100dvh; background: var(--surface);
+      border: none; border-radius: 0; display: flex; flex-direction: column; overflow: hidden;
     }
+    .artifact-actions { display: flex; gap: 8px; }
     .artifact-top { padding: 10px 16px; background: #141419; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 0.84rem; }
     .artifact-close-btn { background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text); padding: 5px 12px; border-radius: 8px; cursor: pointer; }
     #artifact-iframe { flex: 1; width: 100%; border: none; background: #fff; }
@@ -400,9 +401,12 @@
     <div class="artifact-window">
       <div class="artifact-top">
         <span>Daedalus Live Interactive Sandbox</span>
-        <button type="button" class="artifact-close-btn" id="artifact-close">Close Preview ×</button>
+        <div class="artifact-actions">
+          <button type="button" class="artifact-close-btn" id="artifact-fullscreen" title="Toggle browser fullscreen">Fullscreen</button>
+          <button type="button" class="artifact-close-btn" id="artifact-close" title="Close (Esc)">Close Preview ×</button>
+        </div>
       </div>
-      <iframe id="artifact-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"></iframe>
+      <iframe id="artifact-iframe" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" allow="fullscreen; autoplay; gamepad; xr-spatial-tracking"></iframe>
     </div>
   </div>
 
@@ -650,12 +654,46 @@ window.previewHtmlArtifact = function(btn) {
           });
         })();
       <\/script>`;
-      const rawHtml = codeEl.textContent;
-      document.getElementById("artifact-iframe").srcdoc = rawHtml.includes("<head>")
-        ? rawHtml.replace("<head>", "<head>" + autoFillEngine)
-        : autoFillEngine + rawHtml;
+      let rawHtml = codeEl.textContent;
+      let harness = autoFillEngine;
+      if (/\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three['"]/.test(rawHtml)) {
+        const T_VER = "0.160.0";
+        const T_UMD = "0.147.0";
+        const hasImportMap = /<script[^>]+type=["']importmap["']/i.test(rawHtml);
+        rawHtml = rawHtml.replace(/<script[^>]*src=["'][^"']*three(?:\.module)?(?:\.min)?\.js["'][^>]*><\/script>/gi, "");
+        rawHtml = rawHtml.replace(/<script[^>]*src=["'][^"']*examples\/js\/controls\/OrbitControls\.js["'][^>]*><\/script>/gi, "");
+        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*three(?:@[\d\.]+)?\/build\/three\.module(?:\.min)?\.js\1/g, "$1three$1");
+        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*three(?:@[\d\.]+)?\/examples\/jsm\/([^'"]+)\1/g, "$1three/addons/$2$1");
+        harness += (hasImportMap ? "" :
+          '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/build/three.module.js",' +
+          '"three/addons/":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/examples/jsm/",' +
+          '"three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/examples/jsm/"}}<\/script>') +
+          '<script src="https://cdn.jsdelivr.net/npm/three@' + T_UMD + '/build/three.min.js"><\/script>' +
+          '<script src="https://cdn.jsdelivr.net/npm/three@' + T_UMD + '/examples/js/controls/OrbitControls.js"><\/script>' +
+          '<script>window.THREE = window.THREE || {}; if (window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;<\/script>';
+      }
+      const headMatch = rawHtml.match(/<head[^>]*>/i);
+      document.getElementById("artifact-iframe").srcdoc = headMatch
+        ? rawHtml.replace(headMatch[0], headMatch[0] + harness)
+        : harness + rawHtml;
       document.getElementById("artifact-modal").classList.add("open");
     };
+
+    function closeArtifactModal() {
+      if (document.fullscreenElement) { document.exitFullscreen().catch(function() {}); }
+      document.getElementById("artifact-modal").classList.remove("open");
+      document.getElementById("artifact-iframe").srcdoc = "";
+    }
+    document.getElementById("artifact-fullscreen").addEventListener("click", function() {
+      const modal = document.getElementById("artifact-modal");
+      if (document.fullscreenElement) { document.exitFullscreen().catch(function() {}); }
+      else if (modal.requestFullscreen) { modal.requestFullscreen().catch(function() {}); }
+    });
+    document.addEventListener("keydown", function(e) {
+      if (e.key === "Escape" && document.getElementById("artifact-modal").classList.contains("open") && !document.fullscreenElement) {
+        closeArtifactModal();
+      }
+    });
 
     let pyodideInstance = null;
     window.runPythonWasm = async function(btn) {
@@ -690,22 +728,86 @@ window.previewHtmlArtifact = function(btn) {
       } finally { btn.disabled = false; }
     };
 
-    document.getElementById("artifact-close").addEventListener("click", function() {
-      document.getElementById("artifact-modal").classList.remove("open");
-      document.getElementById("artifact-iframe").srcdoc = "";
-    });
+    document.getElementById("artifact-close").addEventListener("click", closeArtifactModal);
 
+    const LATEX_SYM = { alpha:"α", beta:"β", gamma:"γ", delta:"δ", epsilon:"ε", varepsilon:"ε", zeta:"ζ", eta:"η", theta:"θ", lambda:"λ", mu:"μ", nu:"ν", xi:"ξ", pi:"π", rho:"ρ", sigma:"σ", tau:"τ", phi:"φ", varphi:"φ", chi:"χ", psi:"ψ", omega:"ω",
+      Gamma:"Γ", Delta:"Δ", Theta:"Θ", Lambda:"Λ", Pi:"Π", Sigma:"Σ", Phi:"Φ", Psi:"Ψ", Omega:"Ω", times:"×", cdot:"·", div:"÷", pm:"±", mp:"∓", approx:"≈", sim:"∼", equiv:"≡", neq:"≠", ne:"≠",
+      le:"≤", leq:"≤", ge:"≥", geq:"≥", ll:"≪", gg:"≫", propto:"∝", infty:"∞", to:"→", rightarrow:"→", Rightarrow:"⇒", leftarrow:"←", implies:"⇒", sum:"Σ", prod:"Π", int:"∫", partial:"∂", nabla:"∇",
+      circ:"°", degree:"°", in:"∈", hbar:"ħ", ell:"ℓ", dots:"…", ldots:"…", cdots:"⋯", angle:"∠", perp:"⊥", sin:"sin", cos:"cos", tan:"tan", ln:"ln", log:"log", exp:"exp", lim:"lim", max:"max", min:"min" };
+    const SUP_MAP = { "0":"⁰","1":"¹","2":"²","3":"³","4":"⁴","5":"⁵","6":"⁶","7":"⁷","8":"⁸","9":"⁹","+":"⁺","-":"⁻","=":"⁼","(":"⁽",")":"⁾","n":"ⁿ","i":"ⁱ","a":"ᵃ","x":"ˣ" };
+    const SUB_MAP = { "0":"₀","1":"₁","2":"₂","3":"₃","4":"₄","5":"₅","6":"₆","7":"₇","8":"₈","9":"₉","+":"₊","-":"₋","=":"₌","(":"₍",")":"₎","a":"ₐ","e":"ₑ","o":"ₒ","x":"ₓ","i":"ᵢ","j":"ⱼ","k":"ₖ","n":"ₙ","m":"ₘ","p":"ₚ","r":"ᵣ","s":"ₛ","t":"ₜ" };
+    function texGroup(t, i) {
+      while (i < t.length && t[i] === " ") i++;
+      if (i >= t.length) return ["", i];
+      if (t[i] === "{") {
+        let depth = 0;
+        for (let j = i; j < t.length; j++) {
+          if (t[j] === "{") depth++;
+          else if (t[j] === "}") { depth--; if (depth === 0) {
+            const inner = t.slice(i + 1, j);
+            if ((inner.match(/\)/g) || []).length > (inner.match(/\(/g) || []).length) { const cut = inner.indexOf(")"); return [inner.slice(0, cut), i + 1 + cut]; }
+            return [inner, j + 1];
+          } }
+        }
+        const m = t.slice(i + 1).match(/^[\w.\u0370-\u03ff]+/);
+        return m ? [m[0], i + 1 + m[0].length] : ["", i + 1];
+      }
+      if (t[i] === "\\") { const m = t.slice(i).match(/^\\[A-Za-z]+/); return m ? [m[0], i + m[0].length] : [t.slice(i, i + 2), i + 2]; }
+      return [t[i], i + 1];
+    }
+    function texWrap(x) { x = x.trim(); return /^[\w.\u0370-\u03ff\u00b2\u00b3\u00b9\u2070-\u209f]+$/.test(x) || /^\([^()]*\)$/.test(x) ? x : "(" + x + ")"; }
+    function latexToUnicode(t) {
+      if (!t || !/[\\^_{}$]/.test(t)) return t;
+      t = t.replace(/\$\$([\s\S]+?)\$\$/g, "$1").replace(/(^|[^\w\\])\$([^$\n]*[\\^_][^$\n]*)\$/g, "$1$2")
+        .replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1").replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, "$1")
+        .replace(/\\(?:left|right|big|Big|bigg|Bigg|displaystyle|limits)(?![A-Za-z])/g, "")
+        .replace(/\\!/g, "").replace(/\\[,;:> ]/g, " ").replace(/\\q?quad(?![A-Za-z])/g, " ");
+      let out = "", i = 0;
+      while (i < t.length) {
+        const ch = t[i];
+        if (ch === "\\") {
+          const m = t.slice(i).match(/^\\([A-Za-z]+)/);
+          if (!m) { const nx = t[i + 1] || ""; out += "{}%$#&_".includes(nx) && nx ? nx : ""; i += 2; continue; }
+          const cmd = m[1]; i += m[0].length;
+          if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
+            let a, b; [a, i] = texGroup(t, i); [b, i] = texGroup(t, i);
+            let den = latexToUnicode(b).trim();
+            if (!/^(?:[\d.]+|[A-Za-z\u0370-\u03ff]|\(.*\))$/.test(den)) den = "(" + den + ")";
+            out += texWrap(latexToUnicode(a)) + "/" + den;
+          } else if (cmd === "sqrt") {
+            let deg = "";
+            if (t[i] === "[") { const k = t.indexOf("]", i); if (k !== -1) { deg = t.slice(i + 1, k).trim(); i = k + 1; } }
+            let a; [a, i] = texGroup(t, i);
+            out += (deg === "3" ? "∛" : deg === "4" ? "∜" : "√") + texWrap(latexToUnicode(a));
+          } else if (/^(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|mathcal|boldsymbol|mathsf|unit|vec|hat|bar|dot|ddot|overline|tilde)$/.test(cmd)) {
+            let a; [a, i] = texGroup(t, i); out += latexToUnicode(a);
+          } else {
+            const sym = LATEX_SYM[cmd] !== undefined ? LATEX_SYM[cmd] : cmd;
+            out += sym + (/^[a-z]+$/i.test(sym) && i < t.length && !" ({^_".includes(t[i]) ? " " : "");
+          }
+          continue;
+        }
+        if ((ch === "^" || ch === "_") && i + 1 < t.length) {
+          let a; [a, i] = texGroup(t, i + 1); a = latexToUnicode(a).trim();
+          const map = ch === "^" ? SUP_MAP : SUB_MAP;
+          if (a && [...a].every(c => map[c])) out += [...a].map(c => map[c]).join("");
+          else out += a.length > 1 ? ch + "(" + a + ")" : ch + a;
+          continue;
+        }
+        out += ch; i++;
+      }
+      const ob = (out.match(/\{/g) || []).length, cb = (out.match(/\}/g) || []).length;
+      if (ob !== cb) out = out.replace(/[{}]/g, "");
+      else if (/[√π∫Σ=^]/.test(out)) out = out.replace(/\{/g, "(").replace(/\}/g, ")");
+      return out.replace(/\(\(([^()]*)\)\)/g, "($1)");
+    }
     function cleanLatexAndArtifacts(str) {
       if (!str) return "";
-      return str
-        .replace(/^\s*(?:(?:Hello|Hi|Hey|Greetings)[!,\.]?\s*)?(?:I am|I'm|I’m)\s+Daedalus,\s*developed by AstroVectAI,\s*not ChatGPT[\.\!]?\s*(?:How can I help you[^\n\?\!]*[\?\!]?\s*)?(?:---\s*)?/i, "")
-        .replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1")
-        .replace(/\\\(\s*(.*?)\s*\\\)/g, "$1")
-        .replace(/\\(?:text|mathrm|mathbf)\{([^}]*)\}/g, "$1")
-        .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, "($1 / $2)")
-        .replace(/\\sqrt\{([^}]*)\}/g, "√($1)")
-        .replace(/\\,/g, "").replace(/\\;/g, " ").replace(/\\times/g, "×").replace(/\\cdot/g, "·")
-        .replace(/\\approx/g, "≈").replace(/\\pi/g, "π").replace(/\\mu/g, "μ").replace(/\\Omega/g, "Ω").replace(/\\Delta/g, "Δ").trim();
+      str = str.replace(/^\s*(?:(?:Hello|Hi|Hey|Greetings)[!,\.]?\s*)?(?:I am|I'm|I’m)\s+Daedalus,\s*developed by AstroVectAI,\s*not ChatGPT[\.\!]?\s*(?:How can I help you[^\n\?\!]*[\?\!]?\s*)?(?:---\s*)?/i, "");
+      return str.split("\n").map(function(line) {
+        if (!/\\[A-Za-z]+|\\[()\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]/.test(line)) return line;
+        return line.split(/(`[^`\n]+`)/).map(p => p.startsWith("`") ? p : latexToUnicode(p)).join("");
+      }).join("\n").trim();
     }
 
     function formatLinksAndMarkdown(text) {
