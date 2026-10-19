@@ -387,6 +387,50 @@
       .ld-brand small { display: none; }
     }
     @media (prefers-reduced-motion: reduce) { #ld-canvas { display: none; } }
+    @keyframes ldDrift { 0% { transform: translate3d(-4%,-3%,0) scale(1); } 50% { transform: translate3d(4%,3%,0) scale(1.08); } 100% { transform: translate3d(-4%,-3%,0) scale(1); } }
+    @keyframes ldFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+    @keyframes ldShine { to { background-position: 200% center; } }
+    #landing { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; scroll-behavior: smooth; }
+    #landing::before { content: ""; position: fixed; inset: -20%; z-index: 0; pointer-events: none; background: radial-gradient(40% 35% at 25% 20%, rgba(124,108,255,0.16), transparent 70%), radial-gradient(35% 30% at 80% 70%, rgba(56,189,248,0.10), transparent 70%), radial-gradient(30% 30% at 60% 10%, rgba(236,72,153,0.07), transparent 70%); animation: ldDrift 26s ease-in-out infinite; }
+    #landing > * { position: relative; z-index: 1; }
+    #landing > nav.ld-nav { position: sticky; z-index: 5; }
+    .ld-nav { background: rgba(6,6,10,0.55); backdrop-filter: saturate(160%) blur(18px); -webkit-backdrop-filter: saturate(160%) blur(18px); border-bottom: 1px solid rgba(255,255,255,0.06); }
+    .ld-links a { transition: color .2s; }
+    .ld-btn { transition: transform .2s ease, background .2s, border-color .2s, box-shadow .25s; gap: 8px; }
+    .ld-btn:hover { transform: translateY(-1px); }
+    .ld-btn.solid { background: linear-gradient(180deg,#fff,#e6e6ee); box-shadow: 0 6px 24px -6px rgba(160,150,255,0.55); }
+    .ld-btn.solid:hover { background: #fff; box-shadow: 0 10px 34px -6px rgba(160,150,255,0.8); }
+    .ld-btn svg { width: 16px; height: 16px; }
+    .ld-hero { min-height: 92vh; border-bottom: none; }
+    .ld-hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 160px; background: linear-gradient(180deg, transparent, #000); pointer-events: none; }
+    .ld-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px 6px 8px; border-radius: 999px; font-size: 0.78rem; color: #d6d6e0; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); backdrop-filter: blur(10px); margin-bottom: 22px; }
+    .ld-pill i { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 10px #4ade80; margin-left: 4px; }
+    .ld-hero h1 { font-weight: 800; letter-spacing: -0.04em; }
+    .ld-grad { background: linear-gradient(90deg,#fff 0%,#c4b5fd 30%,#7dd3fc 60%,#fff 100%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; animation: ldShine 8s linear infinite; }
+    .ld-hero picture { position: relative; animation: ldFloat 9s ease-in-out infinite; }
+    .ld-hero picture::before { content: ""; position: absolute; inset: 8%; border-radius: 50%; background: radial-gradient(circle, rgba(140,120,255,0.35), transparent 65%); filter: blur(30px); z-index: -1; }
+    .ld-stats { display: flex; gap: 28px; margin-top: 34px; flex-wrap: wrap; }
+    .ld-stats div { font-size: 0.78rem; color: #8e8e9a; letter-spacing: 0.04em; }
+    .ld-stats b { display: block; font-size: 1.25rem; color: #fff; letter-spacing: -0.01em; }
+    .ld-section { border-bottom: none; }
+    .ld-section h2 { letter-spacing: -0.03em; }
+    .ld-kicker { font-size: 0.74rem; letter-spacing: 0.18em; text-transform: uppercase; color: #a5b4fc; margin-bottom: 12px; font-weight: 600; }
+    .ld-card, .ld-plan, .ld-prompt, .ld-faq details { background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.015)); border: 1px solid rgba(255,255,255,0.09); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); transition: transform .3s cubic-bezier(.2,.7,.2,1), border-color .3s, box-shadow .3s, background .3s; }
+    .ld-card { border-radius: 20px; padding: 26px; position: relative; overflow: hidden; }
+    .ld-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(400px circle at var(--mx,50%) var(--my,0%), rgba(165,150,255,0.14), transparent 45%); opacity: 0; transition: opacity .3s; pointer-events: none; }
+    .ld-card:hover::after { opacity: 1; }
+    .ld-card:hover, .ld-plan:hover, .ld-prompt:hover { transform: translateY(-4px); border-color: rgba(255,255,255,0.22); box-shadow: 0 20px 50px -20px rgba(120,100,255,0.45); }
+    .ld-hero-logo { -webkit-mask-image: radial-gradient(circle at center, #000 52%, transparent 71%); mask-image: radial-gradient(circle at center, #000 52%, transparent 71%); }
+    .ld-brand img { border-radius: 9px; }
+    .ld-ico { display: inline-flex; width: 42px; height: 42px; border-radius: 12px; align-items: center; justify-content: center; margin-bottom: 16px; background: linear-gradient(135deg, rgba(167,139,250,0.25), rgba(56,189,248,0.15)); border: 1px solid rgba(255,255,255,0.14); color: #fff; }
+    .ld-ico svg { width: 20px; height: 20px; }
+    .ld-plan { border-radius: 22px; }
+    .ld-plan.featured { border-color: rgba(196,181,253,0.6); box-shadow: 0 0 0 1px rgba(196,181,253,0.35) inset, 0 30px 60px -30px rgba(140,120,255,0.6); background: linear-gradient(180deg, rgba(167,139,250,0.14), rgba(255,255,255,0.02)); }
+    .ld-reveal { opacity: 0; transform: translateY(22px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.7,.2,1); }
+    .ld-reveal.in { opacity: 1; transform: none; }
+    .ld-footer { border-top: 1px solid rgba(255,255,255,0.06); }
+    @media (max-width: 600px) { .ld-hero { min-height: 0; } .ld-stats { gap: 18px; } .ld-hero h1 { font-size: 2.3rem; } }
+    @media (prefers-reduced-motion: reduce) { #landing::before, .ld-hero picture, .ld-grad { animation: none; } .ld-reveal { opacity: 1; transform: none; transition: none; } }
   </style>
 </head>
 <body>
@@ -411,13 +455,14 @@
       <canvas id="ld-canvas" aria-hidden="true"></canvas>
       <div class="ld-wrap">
         <div>
-          <div class="ld-eyebrow">Daedalus by AstroVectAI</div>
-          <h1>An AI for science, code and live data.</h1>
+          <div class="ld-pill"><i></i>Daedalus 1.0 and 1.1 are live</div>
+          <h1>An AI for <span class="ld-grad">science, code</span> and live data.</h1>
           <p class="lead">Daedalus works through physics and math, writes and checks code, pulls live crypto prices, weather and web sources, and turns simulations into full-screen interactive previews you can run in the browser.</p>
           <div class="ld-cta">
-            <button type="button" class="ld-btn solid" data-auth="register">Create a free account</button>
+            <button type="button" class="ld-btn solid" data-auth="register" id="ld-hero-cta"><span>Create a free account</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
             <button type="button" class="ld-btn" data-auth="login">Sign in</button>
           </div>
+          <div class="ld-stats"><div><b>2</b>model tiers</div><div><b>Sandboxed</b>math and tests</div><div><b>Live</b>web, crypto, weather</div></div>
         </div>
         <picture><source srcset="/static/astrovect-logo-512.webp" type="image/webp" /><img class="ld-hero-logo" src="/static/astrovect-logo-512.png" alt="AstroVectAI galaxy mark" width="512" height="512" /></picture>
       </div>
@@ -425,21 +470,23 @@
 
     <section class="ld-section" id="ld-features">
       <div class="ld-wrap">
+        <div class="ld-kicker">Capabilities</div>
         <h2>What Daedalus actually does</h2>
         <p class="ld-sub">Every capability below is part of the live product today.</p>
         <div class="ld-grid">
-          <div class="ld-card"><h3>Two model tiers</h3><p>Daedalus 1.0 is the fast everyday model. Daedalus 1.1 is the deep-reasoning model that takes on hard math, proofs and large coding tasks. Simple messages are answered quickly, while harder ones get more reasoning.</p><span class="ld-tag">1.0 and 1.1</span></div>
-          <div class="ld-card"><h3>Verified math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a small calculation script and runs it in a locked-down Python sandbox. The final numbers come from that run, not from mental arithmetic.</p><span class="ld-tag">Plus and Premium</span></div>
-          <div class="ld-card"><h3>Live data</h3><p>Live crypto prices, stock quotes, current weather, launch and space news, and web search with cited sources. Links in answers come only from sources Daedalus actually fetched.</p><span class="ld-tag">All plans</span></div>
-          <div class="ld-card"><h3>Code with server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
-          <div class="ld-card"><h3>Full-screen live previews</h3><p>HTML answers come with a Run Live Preview button that opens the result full-screen. Canvas simulations get zoom and pan controls, and Three.js scenes load automatically. Python code blocks can run right in your browser.</p><span class="ld-tag">All plans</span></div>
-          <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files or a .zip of a project (up to 20 MB). Daedalus Vision describes images and checks them against web sources, and code files get reviewed and debugged.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg></span><h3>Two model tiers</h3><p>Daedalus 1.0 is the fast everyday model. Daedalus 1.1 is the deep-reasoning model that takes on hard math, proofs and large coding tasks. Simple messages are answered quickly, while harder ones get more reasoning.</p><span class="ld-tag">1.0 and 1.1</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h8"/></svg></span><h3>Verified math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a small calculation script and runs it in a locked-down Python sandbox. The final numbers come from that run, not from mental arithmetic.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><h3>Live data</h3><p>Live crypto prices, stock quotes, current weather, launch and space news, and web search with cited sources. Links in answers come only from sources Daedalus actually fetched.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg></span><h3>Code with server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></span><h3>Full-screen live previews</h3><p>HTML answers come with a Run Live Preview button that opens the result full-screen. Canvas simulations get zoom and pan controls, and Three.js scenes load automatically. Python code blocks can run right in your browser.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg></span><h3>Files and images</h3><p>Upload screenshots, photos, code files or a .zip of a project (up to 20 MB). Daedalus Vision describes images and checks them against web sources, and code files get reviewed and debugged.</p><span class="ld-tag">Plus and Premium</span></div>
         </div>
       </div>
     </section>
 
     <section class="ld-section" id="ld-examples">
       <div class="ld-wrap">
+        <div class="ld-kicker">Examples</div>
         <h2>Try a prompt</h2>
         <p class="ld-sub">Pick one and it will be waiting in your chat as soon as you sign in.</p>
         <div class="ld-prompts">
@@ -455,6 +502,7 @@
 
     <section class="ld-section" id="ld-pricing">
       <div class="ld-wrap">
+        <div class="ld-kicker">Pricing</div>
         <h2>Pricing</h2>
         <p class="ld-sub">Start free. Upgrade with Cash App for 30 days at a time.</p>
         <div class="ld-pricing">
@@ -1543,7 +1591,7 @@ window.previewHtmlArtifact = function(btn) {
         const w = cv.clientWidth, h = cv.clientHeight;
         if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+        ctx.clearRect(0, 0, w, h);
         for (const s of stars) {
           s.p += dt * 1.4;
           ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.p);
@@ -1574,10 +1622,35 @@ window.previewHtmlArtifact = function(btn) {
       authScreen.style.display = "flex"; chatScreen.style.display = "none";
       (isRegister ? authName : authEmail).focus();
     }
-    landingEl.querySelectorAll("[data-auth]").forEach(function(b) { b.addEventListener("click", function() { openAuthFromLanding(b.dataset.auth); }); });
+    let ldSignedIn = false, ldSignedName = "";
+    function setLandingSignedIn(name) {
+      ldSignedIn = true; ldSignedName = name || "";
+      landingEl.querySelectorAll("[data-auth]").forEach(function(b) {
+        if (b.closest(".ld-plan")) return;
+        if (b.dataset.auth === "login") { b.style.display = "none"; return; }
+        const span = b.querySelector("span");
+        if (span) span.textContent = "Open Daedalus"; else b.textContent = "Open Daedalus";
+      });
+      const sub = landingEl.querySelector("#ld-examples .ld-sub");
+      if (sub) sub.textContent = "Pick one and it will be waiting in your chat.";
+    }
+    function enterAppFromLanding() { showChatUI(ldSignedName); }
+    landingEl.querySelectorAll("[data-auth]").forEach(function(b) { b.addEventListener("click", function() {
+      if (!ldSignedIn) { openAuthFromLanding(b.dataset.auth); return; }
+      if (b.closest(".ld-plan")) { enterAppFromLanding(); openPlansWithUpsell(""); return; }
+      enterAppFromLanding();
+    }); });
     landingEl.querySelectorAll("[data-prompt]").forEach(function(b) {
-      b.addEventListener("click", function() { sessionStorage.setItem("daed_prefill", b.dataset.prompt); openAuthFromLanding("register"); });
+      b.addEventListener("click", function() { sessionStorage.setItem("daed_prefill", b.dataset.prompt); if (ldSignedIn) enterAppFromLanding(); else openAuthFromLanding("register"); });
     });
+    (function initLandingMotion() {
+      const els = landingEl.querySelectorAll(".ld-section h2, .ld-section .ld-sub, .ld-kicker, .ld-card, .ld-prompt, .ld-plan, .ld-faq details");
+      els.forEach(function(el, i) { el.classList.add("ld-reveal"); el.style.transitionDelay = ((i % 3) * 80) + "ms"; });
+      if (!("IntersectionObserver" in window)) { els.forEach(function(el) { el.classList.add("in"); }); return; }
+      const io = new IntersectionObserver(function(entries) { entries.forEach(function(en) { if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); } }); }, { root: landingEl, threshold: 0.12 });
+      els.forEach(function(el) { io.observe(el); });
+      landingEl.querySelectorAll(".ld-card").forEach(function(c) { c.addEventListener("pointermove", function(e) { const r = c.getBoundingClientRect(); c.style.setProperty("--mx", (e.clientX - r.left) + "px"); c.style.setProperty("--my", (e.clientY - r.top) + "px"); }); });
+    })();
     document.getElementById("auth-back").addEventListener("click", showLanding);
     function applyLandingPrefill() {
       const p = sessionStorage.getItem("daed_prefill");
@@ -1592,7 +1665,8 @@ window.previewHtmlArtifact = function(btn) {
             const data = await res.json();
             userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified;
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
-            showChatUI(data.display_name); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
+            if (data.display_name) localStorage.setItem("nebula_name", data.display_name);
+            setLandingSignedIn(data.display_name); showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
           }
           if (res.status === 401 || res.status === 403) clearToken();
         } catch (e) {}
