@@ -42,6 +42,31 @@ from sqlalchemy import (
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 
 app = FastAPI(title="Daedalus")
+
+
+def _compute_build_id() -> str:
+    env_id = (os.getenv("RENDER_GIT_COMMIT") or os.getenv("DAEDALUS_BUILD_ID") or "").strip()
+    if env_id:
+        return env_id[:12]
+    h = hashlib.sha1()
+    base = os.path.dirname(os.path.abspath(__file__))
+    for rel in ("main.py", os.path.join("templates", "index.html")):
+        try:
+            with open(os.path.join(base, rel), "rb") as fh:
+                h.update(fh.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+BUILD_ID = _compute_build_id()
+
+
+@app.middleware("http")
+async def _build_header(request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Daedalus-Build"] = BUILD_ID
+    return resp
 templates = Jinja2Templates(directory="templates")
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -312,6 +337,9 @@ STEM_DIRECTIVE = (
     "Reset restores every slider and its label (including counts) to the default value and rebuilds the state. "
     "Every slider applies live on its `input` event: a count slider re-seeds the simulation immediately (add/remove bodies), never only updating its label. "
     "Buttons need visible text: give them an explicit light color on dark panels. "
+    "Orbit/solar-system scenes: use a visual time scale (at 1x Earth orbits in about 20 s; angle += 2π/periodDays * daysPerSecond * dt * speed), never real periods in seconds, so motion is visible and the speed slider changes it; "
+    "compress sizes so the largest planet radius is at most 3 units and every orbit radius exceeds the inner bodies' radii; a moon orbits at least 2.5x its planet's radius away and is at least 0.3 units; "
+    "place the camera so the outermost orbit fits (distance about 1.4 * outerRadius / tan(fov/2)); give the Sun a glow (additive Sprite with a CanvasTexture radial gradient, or a larger transparent additive sphere). "
     "Spiral galaxies: place stars along N distinct logarithmic arms (angle = arm*2π/N + k*ln(r) + small gaussian scatter that shrinks with arm tightness), so the arms are clearly separated with dark gaps. "
     "Numeric readouts never show -0.00 (format with (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).\n"
     "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
@@ -359,7 +387,7 @@ def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
         return True
     if re.search(r"[=:+\-−×*(,]$|(?<![/\w.])/$|\b(?:and|the|of|to|is|then)$", re.sub(r"https?://\S+$", "url", t)):
         return True
-    if sandbox_math:
+    if sandbox_math and not re.search(r"\\boxed|\*\*\[ |\b(?:final )?results?\b|\btherefore\b|∴", t[-1500:], flags=re.IGNORECASE):
         vals = []
         for line in sandbox_math.splitlines():
             if line.startswith("• `output`"):
@@ -527,9 +555,11 @@ def call_llm_with_failover(
     else:
         model_cascade = [MODEL_FREE, VISION_MODEL]
 
+    t_call = time.monotonic()
     for target_model in model_cascade:
         hit_tpm_too_large = False
-        extra = _model_kwargs(target_model, reasoning_effort)
+        # A fallback 20B at medium effort burns its whole budget on reasoning and then needs slow continuations.
+        extra = _model_kwargs(target_model, "low" if (target_model == MODEL_FREE and target_model != model_cascade[0]) else reasoning_effort)
         cap = _fit_cap(target_model, messages, min(max_tokens, 32768 if "gpt-oss" in target_model else 8192))
         min_useful = min(1536, max_tokens)
         if cap < min_useful:
@@ -552,7 +582,7 @@ def call_llm_with_failover(
                     out = comp.choices[0].message.content or ""
                 finish = getattr(comp.choices[0], "finish_reason", "")
                 for _ in range(3):
-                    if not (out.strip() and finish == "length"):
+                    if not (out.strip() and finish == "length") or time.monotonic() - t_call > 14.0:
                         break
                     # Output budget ran out mid-answer: continue (up to 3 times) instead of shipping a truncated reply.
                     try:
@@ -1179,16 +1209,40 @@ def summarize_title(text: str) -> Optional[str]:
             0.2, 400, False, "low",
         )
         t = re.sub(r"[\"'`*#]", "", (out or "").strip().splitlines()[0] if (out or "").strip() else "").strip(" .:-")
-        words = {w for w in re.findall(r"[a-z0-9]{4,}", (text or "").lower())}
-        ok = "\\" not in t and 2 <= len(t) <= 60 and len(t.split()) <= 9 and any(w in words or w.rstrip("s") in words for w in re.findall(r"[a-z0-9]{4,}", t.lower()))
+        low = (text or "").lower()
+        words = {w for w in re.findall(r"[a-z0-9]{4,}", low)}
+        foreign = [w for w in re.findall(r"\b(?:[A-Z]{2,}\w*|\w*\d\w*|[A-Z][a-z]+[A-Z]\w*)\b", t) if w.lower() not in low]
+        overlap = any(w in words or w.rstrip("s") in words for w in re.findall(r"[a-z0-9]{4,}", t.lower()))
+        ok = "\\" not in t and 2 <= len(t) <= 60 and len(t.split()) <= 9 and not foreign and (overlap or len(t.split()) <= 6)
         return t[:60] if ok else None
     except Exception:
         return None
 
 
+_STOP = set("what which when where who whom whose why how does did is are was were the and for with from that this into your you give each explain cite sources source their there have has about than then them they also only".split())
+
+
+def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in _STOP}
+    if len(words) < 2:
+        return True
+    hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
+    return sum(1 for w in words if w in hay) >= max(2, -(-len(words) * 2 // 5))
+
+
 def make_conversation_title(text: str) -> str:
     t = re.sub(r"\s+", " ", re.sub(r"```[\s\S]*?(```|$)", " ", text or "")).strip(" .:-") or "New chat"
-    return (t[:48].rstrip() + "...") if len(t) > 48 else t
+    t = latex_to_unicode(t) if "\\" in t else t
+    m = re.match(r"^[^:]{0,60}:\s*(.{8,})$", t)
+    if m and re.search(r"\b(?:answer|please|respond|reply|precisely|hedging|quickly|briefly|following)\b", t[:m.start(1)], flags=re.IGNORECASE):
+        t = m.group(1)
+    t = re.sub(r"^\(?1\)\s*", "", t)
+    t = re.sub(r"^(?:please\s+|can you\s+|could you\s+|i need you to\s+)", "", t, flags=re.IGNORECASE)
+    t = t[:1].upper() + t[1:]
+    if len(t) > 48:
+        cut = t[:48]
+        t = (cut[:cut.rfind(" ")] if " " in cut[20:] else cut).rstrip(" ,;:") + "..."
+    return t
 
 
 def get_user_conversation(db: Session, user: User, conversation_id: int) -> Conversation:
@@ -1323,10 +1377,24 @@ def _matrix_to_text(m: "re.Match") -> str:
     return ("det" + body) if m.group(1) in ("vmatrix", "Vmatrix") else body
 
 
+_FN_GLUE = re.compile(r"(?<=[0-9₀-₉)²³])(?=(?:ln|log|sin|cos|tan|exp|arctan|sinh|cosh|tanh)(?![a-z]))|(?<=\d[a-z])(?=(?:ln|log|sin|cos|tan|exp)(?![a-z]))")
+
+
 def latex_to_unicode(t: str) -> str:
+    out = _latex_to_unicode_core(t)
+    return _FN_GLUE.sub(" ", out) if out is not t else out
+
+
+def _latex_to_unicode_core(t: str) -> str:
     """Converts TeX math (including partially broken output) to readable Unicode with balanced brace handling."""
     if not t or not re.search(r"[\\^_{}$]", t):
         return t
+    t = re.sub(r"(?<=[_^])\{\s*\\(?:rm|mathrm|textrm|it|bf|sf)\s+([^{}]*)\}", r"{\1}", t)
+    t = re.sub(r"\{\s*\\(?:rm|mathrm|textrm|it|bf|sf)\s+([^{}]*)\}", r"\1", t)
+    t = re.sub(r"\\(?:rm|it|bf|sf)\b\s*", "", t)
+    t = re.sub(r"\\(?:left|right)\s*\.", "", t)
+    t = re.sub(r"\\(?:left|bigl|Bigl|big|Big)\s*\[\s*", "[", t)
+    t = re.sub(r"\s*\\(?:right|bigr|Bigr|big|Big)\s*\]", "]", t)
     t = _MATRIX_ENV.sub(_matrix_to_text, t)
     t = re.sub(r"\\(?:begin|end)\s*\{[a-zA-Z*]+\}(?:\{[^{}]*\})?", "", t)
     t = re.sub(r"\\\\(?:\s*\[[^\]\n]{0,8}\])?", "\x00", t)
@@ -1361,8 +1429,9 @@ def latex_to_unicode(t: str) -> str:
                 den = latex_to_unicode(b).strip()
                 den = den if re.fullmatch(r"[\d\.]+|[^\W\d]", den) or _single_group(den) else f"({den})"
                 num = latex_to_unicode(a).strip()
-                if num and den and len(num) <= 40 and len(latex_to_unicode(b).strip()) <= 40 and not re.search("[\ue000-\ue002\n]", num + den):
-                    out.append("\ue000" + num + "\ue001" + latex_to_unicode(b).strip() + "\ue002" + (" " if i < n and t[i].isalnum() else ""))
+                if num and den and len(num) <= 40 and len(den) <= 40 and "\n" not in num + den:
+                    # U+2044 FRACTION SLASH: reads as a/b in any client; the current client stacks it.
+                    out.append(_wrap(num) + "\u2044" + _wrap(latex_to_unicode(b)) + (" " if i < n and t[i].isalnum() else ""))
                 else:
                     out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
             elif cmd == "sqrt":
@@ -1482,6 +1551,11 @@ def linkify_bare_sources(text: str) -> str:
     return "".join(x if x.startswith("```") else fix(x) for x in parts)
 
 
+def star_bullets(text: str) -> str:
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    return "".join(x if x.startswith("```") else re.sub(r"(?m)^([ \t]*)\*[ \t]{1,4}(?=\S)", r"\1• ", x) for x in parts)
+
+
 def fix_degree_marks(text: str) -> str:
     return re.sub(r"\^\s*\(?\s*(?:°|∘|\\circ)\s*\)?", "°", text)
 
@@ -1571,7 +1645,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
             "", cleaned, flags=re.IGNORECASE,
         ).strip()
     cleaned = ensure_code_fences(cleaned)
-    cleaned = linkify_bare_sources(fix_degree_marks(bold_boxed_lines(clean_markdown_and_math(strip_reasoning_leak(cleaned)))))
+    cleaned = star_bullets(linkify_bare_sources(fix_degree_marks(bold_boxed_lines(clean_markdown_and_math(strip_reasoning_leak(cleaned))))))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
 
@@ -2306,7 +2380,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if space_ctx and re.search(r"\b(?:launch(?:es|ed|ing)?|lift-?off|next|upcoming|scheduled|flight|mission)\b|spacex|starship", lower) and not re.search(r"\bprojectile|\bthrown\b|\bball\b|\bat \d+(?:\.\d+)?\s*m/s\b.*°|above (?:the )?horizontal", lower):
         past = bool(re.search(r"\b(?:last|previous|recent|latest|past)\b", lower)) and not re.search(r"\b(?:next|upcoming|scheduled)\b", lower)
         search = next((q for k, q in (("starship", "Starship"), ("spacex", "SpaceX"), ("falcon", "Falcon"), ("artemis", "Artemis"), ("rocket lab", "Rocket Lab"), ("electron", "Electron"), ("blue origin", "Blue Origin"), ("new glenn", "New Glenn"), ("ula", "ULA")) if re.search(rf"\b{k}\b", lower)), "")
-        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=15&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
+        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=25&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
         try:
             items = cache_get(f"ll2:{url}", 600.0)
             if items is None:
@@ -2318,7 +2392,10 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             if not past:
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
                 items = [it for it in items if (it.get("net") or "9999")[:16] >= cutoff and ((it.get("status") or {}).get("abbrev") not in ("Success", "Failure", "Partial Failure"))]
-            for item in items[:8]:
+            nums = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+            nm = re.search(r"\b(?:next|upcoming|last|previous|recent)\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b", lower)
+            want = min(20, max(6, int(nums.get(nm.group(1), nm.group(1))) + 2)) if nm else 8
+            for item in items[:want]:
                 net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
                 status = (item.get("status") or {}).get("name", "Scheduled")
                 pad = item.get("pad") or {}
@@ -2328,13 +2405,16 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                 orbit = (mission.get("orbit") or {}).get("abbrev", "")
                 slug = item.get("slug") or ""
                 page = f"https://spacelaunchnow.app/launch/{slug}" if slug else (f"https://ll.thespacedevs.com/2.2.0/launch/{item['id']}/" if item.get("id") else "")
+                mname = mission.get("name") or item.get("name") or ""
+                if not mname or re.search(r"unknown payload|^tbd$|^tba$", mname, flags=re.IGNORECASE):
+                    mname = f"{rocket or 'Rocket'} launch (payload not yet announced)"
                 rows.append(
-                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')}" + (f" | Link: [{(mission.get('name') or item.get('name') or 'launch')[:50]} launch page on Space Launch Now]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
+                    f"{len(rows) + 1}. Mission: {mname}" + (f" | Link: [{mname[:60]} launch page on Space Launch Now]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
                     f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
                 )
             if rows:
                 telemetry_lines.append(
-                    f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
+                    f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it; list every row up to the number the user asked for, including rows whose payload is not yet announced) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
                 )
                 trace_log.append("Launch Library 2 Telemetry")
         except Exception:
@@ -2488,7 +2568,7 @@ async def health():
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME})
+    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID})
 
 
 @app.post("/register")
@@ -2681,13 +2761,20 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         async def _opt_math():
             if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
-                return await run_deterministic_math_prepass(user_text)
+                try:
+                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=7.0)
+                except asyncio.TimeoutError:
+                    return None
             return None
 
+        t_pre = time.monotonic()
         sandbox_math, live_telemetry = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log),
         )
+        stage_times = {"prepass": round(time.monotonic() - t_pre, 2)}
+        if sandbox_math and effort in ("medium", "high") and "```" not in user_text and not re.search(r"\b(?:code|python|script|simulat|build)\b", lowered_text):
+            effort = "low"  # numbers already verified by the sandbox; the model only writes the derivation
 
         if sandbox_math:
             messages.append({"role": "system", "content": sandbox_math})
@@ -2708,7 +2795,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 note += " Use \\overset{label}{=} only on the one equality the user described; every other equals sign is a plain =."
             messages.append({"role": "system", "content": note})
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
-            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}."})
+            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -2728,6 +2815,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
             should_run_rag = False
         cited_sources: List[Dict[str, Any]] = []
+        t_rag = time.monotonic()
         if should_run_rag:
             for u in allowed_urls[:2]:
                 page = await fetch_webpage_content(u, max_chars=2000)
@@ -2742,6 +2830,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             for b in batches:
                 if isinstance(b, list):
                     for item in b:
+                        if "news.google.com" in item["url"] or not source_is_relevant(item, user_text):
+                            continue
+                        if item.get("ts") and item.get("site") not in ("arxiv.org",) and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
+                            continue
                         if item["url"] not in seen:
                             seen.add(item["url"])
                             live_sources.append(item)
@@ -2752,6 +2844,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general):\n" + "\n\n".join(fmt)})
 
+        if should_run_rag:
+            stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         cacheable = is_first_turn and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
@@ -2762,20 +2856,25 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = cached
             trace_log.append("Instant Cache")
         else:
+            t_main = time.monotonic()
             raw = await asyncio.to_thread(
                 call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
             )
+            stage_times["main"] = round(time.monotonic() - t_main, 2)
         trace_log.append(f"Route: {complexity}")
         raw = snap_to_sandbox(raw, sandbox_math)
-        if cached is None and reply_looks_incomplete(raw, sandbox_math):
+        if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
-                cont = await asyncio.to_thread(
+                t_cont = time.monotonic()
+                cont = await asyncio.wait_for(asyncio.to_thread(
                     call_llm_with_failover, MODEL_PAID,
                     messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result. No repetition, no preamble."}],
-                    temperature, max_out, False, "low",
-                )
+                    temperature, min(max_out, 4096), False, "low",
+                ), timeout=max(2.0, 13.0 - (time.monotonic() - t_start)))
+                stage_times["continue"] = round(time.monotonic() - t_cont, 2)
                 head = re.sub(r"\s+", " ", (cont or "").strip())[:60]
-                if cont and cont.strip() and head not in re.sub(r"\s+", " ", raw):
+                redundant = bool(re.search(r"previous (?:response|answer)|no further (?:steps|action)|already (?:complete|provided)|nothing (?:more|further) to add", cont or "", flags=re.IGNORECASE))
+                if cont and cont.strip() and not redundant and head not in re.sub(r"\s+", " ", raw):
                     raw = raw.rstrip() + "\n" + cont.lstrip()
 
             except Exception:
@@ -2792,7 +2891,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         server_ran = False
         if cached is None and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
-            if audit_needed:
+            if audit_needed and "```" in raw:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
                 if healed_draft is not raw and healed_draft != raw:
                     raw = healed_draft
@@ -2848,13 +2947,21 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
+        if cited_sources:
+            def _cite(m: "re.Match") -> str:
+                k = int(m.group(1))
+                return f"[{k}]({cited_sources[k - 1]['url']})" if 1 <= k <= len(cited_sources) else m.group(0)
+            raw = re.sub(r"(?<![\[\w])\[(\d{1,2})\](?!\()", _cite, raw)
         if cited_sources and not any(c["url"] in raw for c in cited_sources[:5]):
+            raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
             raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
         if cache_key and cached is None and final and not is_false_refusal(final):
             response_cache_set(cache_key, raw)
+        stage_times["total"] = round(time.monotonic() - t_start, 2)
+        print(f"[timing] conv={conv.id} " + " ".join(f"{k}={v}" for k, v in stage_times.items()), flush=True)
         if title_task is not None:
             try:
                 nice = await asyncio.wait_for(title_task, timeout=2.5)
