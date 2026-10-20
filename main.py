@@ -1,5 +1,6 @@
 import os
 import json
+import html
 from pydantic import BaseModel
 from decimal import Decimal, ROUND_HALF_UP
 import re
@@ -2094,6 +2095,8 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
         except Exception:
             return m.group(0)
     text = re.sub(r"(\d{4}[-\u2011]\d\d[-\u2011]\d\d)[ T\u202f](\d\d:\d\d)(?::\d\d)?[ \u202f]?UTC\b(?![^\n]{0,24}\b(?:EDT|EST|ET)\b)", add_et, text)
+    text = re.sub(r"\s*\((?:no specific source|not (?:stated|given|covered) in the (?:supplied|provided) (?:sources|references))[^()\n]*\)", "", text, flags=re.I)
+    text = re.sub(r"\s*\((?:a |an )?(?:well[- ]documented|well[- ]established|widely known|commonly known) (?:historical )?fact\)", "", text, flags=re.I)
     text = dedupe_repeated_runs(text)
     def drop_repeat_boxes(x: str) -> str:
         seen_b, keep_b = set(), []
@@ -3062,6 +3065,38 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
     return unique[:max_total]
 
 
+async def nobel_sources(text: str) -> List[Dict[str, Any]]:
+    """NobelPrize.org laureate pages (facts, Q&A, banquet speech) for a Nobel question naming a laureate and a prize year."""
+    t = text or ""
+    if not re.search(r"\bnobel\b", t, flags=re.I):
+        return []
+    ym = re.search(r"\b(19\d\d|20\d\d)\b", t)
+    fm = re.search(r"\b(physics|chemistry|medicine|physiology|literature|peace|economic)", t, flags=re.I)
+    names = [n for n in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", t) if "Nobel" not in n and "Prize" not in n]
+    if not (ym and fm and names):
+        return []
+    field = {"physiology": "medicine", "economic": "economic-sciences"}.get(fm.group(1).lower(), fm.group(1).lower())
+    sur = names[0].split()[-1].lower()
+    http = get_shared_http()
+    out: List[Dict[str, Any]] = []
+    for page, title in (("questions-and-answers", "Questions and answers"), ("speech", "Banquet speech"), ("facts", "Facts")):
+        url = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/{sur}/{page}/"
+        try:
+            r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+            if r.status_code != 200:
+                continue
+            body = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", r.text)
+            body = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))).strip()
+            km = re.search(r"[^.]{0,200}\b(?:unable to be present|could not attend|on (?:his|her) behalf|was awarded|for (?:his|her) (?:discovery|services))", body)
+            if km:
+                body = body[km.start():]
+            if len(body) > 200:
+                out.append({"title": f"{names[0]} – {title} (NobelPrize.org)", "url": url, "snippet": body[:420], "content": body[:3000], "site": "nobelprize.org", "ts": 170.0})
+        except Exception:
+            continue
+    return out
+
+
 async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
     """Wikipedia pages for the named entities in the user's own question (multi-word proper names first)."""
     http = get_shared_http()
@@ -3451,8 +3486,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
             max_src = 8 if user_plan == "premium" else (6 if user_plan == "plus" else 3)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), return_exceptions=True)
-            batches = [batches[-1]] + list(batches[:-1])
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
+            batches = [batches[-1], batches[-2]] + list(batches[:-2])
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -3464,7 +3499,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             continue
                         if "news.google.com" in item["url"] or not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
                             continue
-                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
+                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
                         if item["url"] not in seen:
                             seen.add(item["url"])
