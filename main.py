@@ -307,6 +307,8 @@ STEM_DIRECTIVE = (
     "7. Sliders use physically sensible ranges and the unit label the value actually uses (e.g. planet mass in Earth masses 0.1-10, or kg written 1e23-1e26 kg; never a 'kg' label on a unitless scale).\n"
     "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects. "
     "Use procedural colors/materials (MeshStandardMaterial with color/emissive), never external texture or sprite URLs.\n"
+    "8a. Starfields: THREE.Points with PointsMaterial({size: 0.5-1.5, sizeAttenuation: true}) scaled to the scene, or a round canvas-gradient sprite map with transparent: true; never large square points. "
+    "Numeric readouts never show -0.00 (format with (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).\n"
     "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
 )
@@ -317,6 +319,53 @@ DOUBLE_PENDULUM_NOTE = (
     "α2 = (2·sinΔ·(ω1²L1(m1+m2) + g(m1+m2)cosθ1 + ω2²L2·m2·cosΔ)) / (L2·D). Integrate all four with classic RK4 at a fixed dt ≤ 0.005 s (several substeps per frame). "
     "Energy E = ½(m1+m2)L1²ω1² + ½m2L2²ω2² + m2L1L2ω1ω2·cosΔ − (m1+m2)g·L1·cosθ1 − m2·g·L2·cosθ2 (y up, θ from the downward vertical); it must stay nearly constant."
 )
+
+def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
+    """Decimal numbers in prose that differ from a sandbox value only by rounding drift are snapped to the sandbox value at the same precision."""
+    if not sandbox_math or not raw:
+        return raw
+    vals = [float(x) for x in re.findall(r"= `(-?\d+\.\d{4,}(?:e[-+]?\d+)?)`", sandbox_math)]
+    if not vals:
+        return raw
+
+    def fix_num(m: "re.Match") -> str:
+        tok = m.group(0)
+        try:
+            n = float(tok.replace(",", ""))
+        except ValueError:
+            return tok
+        dec = len(tok.split(".")[1]) if "." in tok else 0
+        for v in vals:
+            if v and abs(n - v) / abs(v) < 6e-4:
+                r = f"{round(v, dec):,.{dec}f}" if "," in tok else f"{round(v, dec):.{dec}f}"
+                return r
+        return tok
+
+    parts = re.split(r"(```[\s\S]*?```)", raw)
+    return "".join(p if p.startswith("```") else re.sub(r"(?<![\w.])\d[\d,]*\.\d+", fix_num, p) for p in parts)
+
+
+def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
+    """True when a reply ends mid-thought: unclosed code fence, a dangling operator, or none of the sandbox results present."""
+    t = (raw or "").rstrip()
+    if not t:
+        return True
+    if t.count("```") % 2 == 1:
+        return True
+    if re.search(r"[=:+\-−×*/(,]$|\b(?:and|the|of|to|is|then)$", t):
+        return True
+    if sandbox_math:
+        vals = []
+        for line in sandbox_math.splitlines():
+            if line.startswith("• `output`"):
+                vals += re.findall(r"(?<![\w.])-?\d+\.\d{2,}", line)
+        if vals:
+            body = t.replace("\u202f", "").replace(" ", "").replace(",", "")
+            hits = sum(1 for v in vals if v.lstrip("-")[:4] in body)
+            if hits == 0:
+                return True
+    return False
+
 
 HARD_TASK_CHECK = (
     "Hard task: plan briefly, solve, then silently self-check (recompute numbers and units, test edge cases, "
@@ -496,8 +545,11 @@ def call_llm_with_failover(
                         model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
                     )
                     out = comp.choices[0].message.content or ""
-                if out.strip() and getattr(comp.choices[0], "finish_reason", "") == "length":
-                    # Output budget ran out mid-answer: one cheap low-effort continuation instead of shipping truncated code.
+                finish = getattr(comp.choices[0], "finish_reason", "")
+                for _ in range(3):
+                    if not (out.strip() and finish == "length"):
+                        break
+                    # Output budget ran out mid-answer: continue (up to 3 times) instead of shipping a truncated reply.
                     try:
                         cont = g_client.chat.completions.create(
                             model=target_model,
@@ -505,8 +557,10 @@ def call_llm_with_failover(
                             temperature=temperature, max_tokens=cap, **_model_kwargs(target_model, "low"),
                         )
                         out = out + (cont.choices[0].message.content or "")
+                        finish = getattr(cont.choices[0], "finish_reason", "")
                     except Exception as cont_e:
                         last_err = cont_e
+                        break
                 if out.strip():
                     return out
                 last_err = RuntimeError("Empty completion")
@@ -790,7 +844,7 @@ def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
 
 
 async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
-    """Uses MODEL_FREE (20B separate quota pool) to write the Python math script so 0 tokens are taken from your 1M 120B pool."""
+    """Uses MODEL_PAID (120B, low effort; cascades to qwen/20B when saturated) to write the Python math script; the 20B pool produced wrong trig and rate logic."""
     try:
         prompt = [
             {
@@ -800,6 +854,8 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                     "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
                     "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
+                    "Trig: components are v*cos(theta) and v*sin(theta) with theta = deg*sym_pi/180; never rewrite sin as sqrt(1 - cos^2) or vice versa; give each requested quantity as a float. "
+                    "Work-rate riddles: rate per machine = widgets / (machines * minutes); 5 machines making 5 widgets in 5 minutes means each machine makes 1 widget per 5 minutes, so 100 machines make 100 widgets in 5 minutes. "
                     "Use every value stated in the question exactly as given (v = 0.995c means v = 0.995*c; never round a speed to c or drop a factor; every distance travelled = v*t uses that v, never c, including the naive/non-relativistic distance). "
                     "Simplify radicals fully with sym_sqrt (sqrt(396) = 6*sqrt(11)). Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
                     "When exact values are asked (eigenvalues, roots, closed forms, sums), ALSO compute them exactly with the preloaded sympy helpers "
@@ -814,7 +870,7 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
         ]
         out = None
         for attempt in range(2):
-            raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1 if attempt == 0 else 0.3, 900 if attempt == 0 else 2000, False, "low")
+            raw = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, prompt, 0.1 if attempt == 0 else 0.3, 1500 if attempt == 0 else 2500, False, "low")
             m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
             code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
             code = re.sub(r"\b(?:math|scipy\.integrate|integrate)\.(quad|integrate)\b", "integrate", code)
@@ -1216,10 +1272,21 @@ def _wrap(x: str) -> str:
     return x if re.fullmatch(r"[\w\.\u0370-\u03ff′]+", x) or _single_group(x) else f"({x})"
 
 
+_MATRIX_ENV = re.compile(r"\\begin\{([pbvBV]?matrix|array)\}(?:\{[^{}]*\})?([\s\S]*?)\\end\{\1\}")
+
+
+def _matrix_to_text(m: "re.Match") -> str:
+    rows = [r for r in re.split(r"\\\\", m.group(2)) if r.strip()]
+    cells = [[latex_to_unicode(c.strip()) or "0" for c in r.split("&")] for r in rows]
+    body = "[" + ", ".join("[" + ", ".join(r) + "]" for r in cells) + "]"
+    return ("det" + body) if m.group(1) in ("vmatrix", "Vmatrix") else body
+
+
 def latex_to_unicode(t: str) -> str:
     """Converts TeX math (including partially broken output) to readable Unicode with balanced brace handling."""
     if not t or not re.search(r"[\\^_{}$]", t):
         return t
+    t = _MATRIX_ENV.sub(_matrix_to_text, t)
     t = re.sub(r"\\(?:begin|end)\s*\{[a-zA-Z*]+\}(?:\{[^{}]*\})?", "", t)
     t = re.sub(r"\\\\(?:\s*\[[^\]\n]{0,8}\])?", "\x00", t)
     t = re.sub(r"\s*&\s*(?=[=<>≈≤≥]|\\(?:approx|le|ge|leq|geq|equiv|sim|to)\b)", " ", t)
@@ -1265,6 +1332,10 @@ def latex_to_unicode(t: str) -> str:
             elif cmd in ("boxed", "fbox"):
                 a, i = _read_group(t, i)
                 out.append("**[ " + latex_to_unicode(a).strip() + " ]**")
+            elif cmd in ("overset", "stackrel", "underset"):
+                a, i = _read_group(t, i)
+                b, i = _read_group(t, i)
+                out.append(f"{latex_to_unicode(b).strip()} ({latex_to_unicode(a).strip()})")
             elif cmd == "binom":
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
@@ -1348,7 +1419,12 @@ def _latex_line_filter(seg: str) -> str:
 
 def bold_boxed_lines(text: str) -> str:
     parts = re.split(r"(```[\s\S]*?```)", text)
-    return "".join(p if p.startswith("```") else re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,160}) \](?!\*|\()", r"**[ \1 ]**", p) for p in parts)
+
+    def fix(p: str) -> str:
+        p = re.sub(r"【\s*([^【】\n]{1,200}?)\s*】", r"[ \1 ]", p)
+        p = re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,200}) \](?!\*|\()", r"**[ \1 ]**", p)
+        return re.sub(r"(?<![\w.])[-−‑](0(?:\.0+)?)(?![\d.])", r"\1", p)
+    return "".join(p if p.startswith("```") else fix(p) for p in parts)
 
 
 def clean_markdown_and_math(text: str) -> str:
@@ -2121,8 +2197,8 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
         if telemetry_lines:
             trace_log.append(f"Live Crypto Spot ({', '.join(s for s, _ in matched_assets)})")
 
-    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "sp500", "spy"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ"), (["gold price", "xau"], "GC=F", "Gold Futures"), (["crude oil", "wti oil"], "CL=F", "WTI Crude Oil"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
-    matched_stocks = [(tkr, lbl) for kws, tkr, lbl in stock_catalog if any(kw in lower for kw in kws)]
+    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "s&p500", "sp500", "spy", "s and p 500"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ Composite"), (["dow jones", "djia", "the dow", "dow industrial", "dow 30", "dow index", "dow level"], "^DJI", "Dow Jones Industrial Average"), (["russell 2000", "russell2000"], "^RUT", "Russell 2000"), (["vix", "volatility index"], "^VIX", "CBOE Volatility Index"), (["nikkei"], "^N225", "Nikkei 225"), (["ftse 100", "ftse"], "^FTSE", "FTSE 100"), (["dax"], "^GDAXI", "DAX"), (["hang seng"], "^HSI", "Hang Seng"), (["gold price", "xau"], "GC=F", "Gold Futures"), (["crude oil", "wti oil"], "CL=F", "WTI Crude Oil"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
+    matched_stocks = [(tkr, lbl) for kws, tkr, lbl in stock_catalog if any(re.search(r"(?<![a-z0-9])" + re.escape(kw.strip()) + r"(?![a-z0-9])", lower) for kw in kws)]
     if matched_stocks:
         srs = await asyncio.gather(*(fetch_yahoo_finance_quote(t, l) for t, l in matched_stocks), return_exceptions=True)
         for sr in srs:
@@ -2156,7 +2232,8 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
         except Exception:
             pass
 
-    if any(w in lower for w in ["spacex", "starship", "falcon", "nasa", "launch", "rocket", "artemis", "starbase"]):
+    space_ctx = re.search(r"\b(?:spacex|starship|falcon|nasa|rockets?|artemis|starbase|ula|blue origin|new glenn|rocket lab|electron|soyuz|ariane|vulcan|isro|esa|jaxa|cnsa|satellites?|starlink|iss|orbit(?:al)?|spacecraft|space)\b", lower)
+    if space_ctx and re.search(r"\b(?:launch(?:es|ed|ing)?|lift-?off|next|upcoming|scheduled|flight|mission)\b|spacex|starship", lower) and not re.search(r"\bprojectile|\bthrown\b|\bball\b|\bat \d+(?:\.\d+)?\s*m/s\b.*°|above (?:the )?horizontal", lower):
         past = bool(re.search(r"\b(?:last|previous|recent|latest|past)\b", lower)) and not re.search(r"\b(?:next|upcoming|scheduled)\b", lower)
         search = next((q for k, q in (("starship", "Starship"), ("spacex", "SpaceX"), ("falcon", "Falcon"), ("artemis", "Artemis"), ("rocket lab", "Rocket Lab"), ("electron", "Electron"), ("blue origin", "Blue Origin"), ("new glenn", "New Glenn"), ("ula", "ULA")) if re.search(rf"\b{k}\b", lower)), "")
         url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=6&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
@@ -2176,8 +2253,10 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                 provider = (item.get("launch_service_provider") or {}).get("name", "")
                 mission = item.get("mission") or {}
                 orbit = (mission.get("orbit") or {}).get("abbrev", "")
+                slug = item.get("slug") or ""
+                page = f"https://spacelaunchnow.app/launch/{slug}" if slug else (f"https://ll.thespacedevs.com/2.2.0/launch/{item['id']}/" if item.get("id") else "")
                 rows.append(
-                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')} | Rocket: {rocket} | Provider: {provider} | "
+                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')}" + (f" | Link: [{(mission.get('name') or item.get('name') or 'launch')[:50]} (Launch Library 2 data)]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
                     f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
                 )
             if rows:
@@ -2541,11 +2620,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if stem_mode and user_plan in ("plus", "premium"):
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
-            trace_log.append("Senior Architect Protocol")
 
         if live_telemetry:
             messages.append({"role": "system", "content": live_telemetry + "\nCite each source as a markdown link exactly as given above."})
             allowed_urls.extend(re.findall(r"\]\((https?://[^\s)]+)\)", live_telemetry))
+        if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
+            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -2564,6 +2644,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
             should_run_rag = False
+        cited_sources: List[Dict[str, Any]] = []
         if should_run_rag:
             for u in allowed_urls[:2]:
                 page = await fetch_webpage_content(u, max_chars=2000)
@@ -2584,6 +2665,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             allowed_urls.append(item["url"])
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
+                cited_sources = live_sources[:max_src]
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general):\n" + "\n\n".join(fmt)})
 
@@ -2601,6 +2683,22 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
             )
         trace_log.append(f"Route: {complexity}")
+        raw = snap_to_sandbox(raw, sandbox_math)
+        if cached is None and reply_looks_incomplete(raw, sandbox_math):
+            try:
+                cont = await asyncio.to_thread(
+                    call_llm_with_failover, MODEL_PAID,
+                    messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result. No repetition, no preamble."}],
+                    temperature, max_out, False, "low",
+                )
+                if cont and cont.strip():
+                    raw = raw.rstrip() + "\n" + cont.lstrip()
+                if reply_looks_incomplete(raw, sandbox_math):
+                    redo = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, messages, temperature, max_out, False, "medium")
+                    if redo and not reply_looks_incomplete(redo, sandbox_math):
+                        raw = redo
+            except Exception:
+                pass
 
         if cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
@@ -2669,6 +2767,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
+        if cited_sources and not re.search(r"\]\(https?://", raw):
+            raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{(c.get('title') or c.get('site') or 'Source').strip()[:90]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
