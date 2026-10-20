@@ -218,6 +218,9 @@
       font-size: 0.8rem; color: #34d399; white-space: pre-wrap; max-height: 260px; overflow-y: auto;
     }
     .inline-code { font-family: monospace; font-size: 0.86em; background: rgba(255,255,255,0.09); padding: 2px 6px; border-radius: 5px; }
+    .mfrac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; font-size: 0.9em; line-height: 1.15; margin: 0 2px; }
+    .mfrac-n { border-bottom: 1px solid currentColor; padding: 0 3px; }
+    .mfrac-d { padding: 0 3px; }
     .chat-link { color: var(--indigo); text-decoration: underline; word-break: break-all; font-weight: 500; }
     .msg strong { color: #fff; font-weight: 600; }
 
@@ -747,6 +750,7 @@ window.previewHtmlArtifact = function(btn) {
         }
         canvas:active { cursor: grabbing; }
         #__daed_cam_hud {
+          display: none !important;
           position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
           background: rgba(12,12,18,0.82); backdrop-filter: blur(12px);
           border: 1px solid rgba(255,255,255,0.16); border-radius: 999px;
@@ -761,7 +765,7 @@ window.previewHtmlArtifact = function(btn) {
         #__daed_cam_hud button:hover { background: rgba(255,255,255,0.18); }
       </style><script>
         (function() {
-          window.__daedZoom = 0.78; // Default 78% zoom-out so outer planets like Jupiter never clip!
+          window.__daedZoom = 1.0;
           window.__daedPanX = 0;
           window.__daedPanY = 0;
 
@@ -848,7 +852,7 @@ window.previewHtmlArtifact = function(btn) {
             }
             document.getElementById("__z_out").onclick = function() { window.__daedZoom = Math.max(0.15, window.__daedZoom * 0.82); updateLbl(); };
             document.getElementById("__z_in").onclick = function() { window.__daedZoom = Math.min(5.0, window.__daedZoom * 1.22); updateLbl(); };
-            document.getElementById("__z_fit").onclick = function() { window.__daedZoom = 0.75; window.__daedPanX = 0; window.__daedPanY = 0; updateLbl(); };
+            document.getElementById("__z_fit").onclick = function() { window.__daedZoom = 1.0; window.__daedPanX = 0; window.__daedPanY = 0; updateLbl(); };
 
             window.addEventListener("wheel", function(e) {
               if (e.target && e.target.tagName === "CANVAS") {
@@ -883,7 +887,9 @@ window.previewHtmlArtifact = function(btn) {
       const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100vw";c.style.height=c.height>150?c.height+"px":"100vh";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
       const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
       const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
-      const ctrlFix = '<style>button,input,select,label,textarea,a,[role=button]{pointer-events:auto!important;}<\/style>';
+      const ctrlFix = '<style>button,input,select,label,textarea,a,[role=button]{pointer-events:auto!important;}:where(button){color:#e4e4e7;font:inherit;font-size:13px;background-color:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);border-radius:6px;padding:4px 10px;cursor:pointer}<\/style>' +
+        '<script>(function(){var snap=[];function take(){snap=[].slice.call(document.querySelectorAll("input,select,textarea")).map(function(el){return [el, el.type==="checkbox"||el.type==="radio"?el.defaultChecked:(el.tagName==="SELECT"?(el.querySelector("option[selected]")||el.options[0]||{}).value:el.defaultValue)];});}' +
+        'document.addEventListener("DOMContentLoaded",take);window.addEventListener("click",function(e){var b=e.target&&e.target.closest&&e.target.closest("button,[role=button],input[type=button],input[type=reset]");if(!b||/^__z_/.test(b.id||""))return;var tag=((b.id||"")+" "+(b.textContent||b.value||"")).toLowerCase();if(!/\\breset\\b|\\brestart\\b/.test(tag))return;if(!snap.length)take();snap.forEach(function(p){var el=p[0],v=p[1];if(!el.isConnected||v===undefined)return;if(el.type==="checkbox"||el.type==="radio"){if(el.checked===v)return;el.checked=v;}else{if(el.value===String(v))return;el.value=v;}el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});},true);})();<\/script>';
       let harness = ((isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : autoFillEngine + canvasFix) + ctrlFix;
       if (isThree) {
         const T_VER = "0.150.1";
@@ -1122,6 +1128,14 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/(^|[^\w*])\*(?=\S)([^*\n]{1,80}?\S|\S)\*(?![\w*])/g, '$1<em>$2</em>')
         .replace(/\n{3,}/g, "\n\n");
 
+      escaped = escaped.split(/(<code[\s\S]*?<\/code>|<a [\s\S]*?<\/a>)/).map(function(seg) {
+        if (/^<(?:code|a )/.test(seg)) return seg;
+        return seg
+          .replace(/\ue000([^\ue000-\ue002]*)\ue001([^\ue000-\ue002]*)\ue002/g, '<span class="mfrac"><span class="mfrac-n">$1</span><span class="mfrac-d">$2</span></span>')
+          .replace(/[\ue000-\ue002]/g, function(c) { return c === "\ue001" ? "/" : ""; })
+          .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2}|[A-Za-z\u0370-\u03ff][\u2080-\u209c])_\(([^()\s<]{1,12})\)/g, '$1$2<sub>$3</sub>')
+          .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2})_([A-Za-z0-9]{1,3})(?![\w])/g, '$1$2<sub>$3</sub>');
+      }).join("");
       return escaped.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
     }
 
