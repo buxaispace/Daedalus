@@ -883,7 +883,8 @@ window.previewHtmlArtifact = function(btn) {
       const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100vw";c.style.height=c.height>150?c.height+"px":"100vh";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
       const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
       const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
-      let harness = (isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : autoFillEngine + canvasFix;
+      const ctrlFix = '<style>button,input,select,label,textarea,a,[role=button]{pointer-events:auto!important;}<\/style>';
+      let harness = ((isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : autoFillEngine + canvasFix) + ctrlFix;
       if (isThree) {
         const T_VER = "0.150.1";
         const T_UMD = "0.147.0";
@@ -897,12 +898,18 @@ window.previewHtmlArtifact = function(btn) {
         rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*\/three(?:@[^\/'"]+)?\/(?:examples\/jsm|addons)\/([^'"?]+)(?:\?[^'"]*)?\1/g, "$1three/addons/$2$1");
         rawHtml = rawHtml.replace(/(['"])https?:\/\/(?:esm\.sh|cdn\.skypack\.dev|unpkg\.com|cdn\.jsdelivr\.net\/npm)\/three(?:@[^\/'"]+)?(?:\?[^'"]*)?\1/g, "$1three$1");
         rawHtml = rawHtml.replace(/(['"])three\/examples\/jsm\/([^'"]+)\1/g, "$1three/addons/$2$1");
+        rawHtml = rawHtml.replace(/https?:\/\/(?:www\.)?threejs\.org\/examples\/(textures|models)\//g, "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/$1/");
+        rawHtml = rawHtml.replace(/https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/mrdoob\/three\.js\/(?:raw\/)?(?:master|dev|r\d+)\/examples\//g, "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/");
+        const safetyJs = 'var T=THREE;if(T&&!window.__daedSafe){window.__daedSafe=1;var white=document.createElement("canvas");white.width=white.height=2;var g=white.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,2,2);' +
+          'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var tex;tex=ol.call(this,u,onL,onP,function(e){try{tex.image=white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});return tex;};}' +
+          'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}if(ob)return ob.apply(this,arguments);};}}';
         if (usesModules) {
-          harness += '<script type="importmap">{"imports":{"three":"' + CDN + T_VER + '/build/three.module.js","three/addons/":"' + CDN + T_VER + '/examples/jsm/"}}<\/script>';
+          harness += '<script type="importmap">{"imports":{"three":"' + CDN + T_VER + '/build/three.module.js","three/addons/":"' + CDN + T_VER + '/examples/jsm/"}}<\/script>' +
+            '<script type="module">import * as THREE from "three";' + safetyJs + '<\/script>';
         } else {
           harness += '<script src="' + CDN + T_UMD + '/build/three.min.js"><\/script>' +
             '<script src="' + CDN + T_UMD + '/examples/js/controls/OrbitControls.js"><\/script>' +
-            '<script>if (window.THREE && window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;<\/script>';
+            '<script>if (window.THREE && window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;var THREE=window.THREE;' + safetyJs + '<\/script>';
         }
         harness += '<style>canvas{display:block}<\/style>';
       }
@@ -1444,13 +1451,17 @@ window.previewHtmlArtifact = function(btn) {
       });
     }
 
-    async function createConversation() {
-      const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
-      if (res.status !== 200) return;
-      const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
-      closeSidebar(); await refreshConversations(); chatEl.innerHTML = "";
-      addMessage("system", "System ready · Daedalus");
-      renderStarterCards();
+    let creatingConv = null;
+    function createConversation() {
+      if (creatingConv) return creatingConv;
+      creatingConv = (async () => {
+        const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
+        if (res.status !== 200) return;
+        const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
+        chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus"); renderStarterCards();
+        closeSidebar(); await refreshConversations();
+      })().finally(() => { creatingConv = null; });
+      return creatingConv;
     }
     newChatBtn.addEventListener("click", createConversation);
 
@@ -1459,6 +1470,7 @@ window.previewHtmlArtifact = function(btn) {
       if (currentConvId && !knownConvIds.has(currentConvId)) await refreshConversations();
       if (!currentConvId || emptyConvIds.has(currentConvId)) { addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       const res = await fetch("/history?conversation_id=" + currentConvId, { headers: authHeaders() });
+      if (res.status === 200 && (await res.clone().json()).missing) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       if (res.status === 404) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       if (res.status !== 200) return;
       const data = await res.json();
@@ -1511,6 +1523,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!emailVerified) { alert("Verify your email first"); return; }
       const text = msgInput.value.trim();
       if (!text && !selectedFile) return;
+      if (creatingConv) await creatingConv;
       if (!currentConvId) await createConversation();
       if (selectedFile) { await sendUploadedFile(text); return; }
       addMessage("user", text); msgInput.value = ""; autoResize();
@@ -1525,8 +1538,9 @@ window.previewHtmlArtifact = function(btn) {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", selectedModel);
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
-        if (data.error) addMessage("system", "Error: " + data.error);
-        else addMessage("ai", data.reply, data.trace, true);
+        if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
+        else if (data.error) addMessage("system", "Error: " + data.error);
+        else if (sentConvId === currentConvId) addMessage("ai", data.reply, data.trace, true);
         await refreshConversations();
         if (data.title && sentConvId === currentConvId) {
           const t = convList.querySelector(".conv-item.active .title-text");
