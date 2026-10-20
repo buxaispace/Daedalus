@@ -310,6 +310,8 @@ STEM_DIRECTIVE = (
     "8a. Starfields: THREE.Points with PointsMaterial({size: 0.5-1.5, sizeAttenuation: true}) scaled to the scene, or a round canvas-gradient sprite map with transparent: true; never large square points. "
     "Elastic-collision sims: total kinetic energy is the conserved readout; wall bounces change total momentum, so never label momentum as conserved (show KE only, or label momentum 'changes at walls'). "
     "Reset restores every slider and its label (including counts) to the default value and rebuilds the state. "
+    "Every slider applies live on its `input` event: a count slider re-seeds the simulation immediately (add/remove bodies), never only updating its label. "
+    "Buttons need visible text: give them an explicit light color on dark panels. "
     "Spiral galaxies: place stars along N distinct logarithmic arms (angle = arm*2π/N + k*ln(r) + small gaussian scatter that shrinks with arm tightness), so the arms are clearly separated with dark gaps. "
     "Numeric readouts never show -0.00 (format with (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).\n"
     "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
@@ -355,7 +357,7 @@ def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
         return True
     if t.count("```") % 2 == 1:
         return True
-    if re.search(r"[=:+\-−×*/(,]$|\b(?:and|the|of|to|is|then)$", t):
+    if re.search(r"[=:+\-−×*(,]$|(?<![/\w.])/$|\b(?:and|the|of|to|is|then)$", re.sub(r"https?://\S+$", "url", t)):
         return True
     if sandbox_math:
         vals = []
@@ -1168,6 +1170,22 @@ def can_use_uploads(plan: str) -> bool:
     return (plan or "free").lower() in ("plus", "premium")
 
 
+def summarize_title(text: str) -> Optional[str]:
+    try:
+        out = call_llm_with_failover(
+            MODEL_FREE,
+            [{"role": "system", "content": "Write a 3 to 6 word title summarizing the user's request. Title case, no quotes, no trailing punctuation, no emojis. Output only the title."},
+             {"role": "user", "content": "Request to title:\n" + latex_to_unicode(re.sub(r"```[\s\S]*?(```|$)", " [code] ", text or ""))[:800]}],
+            0.2, 400, False, "low",
+        )
+        t = re.sub(r"[\"'`*#]", "", (out or "").strip().splitlines()[0] if (out or "").strip() else "").strip(" .:-")
+        words = {w for w in re.findall(r"[a-z0-9]{4,}", (text or "").lower())}
+        ok = "\\" not in t and 2 <= len(t) <= 60 and len(t.split()) <= 9 and any(w in words or w.rstrip("s") in words for w in re.findall(r"[a-z0-9]{4,}", t.lower()))
+        return t[:60] if ok else None
+    except Exception:
+        return None
+
+
 def make_conversation_title(text: str) -> str:
     t = re.sub(r"\s+", " ", re.sub(r"```[\s\S]*?(```|$)", " ", text or "")).strip(" .:-") or "New chat"
     return (t[:48].rstrip() + "...") if len(t) > 48 else t
@@ -1342,7 +1360,11 @@ def latex_to_unicode(t: str) -> str:
                 b, i = _read_group(t, i)
                 den = latex_to_unicode(b).strip()
                 den = den if re.fullmatch(r"[\d\.]+|[^\W\d]", den) or _single_group(den) else f"({den})"
-                out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
+                num = latex_to_unicode(a).strip()
+                if num and den and len(num) <= 40 and len(latex_to_unicode(b).strip()) <= 40 and not re.search("[\ue000-\ue002\n]", num + den):
+                    out.append("\ue000" + num + "\ue001" + latex_to_unicode(b).strip() + "\ue002" + (" " if i < n and t[i].isalnum() else ""))
+                else:
+                    out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
             elif cmd == "sqrt":
                 deg = ""
                 if i < n and t[i] == "[":
@@ -1355,10 +1377,10 @@ def latex_to_unicode(t: str) -> str:
             elif cmd in ("boxed", "fbox"):
                 a, i = _read_group(t, i)
                 out.append("**[ " + latex_to_unicode(a).strip() + " ]**")
-            elif cmd in ("overset", "stackrel", "underset"):
+            elif cmd in ("overset", "stackrel", "underset") and re.match(r"\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*\{", t[i:]):
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
-                out.append(f"{latex_to_unicode(b).strip()} ({latex_to_unicode(a).strip()})")
+                out.append(f"{latex_to_unicode(b).strip()}\u2009({latex_to_unicode(a).strip()})")
             elif cmd == "binom":
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
@@ -1451,6 +1473,19 @@ def strip_reasoning_leak(text: str) -> str:
     return re.sub(r"(?<![\w$])\$([0-9][0-9.,\s+\-−×*/()=√]*[0-9)])\$(?![\w$])", r"\1", text) if re.search(r"\$[0-9][^$\n]*[=,][^$\n]*\$", text) else text
 
 
+def linkify_bare_sources(text: str) -> str:
+    """Bare 'en.wikipedia.org/wiki/X' or 'https://...' citations outside code become markdown links."""
+    parts = re.split(r"(```[\s\S]*?```)", text)
+
+    def fix(p: str) -> str:
+        return re.sub(r"(?<![\[/\w.@])((?:[a-z0-9-]+\.)*(?:wikipedia\.org|nobelprize\.org|nasa\.gov|britannica\.com|[a-z0-9-]+\.edu|[a-z0-9-]+\.gov)/[^\s)<>\]]*[\w/])", lambda m: f"[{m.group(1)}](https://{m.group(1)})", p)
+    return "".join(x if x.startswith("```") else fix(x) for x in parts)
+
+
+def fix_degree_marks(text: str) -> str:
+    return re.sub(r"\^\s*\(?\s*(?:°|∘|\\circ)\s*\)?", "°", text)
+
+
 def bold_boxed_lines(text: str) -> str:
     parts = re.split(r"(```[\s\S]*?```)", text)
 
@@ -1536,7 +1571,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
             "", cleaned, flags=re.IGNORECASE,
         ).strip()
     cleaned = ensure_code_fences(cleaned)
-    cleaned = bold_boxed_lines(clean_markdown_and_math(strip_reasoning_leak(cleaned)))
+    cleaned = linkify_bare_sources(fix_degree_marks(bold_boxed_lines(clean_markdown_and_math(strip_reasoning_leak(cleaned)))))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
 
@@ -2271,7 +2306,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if space_ctx and re.search(r"\b(?:launch(?:es|ed|ing)?|lift-?off|next|upcoming|scheduled|flight|mission)\b|spacex|starship", lower) and not re.search(r"\bprojectile|\bthrown\b|\bball\b|\bat \d+(?:\.\d+)?\s*m/s\b.*°|above (?:the )?horizontal", lower):
         past = bool(re.search(r"\b(?:last|previous|recent|latest|past)\b", lower)) and not re.search(r"\b(?:next|upcoming|scheduled)\b", lower)
         search = next((q for k, q in (("starship", "Starship"), ("spacex", "SpaceX"), ("falcon", "Falcon"), ("artemis", "Artemis"), ("rocket lab", "Rocket Lab"), ("electron", "Electron"), ("blue origin", "Blue Origin"), ("new glenn", "New Glenn"), ("ula", "ULA")) if re.search(rf"\b{k}\b", lower)), "")
-        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=6&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
+        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=15&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
         try:
             items = cache_get(f"ll2:{url}", 600.0)
             if items is None:
@@ -2283,7 +2318,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             if not past:
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
                 items = [it for it in items if (it.get("net") or "9999")[:16] >= cutoff and ((it.get("status") or {}).get("abbrev") not in ("Success", "Failure", "Partial Failure"))]
-            for item in items[:6]:
+            for item in items[:8]:
                 net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
                 status = (item.get("status") or {}).get("name", "Scheduled")
                 pad = item.get("pad") or {}
@@ -2606,8 +2641,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         user_text = message.strip()
         if not user_text:
             return JSONResponse({"error": "Empty message"}, status_code=400)
+        title_task = None
         if (conv.title or "New chat") == "New chat":
             conv.title = make_conversation_title(user_text)
+            title_task = asyncio.create_task(asyncio.to_thread(summarize_title, user_text))
 
         db.add(Message(conversation_id=conv.id, role="user", content=user_text))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
@@ -2636,7 +2673,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             not stem_mode
             or bool(allowed_urls)
             or any(w in lowered_text for w in [
-                "docs", "documentation", "latest", "2026", "2025", "search", "news",
+                "docs", "documentation", "latest", "2026", "2025", "search", "news", "cite", "sources", "citation",
                 "mission", "nasa", "spacex", "starship", "flight", "fact-check", "fact check",
                 "this week", "today", "price", "current", "history", "paper", "arxiv", "pinn"
             ])
@@ -2663,7 +2700,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             messages.append({"role": "system", "content": live_telemetry + "\nCite each source as a markdown link exactly as given above."})
             allowed_urls.extend(re.findall(r"\]\((https?://[^\s)]+)\)", live_telemetry))
         if re.search(r"\\(?:overset|Longrightarrow|boxed|frac|implies|stackrel)\b|\blatex\b", user_text, flags=re.IGNORECASE):
-            messages.append({"role": "system", "content": "The user asked for LaTeX notation: write it (\\overset{IH}{=}, \\Longrightarrow, \\frac, \\boxed{...}) exactly where requested; the interface renders it. Never refuse or say LaTeX is unavailable."})
+            asked = [c for c in ("overset", "Longrightarrow", "frac", "boxed", "implies", "stackrel") if "\\" + c in user_text]
+            note = "The user asked for LaTeX notation (" + ", ".join("\\" + c for c in asked) + "): the interface renders it, so write those commands; never refuse or say LaTeX is unavailable."
+            if "Longrightarrow" in asked or "implies" in asked:
+                note += " Put \\Longrightarrow between consecutive derivation steps (at the start of each new step line)."
+            if "overset" in asked or "stackrel" in asked:
+                note += " Use \\overset{label}{=} only on the one equality the user described; every other equals sign is a plain =."
+            messages.append({"role": "system", "content": note})
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
             messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
@@ -2731,7 +2774,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result. No repetition, no preamble."}],
                     temperature, max_out, False, "low",
                 )
-                if cont and cont.strip():
+                head = re.sub(r"\s+", " ", (cont or "").strip())[:60]
+                if cont and cont.strip() and head not in re.sub(r"\s+", " ", raw):
                     raw = raw.rstrip() + "\n" + cont.lstrip()
 
             except Exception:
@@ -2804,13 +2848,20 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
-        if cited_sources and not re.search(r"\]\(https?://", raw):
+        if cited_sources and not any(c["url"] in raw for c in cited_sources[:5]):
             raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
         if cache_key and cached is None and final and not is_false_refusal(final):
             response_cache_set(cache_key, raw)
+        if title_task is not None:
+            try:
+                nice = await asyncio.wait_for(title_task, timeout=2.5)
+                if nice:
+                    conv.title = nice
+            except Exception:
+                pass
         brand_label = public_model_label(route_model_for_task(user_plan, model, "standard"))
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
