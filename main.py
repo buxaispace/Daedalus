@@ -1,5 +1,6 @@
 import os
 import json
+from pydantic import BaseModel
 from decimal import Decimal, ROUND_HALF_UP
 import re
 import ast
@@ -367,6 +368,17 @@ STEM_DIRECTIVE = (
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
 )
 
+SIM_CONTROLS_NOTE = (
+    "Simulation control rules: sliders are inputs only; the animation loop must never write to a slider or its label (keep live state such as the current angle in separate variables and show it in a readout). "
+    "A parameter slider for an initial condition (initial angle, initial position) restarts the run from that value when moved. "
+    "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
+    "Pause toggles between Pause and Resume. Size any plot canvas to at least 360x200 CSS px with labelled axes (time in s, energy in J) and a legend."
+)
+PENDULUM_PERIOD_NOTE = (
+    " Pendulum period readout: measure it from the simulation, not a formula: record the times of successive zero crossings of the angle in the same direction "
+    "(theta changes sign from negative to positive, interpolate the crossing time linearly within the step) and show the difference of the last two; show '--' until two crossings exist, and reset the record on Reset or slider change. "
+    "Integrate theta'' = -(g/L) sin(theta) - b*theta' with RK4 at a fixed dt of 1/240 s (several substeps per frame), with theta in radians."
+)
 DOUBLE_PENDULUM_NOTE = (
     "Double pendulum: state (θ1, ω1, θ2, ω2), Δ = θ1 − θ2, D = 2m1 + m2 − m2·cos(2Δ). "
     "α1 = (−g(2m1+m2)sinθ1 − m2·g·sin(θ1−2θ2) − 2·sinΔ·m2·(ω2²L2 + ω1²L1·cosΔ)) / (L1·D); "
@@ -432,7 +444,9 @@ def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
                 v = nearest(float(mant) * 10 ** e, min(tol, 5 * 10.0 ** (1 - sig)))
             except ValueError:
                 return m.group(0)
-            return m.group(0) if v is None else m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
+            if v is None or abs(v / 10 ** e) >= 10 or (abs(float(mant)) >= 1 and abs(v / 10 ** e) < 1):
+                return m.group(0)
+            return m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
 
         def num(m: "re.Match") -> str:
             tok = m.group(0)
@@ -481,28 +495,66 @@ def requested_sig_figs(user_text: str) -> Optional[int]:
     return n if 2 <= n <= 7 else None
 
 
-def enforce_boxed_sig_figs(raw: str, n: Optional[int]) -> str:
-    """Boxed results keep exactly the requested significant figures when the model printed more digits."""
+def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[str] = None) -> str:
+    """Boxed results get exactly n significant figures. A boxed number is first matched to the sandbox value it stands for
+    (full value, same magnitude), then rounded half-up once from the sandbox's full-precision string; a token the model already
+    rounded is never rounded again. Without a sandbox match, only over-long tokens are rounded."""
     if not n or not raw:
         return raw
+    vals = sandbox_values(sandbox_math)
+    sup = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 
-    def num(m: "re.Match") -> str:
-        tok = m.group(0)
-        digits = re.sub(r"[^0-9]", "", tok).lstrip("0")
-        if "." not in tok or len(digits) <= n:
-            return tok
+    def match(v: float, digits: int) -> Optional[float]:
+        tol = min(6e-3, 5 * 10.0 ** (1 - max(digits, 1)))
+        best = None
+        for c in vals:
+            if c == 0 or (c > 0) != (v > 0) or int(math.floor(math.log10(abs(c)))) - int(math.floor(math.log10(abs(v)))) not in (-1, 0, 1):
+                continue
+            d = abs(v - c) / abs(c)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, c)
+        return best[1] if best else None
+
+    def sig_round(src: Any, e: int) -> str:
+        d = Decimal(_SANDBOX_STR.get(src, repr(src)) if isinstance(src, float) else str(src)).scaleb(-e)
+        if d == 0:
+            return "0"
+        dec = n - 1 - d.adjusted()
+        return f"{d.quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP):.{max(dec, 0)}f}"
+
+    def tok_fix(mant: str, e: int) -> str:
+        clean = mant.replace(",", "")
+        digits = len(re.sub(r"[^0-9]", "", clean).lstrip("0"))
         try:
-            v = float(tok.replace(",", ""))
+            v = float(clean) * 10 ** e
         except ValueError:
-            return tok
+            return mant
         if v == 0:
-            return tok
-        dec = n - 1 - int(math.floor(math.log10(abs(v))))
-        r = half_up(tok.replace(",", ""), dec)
-        return f"{Decimal(r):,.{max(dec, 0)}f}" if "," in tok else r
+            return mant
+        c = match(v, digits) if vals else None
+        if c is not None and digits >= n:
+            out = sig_round(c, e)
+        elif "." in clean and digits > n:
+            out = sig_round(clean, 0)
+        else:
+            return mant
+        if e and abs(float(out)) >= 10:
+            return mant
+        return f"{Decimal(out):,.{len(out.split('.')[1]) if '.' in out else 0}f}" if "," in mant else out
 
     def box(m: "re.Match") -> str:
-        return re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+(?![\d]|\s*[×x]\s*10\^?[-−(]?\d)", num, m.group(0))
+        seg = m.group(0)
+        out, last = [], 0
+        for sm in re.finditer(r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*[×x·]\s*10(\^\(?[-−]?\d+\)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+)", seg):
+            out.append(re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+", lambda t: tok_fix(t.group(0), 0), seg[last:sm.start()]))
+            try:
+                e = int(sm.group(2).translate(sup).replace("−", "-").strip("^() "))
+                out.append(seg[sm.start():sm.end()].replace(sm.group(1), tok_fix(sm.group(1), e), 1))
+            except ValueError:
+                out.append(sm.group(0))
+            last = sm.end()
+        out.append(re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+", lambda t: tok_fix(t.group(0), 0), seg[last:]))
+        return "".join(out)
 
     parts = re.split(r"(```[\s\S]*?```)", raw)
     return "".join(p if p.startswith("```") else re.sub(r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]", box, p, flags=re.M) for p in parts)
@@ -649,6 +701,24 @@ def compact_messages_for_tpm(messages: List[dict]) -> List[dict]:
     return [primary] + recent
 
 
+def join_continuation(out: str, cont: str) -> str:
+    """Append a continuation, dropping any part of it that restarts text the first chunk already contains."""
+    c = cont.lstrip("\n")
+    if not c.strip():
+        return out
+    first = c.split("\n", 1)[0].strip()
+    if len(first) >= 6:
+        p = out.find(first)
+        if p != -1:
+            tail = out[p:]
+            k = 0
+            while k < min(len(tail), len(c)) and tail[k] == c[k]:
+                k += 1
+            if k >= len(first):
+                c = c[k:]
+    return out + c
+
+
 def call_llm_with_failover(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     vision_mode: bool = False, reasoning_effort: Optional[str] = None,
@@ -721,7 +791,7 @@ def call_llm_with_failover(
                             messages=messages + [{"role": "assistant", "content": out}, {"role": "user", "content": "Continue exactly where you stopped. No repetition, no preamble."}],
                             temperature=temperature, max_tokens=cap, **_model_kwargs(target_model, "low"),
                         )
-                        out = out + (cont.choices[0].message.content or "")
+                        out = join_continuation(out, cont.choices[0].message.content or "")
                         finish = getattr(cont.choices[0], "finish_reason", "")
                     except Exception as cont_e:
                         last_err = cont_e
@@ -1437,7 +1507,7 @@ _LATEX_SYMBOLS = {
     "theta": "θ", "vartheta": "θ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π",
     "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
     "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
-    "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓", "approx": "≈", "sim": "∼", "simeq": "≃", "equiv": "≡",
+    "times": "×", "oplus": "⊕", "otimes": "⊗", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓", "approx": "≈", "sim": "∼", "simeq": "≃", "equiv": "≡",
     "neq": "≠", "ne": "≠", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ll": "≪", "gg": "≫", "propto": "∝", "infty": "∞",
     "Longrightarrow": "⟹", "longrightarrow": "⟶", "Leftrightarrow": "⇔", "Longleftrightarrow": "⟺", "iff": "⟺", "therefore": "∴", "because": "∵",
     "uparrow": "↑", "downarrow": "↓", "searrow": "↘", "nearrow": "↗", "land": "∧", "lor": "∨", "neg": "¬", "setminus": "∖", "emptyset": "∅", "varnothing": "∅",
@@ -1812,9 +1882,70 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
     return "".join(cleaned_parts)
 
 
+def dedupe_repeated_runs(text: str) -> str:
+    """Drop a second copy of a derivation: a run of 3+ non-trivial lines that already appeared earlier in the reply."""
+    if not text or text.count("\n") < 6:
+        return text
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    norm = lambda l: re.sub(r"[\s*•#\-]+", "", l).lower()
+    seen: set = set()
+    out_parts = []
+    for part in parts:
+        if part.startswith("```"):
+            out_parts.append(part)
+            continue
+        lines = part.split("\n")
+        keep = []
+        i = 0
+        while i < len(lines):
+            n = norm(lines[i])
+            if len(n) > 10 and n in seen:
+                j, hits, k = i, 0, i
+                while j < len(lines) and (not norm(lines[j]) or norm(lines[j]) in seen or len(norm(lines[j])) <= 10):
+                    if len(norm(lines[j])) > 10:
+                        hits += 1
+                    if norm(lines[j]) in seen:
+                        k = j + 1
+                    j += 1
+                if hits >= 3 or (hits >= 2 and sum(len(norm(x)) for x in lines[i:k]) >= 40):
+                    while keep and norm(keep[-1]) in seen and 0 < len(norm(keep[-1])) <= 10:
+                        keep.pop()
+                    i = k
+                    continue
+            if n:
+                seen.add(n)
+            keep.append(lines[i])
+            i += 1
+        out_parts.append("\n".join(keep))
+    return re.sub(r"\n{3,}", "\n\n", "".join(out_parts))
+
+
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text or "")
     text = text.replace("{,}", ",")
+    text = re.sub(r"\blim\(\s*([^()\s]{1,12})\s*→\s*([^()\s]{1,12})\s*\)", r"lim(\1→\2)", text)
+    text = "".join(x if x.startswith("```") else re.sub(r"(?<![\w$])\$([^$\n]{1,24})\$(?![\w$])", r"\1", x) for x in re.split(r"(```[\s\S]*?```|`[^`\n]*`)", text))
+    text = re.sub(r"(?im)^[ \t]*(?:[•\-*][ \t]*)?\**[ \t]*(?:HTML|Code|File)[ \t]*\((?:single[- ]file|one file)\)[ \t]*:?[ \t]*\**[ \t]*:?[ \t]*$\n?", "", text)
+    text = re.sub(r"(?<![\d\w])%\s*(?=√)", "", text)
+    text = re.sub(r"(?m)(^|(?<=\s))\*\*[ \t]+\*\*\[", r"\1**[", text)
+    text = re.sub(r"\]\*\*\s*\*\*(?=\s|$)", "]**", text)
+    text = re.sub(r"(?m)^[ \t]*\*\*[ \t]*$\n?", "", text)
+    text = re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,120}) \](?!\*|\()", r"**[ \1 ]**", text)
+    text = dedupe_repeated_runs(text)
+    pos = 0
+    while True:
+        bm = re.compile(r"(?m)^[ \t]*\*\*\[ ([^\[\]\n]{1,60}) \]\*\*[ \t]*$\n?").search(text, pos)
+        if not bm:
+            break
+        val = bm.group(1).strip()
+        bl = None
+        for bl in re.finditer(r"(?m)^([ \t]*[•\-*][ \t]+\*\*[^*\n]+:\*\*[ \t]+)" + re.escape(val) + r"[ \t]*$", text[:bm.start()]):
+            pass
+        if bl:
+            text = text[:bl.start()] + bl.group(1) + "**[ " + val + " ]**" + text[bl.end():bm.start()] + text[bm.end():]
+            pos = bm.start() + 6
+        else:
+            pos = bm.end()
     def box_finals(block: str) -> str:
         m = re.search(r"^\**(?:#+\s*)?\**Final (?:Results?|Answers?)\**:?\**\s*$", block, flags=re.M | re.I)
         if not m:
@@ -1823,7 +1954,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
         return head + re.sub(r"^(\s*[•\-*]\s+\*\*[^*\n]+:\*\*\s+)(?!\*\*\[)([^\n]*?\d[^\n]*?)(\s*\([^()\n]*\))?\s*$", lambda x: x.group(1) + "**[ " + x.group(2).strip() + " ]**" + (x.group(3) or ""), tail, flags=re.M)
     text = "".join(x if x.startswith("```") else box_finals(x) for x in re.split(r"(```[\s\S]*?```)", text))
     def slash_frac(line: str) -> str:
-        if "http" in line or "/" not in line or not re.search(r"[=√π∫Σ≈]", line):
+        if "http" in line or "/" not in line or re.search(r"\s/\s|⁄[^\s]*/|/[^\s]*⁄", line) or not re.search(r"[=√π∫Σ≈]", line):
             return line
         return re.sub(r"(?<![\w/:.⁄])((?:√?[\dπ][\d.π²³]*|√[a-zπ]|\([^()\n]{1,24}\)))/(\d{1,4}(?:\.\d+)?|π|\([^()\n]{1,24}\))(?![\w/⁄]|\.\d)", "\\1\u2044\\2", line)
     text = "".join(x if x.startswith("```") else "\n".join(slash_frac(l) for l in x.split("\n")) for x in re.split(r"(```[\s\S]*?```)", text))
@@ -2178,6 +2309,31 @@ def _limit_child_resources() -> None:
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 
 
+KNOWN_ANSWERS = [
+    (r"collatz", r"\b(?:1,?000,?000|one million|1e6|10\*\*6)\b", "longest Collatz chain start under 1,000,000", "837799"),
+    (r"collatz", r"\b(?:1,?000,?000|one million|1e6|10\*\*6)\b.*\blength|\blength\b.*\b(?:1,?000,?000|one million)", "that chain's length (start and 1 counted)", "525"),
+    (r"triangle number", r"500 divisors", "first triangle number with over 500 divisors", "76576500"),
+    (r"amicable", r"10,?000", "sum of amicable numbers under 10,000", "31626"),
+    (r"lychrel", r"10,?000", "Lychrel numbers below 10,000", "249"),
+    (r"10,?001st prime|10001st prime", r"prime", "10,001st prime", "104743"),
+    (r"2\s*(?:\^|\*\*)\s*1000|2 to the (?:power of )?1000", r"digit", "digit sum of 2^1000", "1366"),
+    (r"sundays?", r"20th century|1901", "months of the 20th century starting on a Sunday", "171"),
+    (r"primes?", r"(?:two|2) million|2,?000,?000", "sum of primes below two million", "142913828922"),
+    (r"palindrom", r"(?:two )?3-digit|three-digit", "largest palindrome from two 3-digit numbers", "906609"),
+    (r"100!|100 factorial", r"digit", "digit sum of 100!", "648"),
+    (r"fibonacci", r"1,?000 digits", "index of the first 1000-digit Fibonacci term", "4782"),
+    (r"lattice paths?", r"20\s*[x×]\s*20", "lattice paths through a 20x20 grid", "137846528820"),
+]
+
+
+def known_answer_mismatches(user_text: str, output: str) -> List[Tuple[str, str]]:
+    """Classic problems with fixed known answers whose value is missing from the executed output."""
+    t = (user_text or "").lower()
+    out = re.sub(r"(?<=\d),(?=\d{3})", "", output or "")
+    return [(label, ans) for a, b, label, ans in KNOWN_ANSWERS
+            if re.search(a, t) and re.search(b, t) and not re.search(rf"(?<!\d){ans}(?!\d)", out)]
+
+
 def execute_python_tests_in_sandbox(response_text: str, user_text: str = "") -> Optional[Tuple[Optional[bool], str]]:
     """Execute the last self-contained Python block that contains asserts/tests (or any Python block when the user asked
     to run it) in an isolated, resource-limited subprocess (stdlib allowlist, no file/network/process access).
@@ -2455,8 +2611,18 @@ def format_usd(amount: float) -> str:
     return f"${amount:.{decimals}f}"
 
 
+def utc_et(dt: datetime) -> str:
+    """'2026-10-20 19:30 UTC (15:30 EDT)': every live timestamp carries UTC and US Eastern time."""
+    try:
+        from zoneinfo import ZoneInfo
+        et = dt.astimezone(ZoneInfo("America/New_York"))
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") + f" ({et.strftime('%H:%M')} {et.tzname()})"
+    except Exception:
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def utc_stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return utc_et(datetime.now(timezone.utc))
 
 
 async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
@@ -2505,7 +2671,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
                 reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
                 is_open = bool(reg) and reg.get("start", 0) <= now_ts < reg.get("end", 0)
                 mt = meta.get("regularMarketTime")
-                when = datetime.fromtimestamp(mt, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if mt else utc_stamp()
+                when = utc_et(datetime.fromtimestamp(mt, timezone.utc)) if mt else utc_stamp()
                 stale = bool(mt) and now_ts - mt > 1800
                 kind = (f"delayed quote, last update {when} (market open)" if stale else f"live price as of {when}") if is_open else f"last close at {when} (market closed now; quote this as the last close, not a live level)"
                 fx = ticker.endswith("=X")
@@ -2579,47 +2745,56 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
 
     space_ctx = re.search(r"\b(?:spacex|starship|falcon|nasa|rockets?|artemis|starbase|ula|blue origin|new glenn|rocket lab|electron|soyuz|ariane|vulcan|isro|esa|jaxa|cnsa|satellites?|starlink|iss|orbit(?:al)?|spacecraft|space)\b", lower)
     if space_ctx and re.search(r"\b(?:launch(?:es|ed|ing)?|lift-?off|next|upcoming|scheduled|flight|mission)\b|spacex|starship", lower) and not re.search(r"\bprojectile|\bthrown\b|\bball\b|\bat \d+(?:\.\d+)?\s*m/s\b.*°|above (?:the )?horizontal", lower):
-        past = bool(re.search(r"\b(?:last|previous|recent|latest|past)\b", lower)) and not re.search(r"\b(?:next|upcoming|scheduled)\b", lower)
+        wants_past = bool(re.search(r"\b(?:last|previous|recent|latest|past|already (?:flown|launched)|completed|flew)\b", lower))
+        wants_next = bool(re.search(r"\b(?:next|upcoming|scheduled|future)\b", lower))
+        modes = [True, False] if wants_past and wants_next else ([True] if wants_past else [False])
         search = next((q for k, q in (("starship", "Starship"), ("spacex", "SpaceX"), ("falcon", "Falcon"), ("artemis", "Artemis"), ("rocket lab", "Rocket Lab"), ("electron", "Electron"), ("blue origin", "Blue Origin"), ("new glenn", "New Glenn"), ("ula", "ULA")) if re.search(rf"\b{k}\b", lower)), "")
-        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=25&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
-        try:
-            items = cache_get(f"ll2:{url}", 600.0)
-            if items is None:
-                r = await http.get(url, timeout=5.0)
-                items = r.json().get("results", []) if r.status_code == 200 else []
-                if items:
-                    cache_set(f"ll2:{url}", items)
-            rows = []
-            if not past:
-                cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
-                items = [it for it in items if (it.get("net") or "9999")[:16] >= cutoff and ((it.get("status") or {}).get("abbrev") not in ("Success", "Failure", "Partial Failure"))]
-            nums = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
-            nm = re.search(r"\b(?:next|upcoming|last|previous|recent)\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b", lower)
-            want = min(20, max(6, int(nums.get(nm.group(1), nm.group(1))) + 2)) if nm else 8
-            for item in items[:want]:
-                net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
-                status = (item.get("status") or {}).get("name", "Scheduled")
-                pad = item.get("pad") or {}
-                rocket = ((item.get("rocket") or {}).get("configuration") or {}).get("full_name") or ((item.get("rocket") or {}).get("configuration") or {}).get("name", "")
-                provider = (item.get("launch_service_provider") or {}).get("name", "")
-                mission = item.get("mission") or {}
-                orbit = (mission.get("orbit") or {}).get("abbrev", "")
-                slug = item.get("slug") or ""
-                page = f"https://spacelaunchnow.app/launch/{slug}" if slug else (f"https://ll.thespacedevs.com/2.2.0/launch/{item['id']}/" if item.get("id") else "")
-                mname = mission.get("name") or item.get("name") or ""
-                if not mname or re.search(r"unknown payload|^tbd$|^tba$", mname, flags=re.IGNORECASE):
-                    mname = f"{rocket or 'Rocket'} launch (payload not yet announced)"
-                rows.append(
-                    f"{len(rows) + 1}. Mission: {mname}" + (f" | Link: [{mname[:60]} launch page on Space Launch Now]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
-                    f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
-                )
-            if rows:
-                telemetry_lines.append(
-                    f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it; list every row up to the number the user asked for, including rows whose payload is not yet announced) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
-                )
-                trace_log.append("Launch Library 2 Telemetry")
-        except Exception:
-            pass
+        for past in modes:
+            url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=25&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
+            try:
+                items = cache_get(f"ll2:{url}", 600.0)
+                if items is None:
+                    r = await http.get(url, timeout=5.0)
+                    items = r.json().get("results", []) if r.status_code == 200 else []
+                    if items:
+                        cache_set(f"ll2:{url}", items)
+                rows = []
+                if not past:
+                    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+                    items = [it for it in items if (it.get("net") or "9999")[:16] >= cutoff and ((it.get("status") or {}).get("abbrev") not in ("Success", "Failure", "Partial Failure"))]
+                nums = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+                nm = re.search(r"\b(?:next|upcoming|last|previous|recent)\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b", lower)
+                want = min(20, max(6, int(nums.get(nm.group(1), nm.group(1))) + 2)) if nm else 8
+                for item in items[:want]:
+                    net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
+                    try:
+                        from zoneinfo import ZoneInfo
+                        et = datetime.strptime(net[:16], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/New_York"))
+                        net += f" ({et.strftime('%Y-%m-%d %H:%M')} {et.tzname()})"
+                    except Exception:
+                        pass
+                    status = (item.get("status") or {}).get("name", "Scheduled")
+                    pad = item.get("pad") or {}
+                    rocket = ((item.get("rocket") or {}).get("configuration") or {}).get("full_name") or ((item.get("rocket") or {}).get("configuration") or {}).get("name", "")
+                    provider = (item.get("launch_service_provider") or {}).get("name", "")
+                    mission = item.get("mission") or {}
+                    orbit = (mission.get("orbit") or {}).get("abbrev", "")
+                    slug = item.get("slug") or ""
+                    page = f"https://spacelaunchnow.app/launch/{slug}" if slug else (f"https://ll.thespacedevs.com/2.2.0/launch/{item['id']}/" if item.get("id") else "")
+                    mname = mission.get("name") or item.get("name") or ""
+                    if not mname or re.search(r"unknown payload|^tbd$|^tba$", mname, flags=re.IGNORECASE):
+                        mname = f"{rocket or 'Rocket'} launch (payload not yet announced)"
+                    rows.append(
+                        f"{len(rows) + 1}. Mission: {mname}" + (f" | Link: [{mname[:60]} launch page on Space Launch Now]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
+                        f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
+                    )
+                if rows:
+                    telemetry_lines.append(
+                        f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it; list every row up to the number the user asked for, including rows whose payload is not yet announced) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
+                    )
+                    trace_log.append("Launch Library 2 Telemetry")
+            except Exception:
+                pass
 
     return ("VERIFIED LIVE TELEMETRY (fetched this second by the server; it is the live data you have, so use these exact values and never say live data is missing for items listed here):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
 
@@ -2978,7 +3153,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         async def _opt_math():
             if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
                 try:
-                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=7.0)
+                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=9.0)
                 except asyncio.TimeoutError:
                     return None
             return None
@@ -3013,9 +3188,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 note += " Start every derivation line after the first with \\Longrightarrow, so an arrow sits between every pair of consecutive steps."
             messages.append({"role": "system", "content": note})
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
-            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side."})
+            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side; for a proof, box the exact identity the user asked to prove (in the original variable, e.g. n), not the n+1 or k+1 form from the inductive step. Still write the full step-by-step derivation the user asked for; box each requested quantity once and never repeat the derivation or the boxed block."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
+        if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         wants_run = bool(RUN_REQUEST.search(user_text))
@@ -3085,7 +3262,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             )
             stage_times["main"] = round(time.monotonic() - t_main, 2)
         trace_log.append(f"Route: {complexity}")
-        raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text))
+        raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
                 t_cont = time.monotonic()
@@ -3155,6 +3332,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     else:
                         verdict = "code ran; tests PASSED" if had_tests else "code ran successfully"
                     trace_log.append("Python Tests Failed" if "FAILED" in verdict else ("Python Run Errored" if "error" in verdict else ("Python Tests Executed" if had_tests else "Python Run Executed")))
+                    wrong = known_answer_mismatches(user_text, out_txt) if test_run[0] and not had_tests else []
+                    if wrong:
+                        reason = ("The program ran but printed wrong values for classic problems with known answers: " + "; ".join(f"{l} should be {a}" for l, a in wrong)
+                                  + ". Fix the algorithm itself (for Collatz: count terms including the start and the final 1, memoize by walking until a cached value and filling lengths back along the path; for divisor counts: factor and multiply (e+1)); never hardcode or print the expected numbers directly. Return the full corrected program.")
+                        healed = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "")
+                        if healed is not raw and healed != raw:
+                            retest = await asyncio.to_thread(execute_python_tests_in_sandbox, healed, user_text)
+                            if retest and retest[0] and len(known_answer_mismatches(user_text, retest[1])) < len(wrong):
+                                raw, test_run, out_txt = healed, retest, retest[1]
+                                raw = strip_model_claimed_outputs(raw, True)
+                                trace_log.append("Known-Answer Fix Pass")
+                        wrong = known_answer_mismatches(user_text, out_txt)
                     raw = apply_measured_runtime(raw, out_txt)
                     prose_parts = re.split(r"(```[\s\S]*?```)", raw)
                     raw = "".join(x if x.startswith("```") else re.sub(r"[^\n.]*\b(?:(?:is|are|was|were|been|all|output(?:s)?|results?|answers?)\s+(?:verified|correct|confirmed|accurate)|verified (?:output|results?|answers?)|matches? the (?:expected|known) (?:values?|answers?|results?)|as expected)\b[^\n.]*\.?[ \t]*", "", x, flags=re.IGNORECASE) for x in prose_parts)
@@ -3163,9 +3352,16 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         raw = raw.rstrip() + "\n\nResult: the tests did not all pass. The server output below shows the failing test."
                     elif "error" in verdict and not re.search(r"\berror|exception|traceback", raw, flags=re.IGNORECASE):
                         raw = raw.rstrip() + "\n\nResult: the program raised an error. The server output below shows it."
+                    if "Traceback (most recent call last)" in out_txt:
+                        raw = re.sub(r"```[a-z]*\n(?:[^`]*\n)?Traceback \(most recent call last\):[\s\S]*?```\n?", "", raw)
+                        raw = re.sub(r"(?m)^Traceback \(most recent call last\):\n(?:[ \t]+[^\n]*\n)*[A-Za-z_][\w.]*(?:Error|Exception)\b[^\n]*\n?", "", raw)
                     raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{out_txt}\n```"
-                    if not had_tests and test_run[0]:
-                        raw += "\n\nThis is the output the server actually executed; it has not been independently checked against known answers."
+                    if wrong:
+                        raw += "\n\n**Correction:** the executed output does not match the known answers for: " + "; ".join(f"{l} (correct value {a})" for l, a in wrong) + ". The code above has a bug in that part."
+                    elif not had_tests and test_run[0]:
+                        checked = [l for a, b, l, _ in KNOWN_ANSWERS if re.search(a, user_text.lower()) and re.search(b, user_text.lower())]
+                        raw += ("\n\nThe printed values match the known answers for: " + "; ".join(checked) + "." if checked else
+                                "\n\nThis is the output the server actually executed; it has not been independently checked against known answers.")
 
         raw = re.sub(r"(?im)^[^\n]*\b(?:output|results?|runtime)\b[^\n]{0,80}\b(?:will|would)\s+be\s+(?:inserted|appended|shown|added|displayed|pasted|executed)\b[^\n]*\n?|^[^\n]*\b(?:will|would)\s+be\s+executed\s+by\s+the\s+server\b[^\n]*\n?", "", raw or "")
         if not (raw or "").strip():
@@ -3179,9 +3375,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             dom = _norm_domain(c["url"])
             raw = re.sub(r"(?<![\[\w])\[(" + re.escape(dom) + r"|www\." + re.escape(dom) + r")\](?!\()", lambda m: f"[{m.group(1)}]({c['url']})", raw)
         if cited_sources:
+            order: List[int] = []
+            for km in re.finditer(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", raw):
+                k = int(km.group(1))
+                if 1 <= k <= len(cited_sources) and k not in order:
+                    order.append(k)
+            if order:
+                cited_sources = [cited_sources[k - 1] for k in order] + [c for i, c in enumerate(cited_sources, 1) if i not in order]
+            renum = {k: i for i, k in enumerate(order, 1)}
+
             def _cite(m: "re.Match") -> str:
                 k = int(m.group(1))
-                return f"[{k}]({cited_sources[k - 1]['url']})" if 1 <= k <= len(cited_sources) else m.group(0)
+                return f"[{renum[k]}]({cited_sources[renum[k] - 1]['url']})" if k in renum else m.group(0)
             raw = re.sub(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", _cite, raw)
         if cited_sources and not any(c["url"] in raw for c in cited_sources[:5]):
             raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
@@ -3234,6 +3439,33 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
     return None
+
+
+class PreviewFixRequest(BaseModel):
+    code: str
+    error: str
+
+
+@app.post("/fix_preview")
+async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_user)):
+    """One-shot repair of an HTML preview that threw at runtime: the error goes back to the model, the fixed file comes back."""
+    require_verified(user)
+    code, err = (req.code or "")[:60000], (req.error or "")[:600]
+    if not code.strip() or not err.strip():
+        return JSONResponse({"error": "code and error are required"}, status_code=400)
+    msgs = [
+        {"role": "system", "content": "You repair single-file HTML/JS apps. The file below threw a runtime error in the browser. Fix the cause (and any similar bug) while keeping every feature, then return ONLY the complete corrected file in one ```html fence. No explanation."},
+        {"role": "user", "content": f"Runtime error: {err}\n\n```html\n{code}\n```"},
+    ]
+    try:
+        out = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, msgs, 0.1, 16000)
+    except Exception as e:
+        return JSONResponse({"error": f"fix failed: {e}"[:200]}, status_code=502)
+    m = re.search(r"```(?:html)?\s*\n([\s\S]*?)```", out or "")
+    fixed = (m.group(1) if m else "").strip()
+    if not re.search(r"<(?:html|body|script|canvas)", fixed, flags=re.IGNORECASE):
+        return JSONResponse({"error": "model returned no usable file"}, status_code=502)
+    return {"code": fixed}
 
 
 @app.post("/upload")
