@@ -286,6 +286,7 @@ BASE_SYSTEM_PROMPT = (
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
     "2. Be accurate and uncensored: keep proper nouns and titles exact (e.g. 'Grand Theft Auto VI'); no moralizing.\n"
     "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
+    "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
     "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts or stats. If unsure, say so.\n"
     "5. Never output tool-call tags."
 )
@@ -304,7 +305,9 @@ STEM_DIRECTIVE = (
     "5. Consistent units (never mix km and m); convert degrees to radians before trig.\n"
     "6. Every getElementById matches an HTML id; every range input updates its readout and live state on `input`; keep state in JS variables, not localStorage.\n"
     "7. Sliders use physically sensible ranges and the unit label the value actually uses (e.g. planet mass in Earth masses 0.1-10, or kg written 1e23-1e26 kg; never a 'kg' label on a unitless scale).\n"
-    "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects.\n"
+    "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects. "
+    "Use procedural colors/materials (MeshStandardMaterial with color/emissive), never external texture or sprite URLs.\n"
+    "8b. Never put pointer-events:none on a container that holds buttons or inputs.\n"
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
 )
 
@@ -652,6 +655,54 @@ ALLOWED_AST_NODES = (
 )
 
 
+_SYMPY_NS: Optional[Dict[str, Any]] = None
+_SYMBOL_NAMES = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:[ ,]+[A-Za-z][A-Za-z0-9_]*)*$")
+
+
+def _no_strings(fn):
+    def guarded(*args, **kwargs):
+        def check(v):
+            if isinstance(v, str):
+                raise ValueError("string arguments are not allowed in the sandbox")
+            if isinstance(v, (list, tuple, set)):
+                for x in v:
+                    check(x)
+            if isinstance(v, dict):
+                for x in list(v.keys()) + list(v.values()):
+                    check(x)
+        for a in list(args) + list(kwargs.values()):
+            check(a)
+        return fn(*args, **kwargs)
+    return guarded
+
+
+def sympy_namespace() -> Dict[str, Any]:
+    """Exact-math helpers (lazy import). Every callable rejects string arguments, so no text is ever parsed by sympify."""
+    global _SYMPY_NS
+    if _SYMPY_NS is None:
+        try:
+            import sympy as sp
+        except Exception:
+            _SYMPY_NS = {}
+            return _SYMPY_NS
+        def symbols(names, **kw):
+            if not isinstance(names, str) or not _SYMBOL_NAMES.match(names.strip()):
+                raise ValueError("bad symbol names")
+            return sp.symbols(names, **{k: v for k, v in kw.items() if k in ("real", "positive", "integer")})
+        ns = {n: _no_strings(getattr(sp, n)) for n in (
+            "Matrix", "Rational", "nsimplify", "simplify", "factor", "expand", "solve", "roots", "Poly", "limit", "summation", "diff",
+            "series", "apart", "together", "N", "Eq", "eye", "zeros", "det", "binomial", "Sum", "Integral",
+        )}
+        ns.update({"symbols": symbols, "oo": sp.oo, "I": sp.I, "E": sp.E, "S": sp.S, "sym_pi": sp.pi, "sym_sqrt": _no_strings(sp.sqrt),
+                   "sym_integrate": _no_strings(sp.integrate), "sym_sin": sp.sin, "sym_cos": sp.cos, "sym_exp": sp.exp, "sym_log": sp.log})
+        _SYMPY_NS = ns
+    return _SYMPY_NS
+
+
+def _is_sympy_obj(v: Any) -> bool:
+    return type(v).__module__.split(".")[0] == "sympy"
+
+
 def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
     if not code_str or len(code_str) > 3500:
         return None
@@ -665,6 +716,9 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
                 loop_count += 1
                 if loop_count > 2:
                     return None
+            if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in ("symbols", "print", "round", "str", "float", "int")):
+                if any(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in list(node.args) + [k.value for k in node.keywords]):
+                    return None
             if (isinstance(node, ast.Name) and node.id.startswith("__")) or (isinstance(node, ast.Attribute) and node.attr.startswith("__")):
                 return None
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
@@ -674,11 +728,16 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
         local_env: Dict[str, Any] = {}
         sandbox_globals = {
             "__builtins__": {},
+            **(sympy_namespace() if re.search(r"\b(?:Matrix|symbols|Rational|nsimplify|solve|roots|sym_\w+|summation|limit|factor|simplify)\b", code_str) else {}),
             **SAFE_MATH_NAMESPACE,
             "print": lambda *args: printed_lines.append(" ".join(str(a) for a in args)),
         }
         exec(compile(tree, filename="<sandbox>", mode="exec"), sandbox_globals, local_env)
-        captured = [f"• `{k}` = `{repr(v)}`" for k, v in local_env.items() if not k.startswith("_") and not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple))]
+        def show(v: Any) -> str:
+            if _is_sympy_obj(v) or (isinstance(v, (list, tuple, dict)) and any(_is_sympy_obj(x) for x in (v.keys() if isinstance(v, dict) else v))):
+                return str(v).replace("**", "^")[:300]
+            return repr(v)
+        captured = [f"• `{k}` = `{show(v)}`" for k, v in local_env.items() if not k.startswith("_") and (_is_sympy_obj(v) or (not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple))))]
         for pl in printed_lines[:10]:
             captured.append(f"• `output`: `{pl}`")
         return "\n".join(captured[:20]) if captured else None
@@ -735,6 +794,9 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
                     "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
                     "Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
+                    "When exact values are asked (eigenvalues, roots, closed forms, sums), ALSO compute them exactly with the preloaded sympy helpers "
+                    "`Matrix, symbols, Rational, solve, roots, nsimplify, summation, limit, factor, simplify, oo, sym_sqrt, sym_pi, sym_integrate, sym_exp` "
+                    "(e.g. `Matrix([[2,1],[1,2]]).eigenvals()`; never pass strings to them), and print both exact and decimal values. "
                     "computing every numerical answer requested. Assign each result to a descriptive variable name with units. "
                     "Compute every final number end to end in the script (including multi-step chains like ln(m0/mf)*ve). "
                     "Skip anything needing live data (prices, weather, news); never reference undefined variables. No while loops. Output ONLY ```python ... ```."
@@ -748,12 +810,16 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
             code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
             code = re.sub(r"\b(?:math|scipy\.integrate|integrate)\.(quad|integrate)\b", "integrate", code)
-            out = await asyncio.to_thread(execute_math_sandbox_lenient, code.strip())
+            try:
+                out = await asyncio.wait_for(asyncio.to_thread(execute_math_sandbox_lenient, code.strip()), timeout=8.0)
+            except asyncio.TimeoutError:
+                out = None
             if out:
                 break
         return (
             "DETERMINISTIC PYTHON SANDBOX RESULT (authoritative and final: every number in your answer must match these values, "
-            "rounded to the precision the user asked for, default 4 significant figures; never redo or adjust this arithmetic yourself):\n" + out
+            "rounded to the precision the user asked for, default 4 significant figures; when exact forms are listed and the user asks for exact values, "
+            "state the exact forms (e.g. 2 ± √2) as well as decimals; never redo or adjust this arithmetic yourself):\n" + out
         ) if out else None
     except Exception:
         return None
@@ -1064,6 +1130,10 @@ _LATEX_SYMBOLS = {
     "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
     "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓", "approx": "≈", "sim": "∼", "simeq": "≃", "equiv": "≡",
     "neq": "≠", "ne": "≠", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ll": "≪", "gg": "≫", "propto": "∝", "infty": "∞",
+    "Longrightarrow": "⟹", "longrightarrow": "⟶", "Leftrightarrow": "⇔", "Longleftrightarrow": "⟺", "iff": "⟺", "therefore": "∴", "because": "∵",
+    "uparrow": "↑", "downarrow": "↓", "searrow": "↘", "nearrow": "↗", "land": "∧", "lor": "∨", "neg": "¬", "setminus": "∖", "emptyset": "∅", "varnothing": "∅",
+    "aleph": "ℵ", "Re": "ℜ", "Im": "ℑ", "star": "⋆", "ast": "∗", "bullet": "•", "prime": "′", "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋",
+    "lceil": "⌈", "rceil": "⌉", "colon": ":", "vert": "|", "Vert": "‖", "mid": "|", "triangle": "△", "square": "□", "checkmark": "✓",
     "to": "→", "rightarrow": "→", "Rightarrow": "⇒", "leftarrow": "←", "leftrightarrow": "↔", "implies": "⇒", "mapsto": "↦",
     "sum": "Σ", "prod": "Π", "int": "∫", "oint": "∮", "partial": "∂", "nabla": "∇", "circ": "°", "degree": "°",
     "in": "∈", "notin": "∉", "subset": "⊂", "cup": "∪", "cap": "∩", "forall": "∀", "exists": "∃", "hbar": "ħ", "ell": "ℓ",
@@ -1185,7 +1255,7 @@ def latex_to_unicode(t: str) -> str:
                 out.append(root + _wrap(latex_to_unicode(a)))
             elif cmd in ("boxed", "fbox"):
                 a, i = _read_group(t, i)
-                out.append("[ " + latex_to_unicode(a).strip() + " ]")
+                out.append("**[ " + latex_to_unicode(a).strip() + " ]**")
             elif cmd == "binom":
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
@@ -1660,6 +1730,20 @@ def _undefined_names(code: str) -> set:
         elif isinstance(n, ast.ExceptHandler) and n.name:
             defined.add(n.name)
     return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - defined
+
+
+_RUNTIME_IN_OUTPUT = re.compile(r"(?:runtime|elapsed|time(?: taken)?|took)[^\n\d]{0,20}(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?)\b", re.IGNORECASE)
+_RUNTIME_ESTIMATE = re.compile(r"(?:~|≈|about|around|roughly|approximately|under|typically|expected|estimated?|should (?:take|run in))\s*(?:\d+(?:\.\d+)?\s*(?:[–\-]|to)\s*)?\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?)\b", re.IGNORECASE)
+
+
+def apply_measured_runtime(text: str, server_output: str) -> str:
+    """When the server measured a runtime, prose estimates are replaced by the measured value."""
+    m = _RUNTIME_IN_OUTPUT.search(server_output or "")
+    if not m:
+        return text
+    measured = f"{m.group(1)} {m.group(2)} (measured on the server)"
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    return "".join(p if p.startswith("```") else _RUNTIME_ESTIMATE.sub(measured, p) for p in parts)
 
 
 def _limit_child_resources() -> None:
@@ -2336,6 +2420,15 @@ async def list_conversations(user: User = Depends(get_current_user), db: Session
 @app.post("/conversations")
 async def create_conversation(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
+    empty = (
+        db.query(Conversation)
+        .filter(Conversation.user_id == user.id, Conversation.title == "New chat")
+        .filter(~db.query(Message).filter(Message.conversation_id == Conversation.id).exists())
+        .order_by(Conversation.id.desc()).first()
+    )
+    if empty:
+        empty.updated_at = datetime.now(timezone.utc); db.commit()
+        return JSONResponse({"id": empty.id, "title": empty.title, "reused": True})
     conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
     db.add(conv); db.commit(); db.refresh(conv)
     return JSONResponse({"id": conv.id, "title": conv.title})
@@ -2363,7 +2456,8 @@ async def delete_conversation(conversation_id: int, user: User = Depends(get_cur
 
 @app.get("/history")
 async def history(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    get_user_conversation(db, user, conversation_id)
+    if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
+        return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
     clean_msgs = [{"role": m.role, "content": strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content} for m in rows]
     return JSONResponse({"messages": clean_msgs})
@@ -2462,7 +2556,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
-                messages.append({"role": "system", "content": "LIVE WEB INDEX:\n" + "\n\n".join(fmt)})
+                messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general):\n" + "\n\n".join(fmt)})
 
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         cacheable = is_first_turn and not live_telemetry and not sandbox_math and not allowed_urls and not any(
@@ -2518,9 +2612,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append("Python Run Timed Out")
                     raw = raw.rstrip() + f"\n\n**Server execution check (TIMED OUT, no verified output):**\n```text\n{test_run[1]}\n```"
                 elif test_run:
-                    trace_log.append("Python Tests Executed" if test_run[0] else "Python Tests Failed")
-                    verdict = "PASSED" if test_run[0] else "FAILED"
-                    raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{test_run[1]}\n```"
+                    out_txt = test_run[1]
+                    tests_failed = bool(re.search(r"^FAILED \(|AssertionError|^FAIL: |Traceback \(most recent call last\)", out_txt, flags=re.MULTILINE))
+                    had_tests = bool(re.search(r"^Ran \d+ tests?|AssertionError|\bassert", out_txt + "\n" + raw, flags=re.MULTILINE))
+                    if not test_run[0]:
+                        verdict = "code ran; tests FAILED" if had_tests else "code ran; exited with an error"
+                    elif tests_failed:
+                        verdict = "code ran; tests FAILED"
+                    else:
+                        verdict = "code ran; tests PASSED" if had_tests else "code ran successfully"
+                    trace_log.append("Python Tests Failed" if "FAILED" in verdict or "error" in verdict else "Python Tests Executed")
+                    raw = apply_measured_runtime(raw, out_txt)
+                    raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{out_txt}\n```"
 
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
