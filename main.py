@@ -308,6 +308,9 @@ STEM_DIRECTIVE = (
     "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects. "
     "Use procedural colors/materials (MeshStandardMaterial with color/emissive), never external texture or sprite URLs.\n"
     "8a. Starfields: THREE.Points with PointsMaterial({size: 0.5-1.5, sizeAttenuation: true}) scaled to the scene, or a round canvas-gradient sprite map with transparent: true; never large square points. "
+    "Elastic-collision sims: total kinetic energy is the conserved readout; wall bounces change total momentum, so never label momentum as conserved (show KE only, or label momentum 'changes at walls'). "
+    "Reset restores every slider and its label (including counts) to the default value and rebuilds the state. "
+    "Spiral galaxies: place stars along N distinct logarithmic arms (angle = arm*2π/N + k*ln(r) + small gaussian scatter that shrinks with arm tightness), so the arms are clearly separated with dark gaps. "
     "Numeric readouts never show -0.00 (format with (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).\n"
     "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
@@ -794,12 +797,31 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
             "print": lambda *args: printed_lines.append(" ".join(str(a) for a in args)),
         }
         exec(compile(tree, filename="<sandbox>", mode="exec"), sandbox_globals, local_env)
-        def show(v: Any) -> str:
-            if _is_sympy_obj(v) or (isinstance(v, (list, tuple, dict)) and any(_is_sympy_obj(x) for x in (v.keys() if isinstance(v, dict) else v))):
+        def show(v: Any) -> Optional[str]:
+            if isinstance(v, float):
+                return f"{v:.10g}"
+            if _is_sympy_obj(v):
+                try:
+                    if getattr(v, "is_number", False) and any(getattr(a, "is_Float", False) for a in v.atoms()):
+                        return f"{float(v):.10g}"
+                except Exception:
+                    pass
+                txt = str(v)
+                if re.search(r"\d\.\d{4,}", txt) and re.search(r"[a-zA-Z]", txt):
+                    return None  # float-laden symbolic expression: noise the model would copy into prose
+                return txt.replace("**", "^")[:300]
+            if isinstance(v, (list, tuple, dict)) and any(_is_sympy_obj(x) for x in (v.keys() if isinstance(v, dict) else v)):
                 return str(v).replace("**", "^")[:300]
             return repr(v)
-        captured = [f"• `{k}` = `{show(v)}`" for k, v in local_env.items() if not k.startswith("_") and (_is_sympy_obj(v) or (not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple))))]
+        captured = []
+        for k, v in local_env.items():
+            if k.startswith("_") or not (_is_sympy_obj(v) or (not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple)))):
+                continue
+            sv = show(v)
+            if sv is not None:
+                captured.append(f"• `{k}` = `{sv}`")
         for pl in printed_lines[:10]:
+            pl = re.sub(r"(?<![\w.])-?\d+\.\d{11,}(?:e[-+]?\d+)?", lambda m: f"{float(m.group(0)):.10g}", pl)
             captured.append(f"• `output`: `{pl}`")
         return "\n".join(captured[:20]) if captured else None
     except Exception:
@@ -870,7 +892,7 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
         ]
         out = None
         for attempt in range(2):
-            raw = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, prompt, 0.1 if attempt == 0 else 0.3, 1500 if attempt == 0 else 2500, False, "low")
+            raw = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, prompt, 0.1 if attempt == 0 else 0.3, 1200 if attempt == 0 else 2000, False, "low")
             m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
             code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
             code = re.sub(r"\b(?:math|scipy\.integrate|integrate)\.(quad|integrate)\b", "integrate", code)
@@ -884,7 +906,8 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             "DETERMINISTIC PYTHON SANDBOX RESULT (authoritative and final: every number in your answer must match these values, "
             "rounded to the precision the user asked for, default 4 significant figures; when exact forms are listed and the user asks for exact values, "
             "state the exact forms (e.g. 2 ± √2, radicals in simplest form) as well as decimals; never redo or adjust this arithmetic yourself; "
-            "if the user asked to derive or show steps, still write the full derivation):\n" + out
+            "if the user asked to derive or show steps, still write the full derivation; give results to exactly the number of significant figures requested; "
+            "never mention these variable names or paste raw expressions like 7.7*sin(0.34*pi) into the prose: write normal math):\n" + out
         ) if out else None
     except Exception:
         return None
@@ -1276,7 +1299,7 @@ _MATRIX_ENV = re.compile(r"\\begin\{([pbvBV]?matrix|array)\}(?:\{[^{}]*\})?([\s\
 
 
 def _matrix_to_text(m: "re.Match") -> str:
-    rows = [r for r in re.split(r"\\\\", m.group(2)) if r.strip()]
+    rows = [r for r in re.split(r"\\\\(?:\s*\[[^\]\n]{0,10}\])?", m.group(2)) if r.strip()]
     cells = [[latex_to_unicode(c.strip()) or "0" for c in r.split("&")] for r in rows]
     body = "[" + ", ".join("[" + ", ".join(r) + "]" for r in cells) + "]"
     return ("det" + body) if m.group(1) in ("vmatrix", "Vmatrix") else body
@@ -1417,6 +1440,17 @@ def _latex_line_filter(seg: str) -> str:
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", out)
 
 
+def strip_reasoning_leak(text: str) -> str:
+    """Fallback models sometimes ship their scratch work; keep only the final answer section and drop self-check blocks."""
+    m = None
+    for m in re.finditer(r"^\s*\**(?:Final Answer(?: Formulation)?|Final Response|Final Output)\s*:?\**\s*:?\s*$", text, flags=re.IGNORECASE | re.MULTILINE):
+        pass
+    if m and len(text) - m.end() > 40:
+        text = text[m.end():].lstrip("\n")
+    text = re.sub(r"^\s*\**(?:Self[- ]Check|Sanity Check|Scratch(?:pad)?|Drafting(?: the response)?)\s*:?\**\s*:?\s*\n(?:(?!\n\s*\n)[\s\S])*\n?", "", text, flags=re.IGNORECASE | re.MULTILINE)
+    return re.sub(r"(?<![\w$])\$([0-9][0-9.,\s+\-−×*/()=√]*[0-9)])\$(?![\w$])", r"\1", text) if re.search(r"\$[0-9][^$\n]*[=,][^$\n]*\$", text) else text
+
+
 def bold_boxed_lines(text: str) -> str:
     parts = re.split(r"(```[\s\S]*?```)", text)
 
@@ -1502,7 +1536,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
             "", cleaned, flags=re.IGNORECASE,
         ).strip()
     cleaned = ensure_code_fences(cleaned)
-    cleaned = bold_boxed_lines(clean_markdown_and_math(cleaned))
+    cleaned = bold_boxed_lines(clean_markdown_and_math(strip_reasoning_leak(cleaned)))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
 
@@ -2071,7 +2105,7 @@ async def fetch_webpage_content(url: str, max_chars: int = 2000) -> Optional[Dic
             title = unescape(title_m.group(1)).strip() if title_m else url
             body = clean_html(res.text, max_chars)
             if len(body) > 120 and "enable javascript" not in body.lower():
-                out = {"title": title[:110], "url": url, "snippet": body[:380], "content": body, "site": urllib.parse.urlparse(url).netloc}
+                out = {"title": title[:200], "url": url, "snippet": body[:380], "content": body, "site": urllib.parse.urlparse(url).netloc}
                 cache_set(f"page:{url}", out)
                 return out
     except Exception:
@@ -2172,7 +2206,8 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
                 is_open = bool(reg) and reg.get("start", 0) <= now_ts < reg.get("end", 0)
                 mt = meta.get("regularMarketTime")
                 when = datetime.fromtimestamp(mt, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if mt else utc_stamp()
-                kind = f"live price as of {when}" if is_open else f"last close (market closed; regular session ended, quote time {when})"
+                stale = bool(mt) and now_ts - mt > 1800
+                kind = (f"delayed quote, last update {when} (market open)" if stale else f"live price as of {when}") if is_open else f"last close at {when} (market closed now; quote this as the last close, not a live level)"
                 value = f"{price:.3f}% yield" if ticker == "^TNX" else (f"{price:,.2f} index points (an index level, not a dollar price)" if ticker.startswith("^") else f"${price:,.2f} USD")
                 res = f"• VERIFIED MARKET QUOTE — {label} ({ticker}): {value}, {kind} — [Yahoo Finance](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
                 cache_set(f"stock:{ticker}", res)
@@ -2245,6 +2280,9 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                 if items:
                     cache_set(f"ll2:{url}", items)
             rows = []
+            if not past:
+                cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+                items = [it for it in items if (it.get("net") or "9999")[:16] >= cutoff and ((it.get("status") or {}).get("abbrev") not in ("Success", "Failure", "Partial Failure"))]
             for item in items[:6]:
                 net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
                 status = (item.get("status") or {}).get("name", "Scheduled")
@@ -2256,7 +2294,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                 slug = item.get("slug") or ""
                 page = f"https://spacelaunchnow.app/launch/{slug}" if slug else (f"https://ll.thespacedevs.com/2.2.0/launch/{item['id']}/" if item.get("id") else "")
                 rows.append(
-                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')}" + (f" | Link: [{(mission.get('name') or item.get('name') or 'launch')[:50]} (Launch Library 2 data)]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
+                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')}" + (f" | Link: [{(mission.get('name') or item.get('name') or 'launch')[:50]} launch page on Space Launch Now]({page})" if page else "") + f" | Rocket: {rocket} | Provider: {provider} | "
                     f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
                 )
             if rows:
@@ -2303,7 +2341,7 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
                     sub = d.get("subreddit_name_prefixed", "r/Reddit")
                     title = unescape(d.get("title", ""))
                     if title:
-                        vec_out.append({"title": f"Reddit ({sub}): {title[:85]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 280)}", "site": "reddit.com"})
+                        vec_out.append({"title": f"Reddit ({sub}): {title[:200]}", "url": f"https://www.reddit.com{d.get('permalink', '')}", "snippet": f"[{sub}] {title} — {clean_html(d.get('selftext', ''), 280)}", "site": "reddit.com"})
         except Exception:
             pass
         try:
@@ -2384,7 +2422,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
                     l = (entry.findtext("atom:id", "", ns) or "").strip().replace("http://", "https://")
                     p = (entry.findtext("atom:published", "", ns) or "")[:10]
                     if t and l:
-                        sources.append({"title": f"ArXiv Paper ({p}): {t[:85]}", "url": l, "snippet": s[:420], "site": "arxiv.org", "ts": 100.0})
+                        sources.append({"title": f"ArXiv Paper ({p}): {t[:200]}", "url": l, "snippet": s[:420], "site": "arxiv.org", "ts": 100.0})
         except Exception:
             pass
 
@@ -2624,6 +2662,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if live_telemetry:
             messages.append({"role": "system", "content": live_telemetry + "\nCite each source as a markdown link exactly as given above."})
             allowed_urls.extend(re.findall(r"\]\((https?://[^\s)]+)\)", live_telemetry))
+        if re.search(r"\\(?:overset|Longrightarrow|boxed|frac|implies|stackrel)\b|\blatex\b", user_text, flags=re.IGNORECASE):
+            messages.append({"role": "system", "content": "The user asked for LaTeX notation: write it (\\overset{IH}{=}, \\Longrightarrow, \\frac, \\boxed{...}) exactly where requested; the interface renders it. Never refuse or say LaTeX is unavailable."})
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
             messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
@@ -2693,10 +2733,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 )
                 if cont and cont.strip():
                     raw = raw.rstrip() + "\n" + cont.lstrip()
-                if reply_looks_incomplete(raw, sandbox_math):
-                    redo = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, messages, temperature, max_out, False, "medium")
-                    if redo and not reply_looks_incomplete(redo, sandbox_math):
-                        raw = redo
+
             except Exception:
                 pass
 
@@ -2768,7 +2805,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
         if cited_sources and not re.search(r"\]\(https?://", raw):
-            raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{(c.get('title') or c.get('site') or 'Source').strip()[:90]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
+            raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
