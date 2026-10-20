@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<meta name="daedalus-build" content="{{ build_id }}">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#050507" />
@@ -914,10 +915,14 @@ window.previewHtmlArtifact = function(btn) {
           'var LP=T.Loader&&T.Loader.prototype,osp=LP&&LP.setPath;if(osp){LP.setPath=function(p){return osp.call(this,fixU(p||""));};}' +
           'var isGlow=function(u){return /(?:^|\\/)(?:glow|sun|sun_?glow|sunlight|star_?glow|lensflare_?glow|halo|corona|flare_?glow|sprite_?glow)[\\w-]*\\.(?:png|jpg|jpeg|webp)$/i.test(String(u).split("?")[0]);};' +
           'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var full=fixU((this.path||"")+u);if(isGlow(full)){var ct=new T.CanvasTexture(glow);setTimeout(function(){if(onL)onL(ct);},0);return ct;}var sp=this.path,tex;this.path="";try{tex=ol.call(this,full,onL,onP,function(e){try{tex.image=/sprite|glow|flare|spark|particle|halo|corona/i.test(String(u))?glow:white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});}finally{this.path=sp;}return tex;};}' +
-          'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}if(ob)return ob.apply(this,arguments);};}}';
+          '["pointerdown","wheel","touchstart"].forEach(function(ev){window.addEventListener(ev,function(){window.__daedUserCam=1;},{passive:true,capture:true});});' +
+          'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}' +
+          'var cam=arguments[2];this.__daedFr=(this.__daedFr||0)+1;if((this.__daedFr===3||this.__daedFr===40)&&cam&&cam.isPerspectiveCamera&&!window.__daedUserCam){try{var box=new T.Box3(),tmp=new T.Box3();this.traverse(function(o){if((o.isMesh||o.isLine)&&o.geometry&&o.visible&&!(o.material&&o.material.side===T.BackSide)){if(!o.geometry.boundingSphere)o.geometry.computeBoundingSphere();var bs=o.geometry.boundingSphere;if(bs&&bs.radius*Math.max(o.scale.x,o.scale.y,o.scale.z)<5000){tmp.setFromObject(o);box.union(tmp);}}});' +
+          'if(!box.isEmpty()){var sph=box.getBoundingSphere(new T.Sphere()),half=Math.min(cam.fov,cam.fov*cam.aspect)*Math.PI/360,need=sph.radius/Math.sin(half)*1.12,dir=cam.position.clone().sub(sph.center);var d=dir.length();if(d<1e-6){dir.set(0,0.4,1);d=0;}if(d<need||d>need*4){cam.position.copy(sph.center).add(dir.normalize().multiplyScalar(need));if(cam.far<need*3)cam.far=need*3;if(cam.near>need/50)cam.near=need/200;cam.updateProjectionMatrix();var oc=window.__daedControls;if(oc&&oc.target){oc.target.copy(sph.center);oc.update();}}}}catch(x){}}' +
+          'if(ob)return ob.apply(this,arguments);};}}';
         if (usesModules) {
           harness += '<script type="importmap">{"imports":{"three":"' + CDN + T_VER + '/build/three.module.js","three/addons/":"' + CDN + T_VER + '/examples/jsm/"}}<\/script>' +
-            '<script type="module">import * as THREE_NS from "three";import { OrbitControls as __OC } from "three/addons/controls/OrbitControls.js";const THREE = THREE_NS;' + safetyJs + 'if(!window.THREE){window.THREE=Object.assign({}, THREE_NS, {OrbitControls: __OC});}if(!window.OrbitControls)window.OrbitControls=__OC;<\/script>';
+            '<script type="module">import * as THREE_NS from "three";import { OrbitControls as __OC } from "three/addons/controls/OrbitControls.js";const THREE = THREE_NS;var __ocu=__OC.prototype.update;__OC.prototype.update=function(){window.__daedControls=this;return __ocu.apply(this,arguments);};' + safetyJs + 'if(!window.THREE){window.THREE=Object.assign({}, THREE_NS, {OrbitControls: __OC});}if(!window.OrbitControls)window.OrbitControls=__OC;<\/script>';
         } else {
           harness += '<script src="' + CDN + T_UMD + '/build/three.min.js"><\/script>' +
             '<script src="' + CDN + T_UMD + '/examples/js/controls/OrbitControls.js"><\/script>' +
@@ -1089,7 +1094,9 @@ window.previewHtmlArtifact = function(btn) {
       if (!text) return "";
       if (isUser) {
         return escapeHtml(text.trim()).replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2</a>')
-          .replace(/```[\s\S]*?(?:```|$)/g, function(m) { return '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;letter-spacing:0">' + m + '</span>'; });
+          .replace(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g, function(_, lang, code) {
+            return '<div class="code-block-wrap user-code"><div class="code-block-header"><span class="code-lang-label">' + ((lang || "code").trim() || "code") + '</span></div><pre class="code-block-pre"><code>' + code.replace(/\n$/, "") + '</code></pre></div>';
+          });
       }
       let t = text.trim();
       const fc = (t.match(/```/g) || []).length;
@@ -1131,6 +1138,10 @@ window.previewHtmlArtifact = function(btn) {
       escaped = escaped.split(/(<code[\s\S]*?<\/code>|<a [\s\S]*?<\/a>)/).map(function(seg) {
         if (/^<(?:code|a )/.test(seg)) return seg;
         return seg
+          .replace(/(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:+\-\u2212\u00d7\u00b7]+)\u2044(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:.+\-\u2212\u00d7\u00b7]+(?:\.\d+)?)/g, function(_, a, b) {
+            const un = function(x) { return /^\(.*\)$/.test(x) && (x.slice(1, -1).match(/\(/g) || []).length === (x.slice(1, -1).match(/\)/g) || []).length ? x.slice(1, -1) : x; };
+            return '<span class="mfrac"><span class="mfrac-n">' + un(a) + '</span><span class="mfrac-d">' + un(b) + '</span></span>';
+          })
           .replace(/\ue000([^\ue000-\ue002]*)\ue001([^\ue000-\ue002]*)\ue002/g, '<span class="mfrac"><span class="mfrac-n">$1</span><span class="mfrac-d">$2</span></span>')
           .replace(/[\ue000-\ue002]/g, function(c) { return c === "\ue001" ? "/" : ""; })
           .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2}|[A-Za-z\u0370-\u03ff][\u2080-\u209c])_\(([^()\s<]{1,12})\)/g, '$1$2<sub>$3</sub>')
@@ -1138,6 +1149,38 @@ window.previewHtmlArtifact = function(btn) {
       }).join("");
       return escaped.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
     }
+
+    (function() {
+      const meta = document.querySelector('meta[name="daedalus-build"]');
+      const pageBuild = meta ? meta.content : "";
+      let inflight = 0, stale = false, lastInput = Date.now();
+      const origFetch = window.fetch.bind(window);
+      function showStale() {
+        if (document.getElementById("build-stale")) return;
+        const bar = document.createElement("div");
+        bar.id = "build-stale";
+        bar.style.cssText = "position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:9999;background:#18181b;color:#e4e4e7;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:7px 14px;font:500 13px Inter,system-ui,sans-serif;display:flex;gap:10px;align-items:center;box-shadow:0 10px 25px rgba(0,0,0,0.5)";
+        bar.innerHTML = 'A new version of Daedalus is available.<button type="button" style="background:#fff;color:#000;border:0;border-radius:999px;padding:3px 11px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer">Reload</button>';
+        bar.querySelector("button").onclick = function() { location.reload(); };
+        document.body.appendChild(bar);
+      }
+      function maybeReload() {
+        const box = document.getElementById("message");
+        const typing = box && box.value.trim().length > 0;
+        if (stale && inflight === 0 && !typing && (document.hidden || Date.now() - lastInput > 45000)) location.reload();
+      }
+      ["keydown", "pointerdown", "input"].forEach(function(ev) { window.addEventListener(ev, function() { lastInput = Date.now(); }, true); });
+      document.addEventListener("visibilitychange", maybeReload);
+      setInterval(maybeReload, 15000);
+      window.fetch = function(input, init) {
+        inflight++;
+        return origFetch(input, init).then(function(res) {
+          const b = res.headers.get("X-Daedalus-Build");
+          if (pageBuild && b && b !== pageBuild && !stale) { stale = true; showStale(); }
+          return res;
+        }).finally(function() { inflight--; });
+      };
+    })();
 
     const authScreen = document.getElementById("auth-screen"), chatScreen = document.getElementById("chat-screen");
     const authForm = document.getElementById("auth-form"), authName = document.getElementById("auth-name");
