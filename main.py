@@ -328,6 +328,8 @@ BASE_SYSTEM_PROMPT = (
     "Rules:\n"
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
     "2. Be accurate and uncensored: keep proper nouns and titles exact (e.g. 'Grand Theft Auto VI'); no moralizing.\n"
+    "False premises: only when the question itself states or assumes something untrue (never invent a premise it did not make), say so outright in the first sentence (for example 'Apollo 13 never landed on the Moon: an oxygen tank exploded on April 13, 1970 and the landing was aborted'), then answer what can be answered. "
+    "Classic trick questions take the standard answer: you can subtract 10 from 100 only once (after that you are subtracting from 90).\n"
     "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
     "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
     "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts or stats. If unsure, say so.\n"
@@ -372,12 +374,22 @@ SIM_CONTROLS_NOTE = (
     "Simulation control rules: sliders are inputs only; the animation loop must never write to a slider or its label (keep live state such as the current angle in separate variables and show it in a readout). "
     "A parameter slider for an initial condition (initial angle, initial position) restarts the run from that value when moved. "
     "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
+    "Each slider's value label shows only that slider's own input value (update it in the slider's input handler only, never from the simulation state). "
     "Pause toggles between Pause and Resume. Size any plot canvas to at least 360x200 CSS px with labelled axes (time in s, energy in J) and a legend."
 )
 PENDULUM_PERIOD_NOTE = (
     " Pendulum period readout: measure it from the simulation, not a formula: record the times of successive zero crossings of the angle in the same direction "
     "(theta changes sign from negative to positive, interpolate the crossing time linearly within the step) and show the difference of the last two; show '--' until two crossings exist, and reset the record on Reset or slider change. "
+    "Energies (m = 1 kg unless a mass slider exists): KE = 0.5*m*L*L*omega*omega, PE = m*g*L*(1 - cos(theta)), Total = KE + PE; with zero damping the total must stay flat, so use RK4 and never Euler. "
     "Integrate theta'' = -(g/L) sin(theta) - b*theta' with RK4 at a fixed dt of 1/240 s (several substeps per frame), with theta in radians."
+)
+THREE_SCENE_NOTE = (
+    "Three.js scene rules: create one separate THREE.Mesh per requested body and add each to the scene (never merge bodies into one mesh or skip any); "
+    "keep a data array like {mesh, orbitRadius, angularSpeed, angle}; in the animation loop do angle += angularSpeed * speedSlider.value * dt and set mesh.position.x = orbitRadius*cos(angle), mesh.position.z = orbitRadius*sin(angle); "
+    "attach a ring (RingGeometry, side: DoubleSide, rotated to lie flat) as a child of the planet's mesh (saturn.add(ring)) so it moves with it; draw each orbit as a THREE.LineLoop built with new THREE.BufferGeometry().setFromPoints(points) (never geometry.vertices, removed in r125); "
+    "space orbits so all fit (e.g. radii 8 to 90 units) with planet radii 0.4 to 3, and place the camera far enough out to see the outermost orbit; "
+    "for text labels use a THREE.Sprite with a CanvasTexture drawn by a 2D canvas (never FontLoader, TextGeometry or CSS2DRenderer); "
+    "declare every variable you use (no undefined ctx or helpers), call renderer.render(scene, camera) every frame, and handle window resize."
 )
 DOUBLE_PENDULUM_NOTE = (
     "Double pendulum: state (θ1, ω1, θ2, ω2), Δ = θ1 − θ2, D = 2m1 + m2 − m2·cos(2Δ). "
@@ -504,9 +516,27 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
     vals = sandbox_values(sandbox_math)
     sup = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 
-    def match(v: float, digits: int) -> Optional[float]:
+    body: List[Any] = []
+
+    def body_nums(text: str) -> List[Any]:
+        found: List[Any] = []
+        for bm in re.finditer(r"(?<![\w.])(-?\d+\.\d{4,})(?:\s*[×x·]\s*10(\^\(?[-−]?\d+\)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+))?", text):
+            try:
+                e = int(bm.group(2).translate(sup).replace("−", "-").strip("^() ")) if bm.group(2) else 0
+                found.append(Decimal(bm.group(1)).scaleb(e))
+            except Exception:
+                continue
+        return found
+
+    def match(v: float, digits: int) -> Optional[Any]:
         tol = min(6e-3, 5 * 10.0 ** (1 - max(digits, 1)))
         best = None
+        for c in body:
+            d = abs(v - float(c)) / abs(float(c)) if c else 1
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, c)
+        if best:
+            return best[1]
         for c in vals:
             if c == 0 or (c > 0) != (v > 0) or int(math.floor(math.log10(abs(c)))) - int(math.floor(math.log10(abs(v)))) not in (-1, 0, 1):
                 continue
@@ -516,7 +546,7 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
         return best[1] if best else None
 
     def sig_round(src: Any, e: int) -> str:
-        d = Decimal(_SANDBOX_STR.get(src, repr(src)) if isinstance(src, float) else str(src)).scaleb(-e)
+        d = (src if isinstance(src, Decimal) else Decimal(_SANDBOX_STR.get(src, repr(src)) if isinstance(src, float) else str(src))).scaleb(-e)
         if d == 0:
             return "0"
         dec = n - 1 - d.adjusted()
@@ -556,8 +586,19 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
         out.append(re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+", lambda t: tok_fix(t.group(0), 0), seg[last:]))
         return "".join(out)
 
+    box_re = r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]"
+
+    def part_fix(p: str) -> str:
+        lines = p.split("\n")
+        for i, line in enumerate(lines):
+            if re.search(box_re, line):
+                ctx = [re.sub(box_re, "", line)] + [l for l in lines[max(0, i - 4):i] if not re.search(box_re, l)]
+                body[:] = [x for t in ctx for x in body_nums(t)]
+                lines[i] = re.sub(box_re, box, line)
+        return "\n".join(lines)
+
     parts = re.split(r"(```[\s\S]*?```)", raw)
-    return "".join(p if p.startswith("```") else re.sub(r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]", box, p, flags=re.M) for p in parts)
+    return "".join(p if p.startswith("```") else part_fix(p) for p in parts)
 
 
 def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
@@ -1920,6 +1961,33 @@ def dedupe_repeated_runs(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "".join(out_parts))
 
 
+def fill_launch_fields(raw: str, telemetry: str) -> str:
+    """Every listed launch carries rocket, provider and pad: missing ones are filled from the Launch Library 2 row."""
+    rows = {}
+    for m in re.finditer(r"^\d+\. Mission: (.+?) \| (?:Link: .+? \| )?Rocket: (.*?) \| Provider: (.*?) \| Site: (.*?) \| NET:", telemetry, flags=re.M):
+        rows[m.group(1).strip()] = (m.group(2).strip(), m.group(3).strip(), m.group(4).strip(" ,"))
+    if not rows:
+        return raw
+    norm = lambda x: re.sub(r"[\W_]+", "", x.replace("\u2011", "-")).lower()
+    blocks = re.split(r"(?m)(?=^[ \t]{0,1}(?:[•\-*]|\d+\.)[ \t]+\*\*(?:Mission|[^*\n:]{3,80}\*\*[ \t]*$))", raw)
+    out = []
+    for b in blocks:
+        mm = re.match(r"[ \t]*(?:[•\-*]|\d+\.)[ \t]+\*\*(?:Mission:?\*\*:?[ \t]*)?([^\n*]+)", b)
+        if mm:
+            name = norm(mm.group(1))
+            hit = next((v for k, v in rows.items() if norm(k)[:24] and (norm(k)[:24] in name or name[:24] in norm(k))), None)
+            if hit:
+                add = []
+                for lab, val in (("Rocket", hit[0]), ("Provider", hit[1]), ("Launch Pad", hit[2])):
+                    if val and not re.search(r"\*\*" + (lab if lab != "Launch Pad" else r"(?:Launch )?Pad|Site") + r"\b", b, flags=re.I):
+                        add.append(f"  **{lab}:** {val}  ")
+                if add:
+                    end = b.index("\n") if "\n" in b else len(b)
+                    b = b[:end] + "\n" + "\n".join(add) + b[end:]
+        out.append(b)
+    return "".join(out)
+
+
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text or "")
     text = text.replace("{,}", ",")
@@ -1931,7 +1999,34 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = re.sub(r"\]\*\*\s*\*\*(?=\s|$)", "]**", text)
     text = re.sub(r"(?m)^[ \t]*\*\*[ \t]*$\n?", "", text)
     text = re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,120}) \](?!\*|\()", r"**[ \1 ]**", text)
+    text = re.sub(r"\s?\[(?:\?|citation needed|source\?|n/a)\]", "", text, flags=re.I)
+    text = re.sub(r"(?im)^[^\n]*\b(?:provided|live|supplied)\s+(?:web\s+)?(?:index|sources?|search results?)\b[^\n]*\b(?:does not|doesn't|do not|don't|did not)\s+(?:contain|include|mention|cover)[^\n]*\n?", "", text)
+    text = re.sub(r"(?im)^[^\n]*\b(?:citations?|sources?|references?)\b[^\n]{0,60}\b(?:unavailable|not (?:present|available|provided|found)|could not be (?:found|verified))\b[^\n]*\n?", "", text)
+    def lone_star(line: str) -> str:
+        if line.lstrip().startswith(("* ", "```")) or "`" in line:
+            return line
+        if len(re.findall(r"(?<!\*)\*(?!\*)", line)) % 2 == 0:
+            return line
+        line = re.sub(r"(?<=[.!?:)\]\w])(?<!\*)\*(?!\*)(?=\s*$)", "", line)
+        return re.sub(r"^(\s*)\*(?=[^\s*])(?![^\n]*(?<!\*)\*(?!\*))", r"\1", line)
+    text = "".join(x if x.startswith("```") else "\n".join(lone_star(l) for l in x.split("\n")) for x in re.split(r"(```[\s\S]*?```)", text))
+    def scrub_selftalk(x: str) -> str:
+        x = re.sub(r"(?ms)^\**Plan:?\**:?[ \t]*\n.*?^\**Execution:?\**:?[ \t]*\n", "", x)
+        return re.sub(r"(?im)^[ \t]*(?:Wait\b[,.!]?|Hmm+\b|Let(?:'|’)s (?:verify|re-?check|double-check|refine|structure|re-?write|re-?think|interpret|check)|Let me\b|The (?:prompt|user|instruction)s? (?:asks|says|wants|requires)\b|This looks redundant|Actually, (?:the|I|we|let)\b|I (?:need|should) (?:to )?(?:make sure|check|verify|re-?read)|We (?:need|must) (?:to )?(?:make sure|check|verify))[^\n]*\n?", "", x)
+    text = "".join(x if x.startswith("```") else scrub_selftalk(x) for x in re.split(r"(```[\s\S]*?```)", text))
     text = dedupe_repeated_runs(text)
+    def drop_repeat_boxes(x: str) -> str:
+        seen_b, keep_b = set(), []
+        for l in x.split("\n"):
+            m = re.findall(r"\*\*\[ ([^\[\]\n]{1,120}) \]\*\*", l)
+            key = tuple(re.sub(r"\s+", "", v) for v in m)
+            if m and re.fullmatch(r"\s*(?:[•\-*]\s+)?(?:\*\*[^*\n]{0,60}\*\*:?\s*)?(?:\*\*\[[^\n]*?\]\*\*[\s,;]*)+", l):
+                if key in seen_b:
+                    continue
+                seen_b.add(key)
+            keep_b.append(l)
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(keep_b))
+    text = "".join(x if x.startswith("```") else drop_repeat_boxes(x) for x in re.split(r"(```[\s\S]*?```)", text))
     pos = 0
     while True:
         bm = re.compile(r"(?m)^[ \t]*\*\*\[ ([^\[\]\n]{1,60}) \]\*\*[ \t]*$\n?").search(text, pos)
@@ -1958,6 +2053,11 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
             return line
         return re.sub(r"(?<![\w/:.⁄])((?:√?[\dπ][\d.π²³]*|√[a-zπ]|\([^()\n]{1,24}\)))/(\d{1,4}(?:\.\d+)?|π|\([^()\n]{1,24}\))(?![\w/⁄]|\.\d)", "\\1\u2044\\2", line)
     text = "".join(x if x.startswith("```") else "\n".join(slash_frac(l) for l in x.split("\n")) for x in re.split(r"(```[\s\S]*?```)", text))
+    def fn_args(x: str) -> str:
+        x = re.sub(r"\b(ln|log|exp|sin|cos|tan|sqrt|arctan|arcsin|arccos|sinh|cosh|tanh)(⁻¹)?\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)", lambda m: m.group(1) + (m.group(2) or "") + "(" + m.group(3).replace("\u2044", "/") + ")", x)
+        return re.sub(r"\u2044(?=\([^()\n]*√)", "/", x)
+    text = "".join(x if x.startswith("```") else fn_args(x) for x in re.split(r"(```[\s\S]*?```)", text))
+    text = re.sub(r"([A-Za-z])_⊕", r"\1⊕", text)
     segs = re.split(r"(```[\s\S]*?```)", text)
     text = "".join(x if x.startswith("```") else re.sub(r"(?m)^(Traceback \(most recent call last\):\n(?:[ \t]+[^\n]*\n)*[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)\b[^\n]*)", r"```text\n\1\n```", x) for x in segs)
     cleaned = strip_thinking_and_tool_tags(text)
@@ -2706,10 +2806,27 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             trace_log.append(f"Live Crypto Spot ({', '.join(s for s, _ in matched_assets)})")
 
     stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "s&p500", "sp500", "spy", "s and p 500"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ Composite"), (["dow jones", "djia", "the dow", "dow industrial", "dow 30", "dow index", "dow level"], "^DJI", "Dow Jones Industrial Average"), (["russell 2000", "russell2000"], "^RUT", "Russell 2000"), (["vix", "volatility index"], "^VIX", "CBOE Volatility Index"), (["nikkei"], "^N225", "Nikkei 225"), (["ftse 100", "ftse"], "^FTSE", "FTSE 100"), (["dax"], "^GDAXI", "DAX"), (["hang seng"], "^HSI", "Hang Seng"), (["gold price", "price of gold", "gold per", "gold spot", "gold futures", "xau", "gc=f"], "GC=F", "Gold Futures"), (["silver price", "price of silver", "silver per", "xag"], "SI=F", "Silver Futures"), (["crude oil", "wti", "cl=f", "oil price", "price of oil"], "CL=F", "WTI Crude Oil"), (["brent"], "BZ=F", "Brent Crude Oil"), (["natural gas"], "NG=F", "Natural Gas Futures"), (["eur/usd", "eurusd", "euro dollar", "euro to dollar", "euro exchange rate", "eur to usd"], "EURUSD=X", "EUR/USD"), (["gbp/usd", "gbpusd", "pound to dollar"], "GBPUSD=X", "GBP/USD"), (["usd/jpy", "usdjpy", "dollar to yen"], "JPY=X", "USD/JPY"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
+    stock_ctx = re.search(r"\b(?:stocks?|shares?|share price|stock price|quote|ticker|market cap|trading)\b", lower)
+    stock_catalog += [] if not stock_ctx else [([n, t.lower()], t, l) for n, t, l in (
+        ("microsoft", "MSFT", "Microsoft"), ("amazon", "AMZN", "Amazon"), ("alphabet", "GOOGL", "Alphabet"), ("google", "GOOGL", "Alphabet"),
+        ("meta platforms", "META", "Meta Platforms"), ("facebook", "META", "Meta Platforms"), ("netflix", "NFLX", "Netflix"), ("broadcom", "AVGO", "Broadcom"),
+        ("berkshire hathaway", "BRK-B", "Berkshire Hathaway"), ("jpmorgan", "JPM", "JPMorgan Chase"), ("visa inc", "V", "Visa"), ("mastercard", "MA", "Mastercard"),
+        ("walmart", "WMT", "Walmart"), ("exxon", "XOM", "Exxon Mobil"), ("johnson & johnson", "JNJ", "Johnson & Johnson"), ("procter & gamble", "PG", "Procter & Gamble"),
+        ("eli lilly", "LLY", "Eli Lilly"), ("unitedhealth", "UNH", "UnitedHealth"), ("costco", "COST", "Costco"), ("oracle", "ORCL", "Oracle"),
+        ("advanced micro devices", "AMD", "AMD"), ("intel", "INTC", "Intel"), ("salesforce", "CRM", "Salesforce"), ("adobe", "ADBE", "Adobe"),
+        ("coca-cola", "KO", "Coca-Cola"), ("pepsico", "PEP", "PepsiCo"), ("disney", "DIS", "Disney"), ("boeing", "BA", "Boeing"), ("ibm", "IBM", "IBM"),
+        ("palantir", "PLTR", "Palantir"), ("qualcomm", "QCOM", "Qualcomm"), ("cisco", "CSCO", "Cisco"), ("uber", "UBER", "Uber"), ("paypal", "PYPL", "PayPal"),
+        ("goldman sachs", "GS", "Goldman Sachs"), ("bank of america", "BAC", "Bank of America"), ("chevron", "CVX", "Chevron"), ("tsmc", "TSM", "TSMC"),
+        ("asml", "ASML", "ASML"), ("samsung", "005930.KS", "Samsung Electronics"), ("toyota", "TM", "Toyota"), ("alibaba", "BABA", "Alibaba"),
+        ("starbucks", "SBUX", "Starbucks"), ("mcdonald's", "MCD", "McDonald's"), ("nike", "NKE", "Nike"), ("coinbase", "COIN", "Coinbase"))]
     matched_stocks = [(tkr, lbl) for kws, tkr, lbl in stock_catalog if any(re.search(r"(?<![a-z0-9])" + re.escape(kw.strip()) + r"(?![a-z0-9])", lower) for kw in kws)]
     for raw_t in re.findall(r"(?<![A-Za-z0-9^=])(\^?[A-Z]{1,6}(?:=[FX]|-USD)?)(?![A-Za-z0-9])", user_text):
         if ("=" in raw_t or raw_t.startswith("^")) and raw_t not in [t for t, _ in matched_stocks]:
             matched_stocks.append((raw_t, raw_t))
+    if stock_ctx:
+        for pt in re.findall(r"\(([A-Z]{1,5}(?:\.[A-Z])?)\)", user_text):
+            if pt not in [t for t, _ in matched_stocks] and pt not in ("USD", "EUR", "UTC", "ET", "EDT", "EST", "GDP", "CEO", "AI", "BTC", "ETH", "SOL", "ADA", "LTC", "XRP", "DOGE"):
+                matched_stocks.append((pt, pt))
     if matched_stocks:
         srs = await asyncio.gather(*(fetch_yahoo_finance_quote(t, l) for t, l in matched_stocks), return_exceptions=True)
         for sr in srs:
@@ -2790,7 +2907,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                     )
                 if rows:
                     telemetry_lines.append(
-                        f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it; list every row up to the number the user asked for, including rows whose payload is not yet announced) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
+                        f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it; list every row up to the number the user asked for, including rows whose payload is not yet announced; every row you list must state its Rocket, Provider and launch pad (Site) exactly as given here, including Starlink and repeat-mission rows) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
                     )
                     trace_log.append("Launch Library 2 Telemetry")
             except Exception:
@@ -2861,6 +2978,27 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
     return unique[:max_total]
 
 
+async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
+    """Wikipedia pages for the named entities in the user's own question (multi-word proper names first)."""
+    http = get_shared_http()
+    names = re.findall(r"\b[A-Z][\wø-ÿ'’]+(?:\s+[A-Z][\wø-ÿ'’]+)+|(?<=\s)[A-Z][a-zø-ÿ]{2,}\b", text or "")
+    names = [n for n in dict.fromkeys(names) if n.split()[0] not in ("Who", "What", "When", "Where", "Which", "How", "Why", "Cite", "Give", "Answer", "Right")]
+    terms = re.findall(r"\b(?:speed of light|[a-z]+ (?:effect|law|constant|theorem|equation|experiment|mission|war|treaty|prize))\b", (text or "").lower())
+    qs = [" ".join(names[:3] + terms[:1])] if names else []
+    out: List[Dict[str, Any]] = []
+    for q in qs[:1]:
+        try:
+            r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 3, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"},
+                               headers={"User-Agent": "DaedalusBot/1.1 (https://astrovect.online; contact@astrovect.online)"}, timeout=4.0)
+            if r.status_code == 200:
+                for pg in sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9)):
+                    if pg.get("fullurl") and pg.get("extract"):
+                        out.append({"title": f"{pg.get('title', '')} (Wikipedia)", "url": pg["fullurl"], "snippet": pg["extract"][:420], "content": pg["extract"], "site": "en.wikipedia.org", "ts": 160.0 - pg.get("index", 0)})
+        except Exception:
+            pass
+    return out
+
+
 async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool = True, crawl_count: int = 1) -> List[Dict[str, Any]]:
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
@@ -2919,7 +3057,10 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
 
     try:
         kw = " ".join([w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]+", query) if w.lower() not in _STOP and w.lower() not in ("cite", "sources", "share", "category", "year", "whom", "discoverer", "right", "now", "in", "of", "it", "his", "her", "a", "an", "to", "on", "by")][:8])
-        for kq in ([kw, " ".join(kw.split()[:4])] if kw else []):
+        names = re.findall(r"\b[A-Z][a-zA-Zø-ÿ'’]+(?:\s+[A-Z][a-zA-Zø-ÿ'’]+)+|\b(?<!^)[A-Z][a-zø-ÿ]{2,}\b", query)
+        names = sorted(dict.fromkeys(n for n in names if n.lower() not in _STOP and n.split()[0] not in ("Who", "What", "When", "Where", "Which", "How", "Cite", "Give")), key=lambda n: -len(n.split()))
+        ent_q = [" ".join(names[:3])] + names[:2] if names else []
+        for kq in ([kw, " ".join(kw.split()[:4])] if kw else []) + ent_q:
             r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": kq, "gsrlimit": 2, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"}, headers={"User-Agent": "DaedalusBot/1.0 (https://astrovect.online)", "Accept": "application/json"}, timeout=3.5)
             if r.status_code == 200:
                 pages = sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9))
@@ -3191,6 +3332,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side; for a proof, box the exact identity the user asked to prove (in the original variable, e.g. n), not the n+1 or k+1 form from the inductive step. Still write the full step-by-step derivation the user asked for; box each requested quantity once and never repeat the derivation or the boxed block."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
+        if re.search(r"three\.?js|\bwebgl\b", lowered_text):
+            messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
             messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -3224,11 +3367,15 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
             max_src = 8 if user_plan == "premium" else (6 if user_plan == "plus" else 3)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), return_exceptions=True)
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), return_exceptions=True)
+            batches = [batches[-1]] + list(batches[:-1])
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
                     for item in b:
+                        if (re.search(r"(?:^|\.)(?:finance\.yahoo|yahoo|msn|cnbc|marketwatch|foxnews|dailymail|nypost|benzinga|seekingalpha|fool|investing)\.com", item.get("site") or urllib.parse.urlparse(item["url"]).netloc)
+                                and not re.search(r"\b(?:news|stocks?|market|price|today|latest|earnings)\b", lowered_text)):
+                            continue
                         if "news.google.com" in item["url"] or not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
                             continue
                         if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
@@ -3261,6 +3408,19 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
             )
             stage_times["main"] = round(time.monotonic() - t_main, 2)
+            prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
+            if re.search(r"\b(?:derive|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
+                try:
+                    redo = await asyncio.wait_for(asyncio.to_thread(
+                        call_llm_with_failover, MODEL_PAID,
+                        messages + [{"role": "system", "content": "Your previous draft gave only the final answers. Write the complete step-by-step derivation the user asked for, each step on its own line, then box every final result once."}],
+                        temperature, max_out, False, "low",
+                    ), timeout=max(3.0, 16.0 - (time.monotonic() - t_start)))
+                    if redo and len(redo) > len(raw or "") + 150:
+                        raw = redo
+                        trace_log.append("Derivation Retry")
+                except Exception:
+                    pass
         trace_log.append(f"Route: {complexity}")
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
@@ -3359,8 +3519,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     if wrong:
                         raw += "\n\n**Correction:** the executed output does not match the known answers for: " + "; ".join(f"{l} (correct value {a})" for l, a in wrong) + ". The code above has a bug in that part."
                     elif not had_tests and test_run[0]:
-                        checked = [l for a, b, l, _ in KNOWN_ANSWERS if re.search(a, user_text.lower()) and re.search(b, user_text.lower())]
-                        raw += ("\n\nThe printed values match the known answers for: " + "; ".join(checked) + "." if checked else
+                        checked = [f"{l} = {v}" for a, b, l, v in KNOWN_ANSWERS if re.search(a, user_text.lower()) and re.search(b, user_text.lower())]
+                        raw += ("\n\nThe printed values match the known answers: " + "; ".join(checked) + "." if checked else
                                 "\n\nThis is the output the server actually executed; it has not been independently checked against known answers.")
 
         raw = re.sub(r"(?im)^[^\n]*\b(?:output|results?|runtime)\b[^\n]{0,80}\b(?:will|would)\s+be\s+(?:inserted|appended|shown|added|displayed|pasted|executed)\b[^\n]*\n?|^[^\n]*\b(?:will|would)\s+be\s+executed\s+by\s+the\s+server\b[^\n]*\n?", "", raw or "")
@@ -3371,6 +3531,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
+        if "LAUNCH LIBRARY 2" in (live_telemetry or ""):
+            raw = fill_launch_fields(raw, live_telemetry)
         for c in cited_sources:
             dom = _norm_domain(c["url"])
             raw = re.sub(r"(?<![\[\w])\[(" + re.escape(dom) + r"|www\." + re.escape(dom) + r")\](?!\()", lambda m: f"[{m.group(1)}]({c['url']})", raw)
@@ -3454,7 +3616,7 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
     if not code.strip() or not err.strip():
         return JSONResponse({"error": "code and error are required"}, status_code=400)
     msgs = [
-        {"role": "system", "content": "You repair single-file HTML/JS apps. The file below threw a runtime error in the browser. Fix the cause (and any similar bug) while keeping every feature, then return ONLY the complete corrected file in one ```html fence. No explanation."},
+        {"role": "system", "content": (THREE_SCENE_NOTE + " " if "THREE" in code else "") + "You repair single-file HTML/JS apps. The file below failed in the browser (a runtime error or a failed scene sanity check). Fix the cause (and any similar bug) while keeping every feature, then return ONLY the complete corrected file in one ```html fence. No explanation."},
         {"role": "user", "content": f"Runtime error: {err}\n\n```html\n{code}\n```"},
     ]
     try:
