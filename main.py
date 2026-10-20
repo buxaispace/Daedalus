@@ -1,5 +1,6 @@
 import os
 import json
+from decimal import Decimal, ROUND_HALF_UP
 import re
 import ast
 import math
@@ -387,7 +388,19 @@ def sandbox_values(sandbox_math: Optional[str]) -> List[float]:
                     continue
                 if v and len(re.sub(r"[^0-9]", "", x.split("e")[0]).lstrip("0")) >= 3:
                     vals.append(v)
+                    _SANDBOX_STR[v] = x
     return vals
+
+
+_SANDBOX_STR: Dict[float, str] = {}
+
+
+def half_up(v: Any, dec: int) -> str:
+    """Round half up from the exact decimal string (4.8575 -> 4.858), never from the binary float."""
+    d = Decimal(_SANDBOX_STR.get(v, repr(v)) if isinstance(v, float) else str(v))
+    q = Decimal(1).scaleb(-dec) if dec > 0 else Decimal(1).scaleb(-dec)
+    r = d.quantize(q, rounding=ROUND_HALF_UP)
+    return f"{r:.{max(dec, 0)}f}"
 
 
 def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
@@ -407,14 +420,16 @@ def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
 
     def fmt(v: float, tok: str) -> str:
         dec = len(tok.split(".")[1]) if "." in tok else 0
-        return f"{round(v, dec):,.{dec}f}" if "," in tok else f"{round(v, dec):.{dec}f}"
+        r = half_up(v, dec)
+        return f"{Decimal(r):,.{dec}f}" if "," in tok else r
 
     def fixer(tol: float):
         def sci(m: "re.Match") -> str:
             mant, ex = m.group(1), m.group(2).translate(_SUP_DIGITS).strip("^() ")
             try:
                 e = int(ex)
-                v = nearest(float(mant) * 10 ** e, tol)
+                sig = len(re.sub(r"[^0-9]", "", mant).lstrip("0"))
+                v = nearest(float(mant) * 10 ** e, min(tol, 5 * 10.0 ** (1 - sig)))
             except ValueError:
                 return m.group(0)
             return m.group(0) if v is None else m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
@@ -425,7 +440,7 @@ def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
             if digits < 3 or ("." not in tok and digits < 4):
                 return tok
             try:
-                v = nearest(float(tok.replace(",", "")), tol)
+                v = nearest(float(tok.replace(",", "")), min(tol, 5 * 10.0 ** (1 - digits)))
             except ValueError:
                 return tok
             return tok if v is None else fmt(v, tok)
@@ -483,9 +498,8 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int]) -> str:
         if v == 0:
             return tok
         dec = n - 1 - int(math.floor(math.log10(abs(v))))
-        r = round(v, dec)
-        out = f"{r:,.{max(dec, 0)}f}" if "," in tok else f"{r:.{max(dec, 0)}f}"
-        return out
+        r = half_up(tok.replace(",", ""), dec)
+        return f"{Decimal(r):,.{max(dec, 0)}f}" if "," in tok else r
 
     def box(m: "re.Match") -> str:
         return re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+(?![\d]|\s*[×x]\s*10\^?[-−(]?\d)", num, m.group(0))
@@ -1064,6 +1078,7 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             "rounded to the precision the user asked for, default 4 significant figures; when exact forms are listed and the user asks for exact values, "
             "state the exact forms (e.g. 2 ± √2, radicals in simplest form) as well as decimals; never redo or adjust this arithmetic yourself; "
             "if the user asked to derive or show steps, still write the full derivation; give results to exactly the number of significant figures requested; "
+            "derive each quantity once (formula, substitution and result together; never a separate symbolic pass followed by a numeric pass that repeats the formulas); box every requested final quantity with \\boxed{}; "
             "never mention the sandbox, a script or where these values came from; never mention these variable names or paste raw expressions like 7.7*sin(0.34*pi) into the prose: write normal math):\n" + out
         ) if out else None
     except Exception:
@@ -1799,6 +1814,21 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text or "")
+    text = text.replace("{,}", ",")
+    def box_finals(block: str) -> str:
+        m = re.search(r"^\**(?:#+\s*)?\**Final (?:Results?|Answers?)\**:?\**\s*$", block, flags=re.M | re.I)
+        if not m:
+            return block
+        head, tail = block[:m.end()], block[m.end():]
+        return head + re.sub(r"^(\s*[•\-*]\s+\*\*[^*\n]+:\*\*\s+)(?!\*\*\[)([^\n]*?\d[^\n]*?)(\s*\([^()\n]*\))?\s*$", lambda x: x.group(1) + "**[ " + x.group(2).strip() + " ]**" + (x.group(3) or ""), tail, flags=re.M)
+    text = "".join(x if x.startswith("```") else box_finals(x) for x in re.split(r"(```[\s\S]*?```)", text))
+    def slash_frac(line: str) -> str:
+        if "http" in line or "/" not in line or not re.search(r"[=√π∫Σ≈]", line):
+            return line
+        return re.sub(r"(?<![\w/:.⁄])((?:√?[\dπ][\d.π²³]*|√[a-zπ]|\([^()\n]{1,24}\)))/(\d{1,4}(?:\.\d+)?|π|\([^()\n]{1,24}\))(?![\w/⁄]|\.\d)", "\\1\u2044\\2", line)
+    text = "".join(x if x.startswith("```") else "\n".join(slash_frac(l) for l in x.split("\n")) for x in re.split(r"(```[\s\S]*?```)", text))
+    segs = re.split(r"(```[\s\S]*?```)", text)
+    text = "".join(x if x.startswith("```") else re.sub(r"(?m)^(Traceback \(most recent call last\):\n(?:[ \t]+[^\n]*\n)*[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)\b[^\n]*)", r"```text\n\1\n```", x) for x in segs)
     cleaned = strip_thinking_and_tool_tags(text)
     if not allow_identity_intro:
         cleaned = re.sub(
@@ -2495,8 +2525,12 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     telemetry_lines: List[str] = []
     http = get_shared_http()
 
-    crypto_catalog = [(["bitcoin", "btc"], "BTC", "Bitcoin"), (["solana", "sol"], "SOL", "Solana"), (["ethereum", "eth"], "ETH", "Ethereum"), (["dogecoin", "doge"], "DOGE", "Dogecoin"), (["xrp", "ripple"], "XRP", "XRP")]
+    crypto_catalog = [(["bitcoin", "btc"], "BTC", "Bitcoin"), (["solana", "sol"], "SOL", "Solana"), (["ethereum", "eth"], "ETH", "Ethereum"), (["dogecoin", "doge"], "DOGE", "Dogecoin"), (["xrp", "ripple"], "XRP", "XRP"), (["cardano", "ada"], "ADA", "Cardano"), (["litecoin", "ltc"], "LTC", "Litecoin"), (["polkadot"], "DOT", "Polkadot"), (["avalanche", "avax"], "AVAX", "Avalanche"), (["chainlink", "link token"], "LINK", "Chainlink"), (["polygon", "matic", "pol token"], "POL", "Polygon"), (["shiba inu", "shib"], "SHIB", "Shiba Inu"), (["tron", "trx"], "TRX", "TRON"), (["bnb", "binance coin"], "BNB", "BNB"), (["usdc"], "USDC", "USD Coin"), (["tether", "usdt"], "USDT", "Tether"), (["stellar", "xlm"], "XLM", "Stellar"), (["bitcoin cash", "bch"], "BCH", "Bitcoin Cash"), (["uniswap", "uni token"], "UNI", "Uniswap"), (["toncoin", "ton coin"], "TON", "Toncoin"), (["sui"], "SUI", "Sui"), (["pepe"], "PEPE", "Pepe")]
     matched_assets = [(sym, label) for kws, sym, label in crypto_catalog if any(re.search(rf"\b{kw}\b", lower) for kw in kws)]
+    if matched_assets or re.search(r"\b(?:crypto|coin|token)s?\b", lower):
+        for sym in re.findall(r"\(([A-Z]{2,6})\)", user_text):
+            if sym not in [x for x, _ in matched_assets] and sym not in ("USD", "UTC", "EUR"):
+                matched_assets.append((sym, sym))
     if matched_assets:
         prs = await asyncio.gather(*(fetch_single_crypto_price(s, l) for s, l in matched_assets), return_exceptions=True)
         for pr in prs:
@@ -2975,6 +3009,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 note += " Put \\Longrightarrow between consecutive derivation steps (at the start of each new step line)."
             if "overset" in asked or "stackrel" in asked:
                 note += " Use \\overset{label}{=} only on the one equality the user described; every other equals sign is a plain =."
+            if "Longrightarrow" in asked or "implies" in asked:
+                note += " Start every derivation line after the first with \\Longrightarrow, so an arrow sits between every pair of consecutive steps."
             messages.append({"role": "system", "content": note})
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
             messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side."})
@@ -2989,7 +3025,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if user_code_run and user_code_run[0] is not None:
                 messages.append({"role": "system", "content": "SERVER EXECUTION RESULT of the user's code (real output, already run by the server; describe this output, never say you cannot run code):\n" + user_code_run[1][-1200:]})
         elif wants_run:
-            messages.append({"role": "system", "content": "The user wants the code run: include the complete runnable Python program in one ```python block. The server executes it and appends the real output; never write output, results or timing numbers yourself."})
+            messages.append({"role": "system", "content": "The user wants the code run: include the complete runnable Python program in one ```python block. Memoized searches (e.g. Collatz chain lengths) must be exact: walk the sequence until reaching a number already in the cache, then assign lengths back along the stored path (cache = {1: 1}; length counts every term), and never cap or skip values. Never say the results are verified or correct; just describe what the program computes. The server executes it and appends the real output; never write output, results or timing numbers yourself."})
 
         if complexity == "hard":
             messages.append({"role": "system", "content": HARD_TASK_CHECK})
@@ -3016,7 +3052,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             for b in batches:
                 if isinstance(b, list):
                     for item in b:
-                        if "news.google.com" in item["url"] or not source_is_relevant(item, user_text):
+                        if "news.google.com" in item["url"] or not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
                             continue
                         if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
@@ -3120,13 +3156,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         verdict = "code ran; tests PASSED" if had_tests else "code ran successfully"
                     trace_log.append("Python Tests Failed" if "FAILED" in verdict else ("Python Run Errored" if "error" in verdict else ("Python Tests Executed" if had_tests else "Python Run Executed")))
                     raw = apply_measured_runtime(raw, out_txt)
+                    prose_parts = re.split(r"(```[\s\S]*?```)", raw)
+                    raw = "".join(x if x.startswith("```") else re.sub(r"[^\n.]*\b(?:(?:is|are|was|were|been|all|output(?:s)?|results?|answers?)\s+(?:verified|correct|confirmed|accurate)|verified (?:output|results?|answers?)|matches? the (?:expected|known) (?:values?|answers?|results?)|as expected)\b[^\n.]*\.?[ \t]*", "", x, flags=re.IGNORECASE) for x in prose_parts)
                     raw = re.sub(r"^[^\n]*\b(?:I(?:'m| am)? (?:unable|not able) to|I can(?:no|')t|I do not have the ability to)\s+(?:execute|run)\b[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
                     if "FAILED" in verdict and not re.search(r"\bfail", raw.split("**Server execution check")[0], flags=re.IGNORECASE):
                         raw = raw.rstrip() + "\n\nResult: the tests did not all pass. The server output below shows the failing test."
                     elif "error" in verdict and not re.search(r"\berror|exception|traceback", raw, flags=re.IGNORECASE):
                         raw = raw.rstrip() + "\n\nResult: the program raised an error. The server output below shows it."
                     raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{out_txt}\n```"
+                    if not had_tests and test_run[0]:
+                        raw += "\n\nThis is the output the server actually executed; it has not been independently checked against known answers."
 
+        raw = re.sub(r"(?im)^[^\n]*\b(?:output|results?|runtime)\b[^\n]{0,80}\b(?:will|would)\s+be\s+(?:inserted|appended|shown|added|displayed|pasted|executed)\b[^\n]*\n?|^[^\n]*\b(?:will|would)\s+be\s+executed\s+by\s+the\s+server\b[^\n]*\n?", "", raw or "")
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
         if "Server execution check" not in raw:
@@ -3141,7 +3182,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             def _cite(m: "re.Match") -> str:
                 k = int(m.group(1))
                 return f"[{k}]({cited_sources[k - 1]['url']})" if 1 <= k <= len(cited_sources) else m.group(0)
-            raw = re.sub(r"(?<![\[\w])\[(\d{1,2})\](?!\()", _cite, raw)
+            raw = re.sub(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", _cite, raw)
         if cited_sources and not any(c["url"] in raw for c in cited_sources[:5]):
             raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
             raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
