@@ -33,7 +33,7 @@
     body.layout-compact #chat { padding: 16px 12px; }
 
     #auth-screen {
-      flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px;
+      flex: 1; display: none; align-items: center; justify-content: center; padding: 24px;
       background: radial-gradient(circle 500px at 50% -10%, rgba(255,255,255,0.07), transparent);
       overflow-y: auto;
     }
@@ -930,7 +930,7 @@ window.previewHtmlArtifact = function(btn) {
           'var LP=T.Loader&&T.Loader.prototype,osp=LP&&LP.setPath;if(osp){LP.setPath=function(p){return osp.call(this,fixU(p||""));};}' +
           'var isGlow=function(u){return /(?:^|\\/)(?:glow|sun|sun_?glow|sunlight|star_?glow|lensflare_?glow|halo|corona|flare_?glow|sprite_?glow)[\\w-]*\\.(?:png|jpg|jpeg|webp)$/i.test(String(u).split("?")[0]);};' +
           'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var full=fixU((this.path||"")+u);if(isGlow(full)){var ct=new T.CanvasTexture(glow);setTimeout(function(){if(onL)onL(ct);},0);return ct;}var sp=this.path,tex;this.path="";try{tex=ol.call(this,full,onL,onP,function(e){try{tex.image=/sprite|glow|flare|spark|particle|halo|corona/i.test(String(u))?glow:white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});}finally{this.path=sp;}return tex;};}' +
-          'var RP=T.WebGLRenderer&&T.WebGLRenderer.prototype,orr=RP&&RP.render;if(orr){RP.render=function(sc,cm){window.__daedRenders=(window.__daedRenders||0)+1;this.__daedLast=[sc,cm];window.__daedR=this;return orr.apply(this,arguments);};setTimeout(function(){var r=window.__daedR;if(r&&(window.__daedRenders||0)<=3&&r.__daedLast){var tick=function(){requestAnimationFrame(tick);var oc=window.__daedControls;if(oc)oc.update();orr.apply(r,r.__daedLast);};tick();}},2000);}' +
+          'var RP=T.WebGLRenderer&&T.WebGLRenderer.prototype,orr=RP&&RP.render;if(orr){RP.render=function(sc,cm){window.__daedScene=sc;window.__daedCam=cm;window.__daedRenders=(window.__daedRenders||0)+1;this.__daedLast=[sc,cm];window.__daedR=this;return orr.apply(this,arguments);};setTimeout(function(){var r=window.__daedR;if(r&&(window.__daedRenders||0)<=3&&r.__daedLast){var tick=function(){requestAnimationFrame(tick);var oc=window.__daedControls;if(oc)oc.update();orr.apply(r,r.__daedLast);};tick();}},2000);}' +
           '["pointerdown","wheel","touchstart"].forEach(function(ev){window.addEventListener(ev,function(){window.__daedUserCam=1;},{passive:true,capture:true});});' +
           'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}' +
           'var cam=arguments[2];this.__daedFr=(this.__daedFr||0)+1;if(this.__daedFr===3&&!this.__daedGlow){this.__daedGlow=1;try{var hasSpr=false,sun=null,sr=0;this.traverse(function(o){if(o.isSprite||(o.material&&o.material.blending===T.AdditiveBlending))hasSpr=true;if(o.isMesh&&o.geometry&&o.geometry.type&&/Sphere/.test(o.geometry.type)&&o.material){var m=o.material,c=(m.emissive&&m.emissiveIntensity>0&&(m.emissive.r+m.emissive.g)>0.6)?m.emissive:(m.isMeshBasicMaterial?m.color:null);if(c&&c.r>0.6&&c.g>0.35&&c.b<0.75){if(!o.geometry.boundingSphere)o.geometry.computeBoundingSphere();var r=o.geometry.boundingSphere.radius*Math.max(o.scale.x,o.scale.y,o.scale.z);var wp=o.getWorldPosition(new T.Vector3());if(r>sr&&wp.length()<r*4){sr=r;sun=o;}}}});if(sun&&!hasSpr){var sm=new T.SpriteMaterial({map:new T.CanvasTexture(glow),color:0xffcc66,transparent:true,blending:T.AdditiveBlending,depthWrite:false});var spr=new T.Sprite(sm);var k=4.2/Math.max(sun.scale.x,1e-6);spr.scale.set(k*sun.geometry.boundingSphere.radius,k*sun.geometry.boundingSphere.radius,1);sun.add(spr);}}catch(x){}}' +
@@ -947,6 +947,11 @@ window.previewHtmlArtifact = function(btn) {
             '<script>if (window.THREE && window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;var THREE=window.THREE;' + safetyJs + '<\/script>';
         }
         harness += '<style>canvas{display:block}<\/style>';
+        const userMsgs = [...document.querySelectorAll(".msg.user")].filter(function(m) { return m.compareDocumentPosition(codeEl) & Node.DOCUMENT_POSITION_FOLLOWING; });
+        const askText = ((userMsgs[userMsgs.length - 1] || {}).textContent || "").toLowerCase();
+        const bodies = ["sun", "mercury", "venus", "earth", "moon", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto"].filter(function(n) { return new RegExp("\\b" + n + "\\b").test(askText); }).length;
+        const wantMeshes = bodies >= 3 ? bodies : 1;
+        harness += '<script>setTimeout(function(){try{var sc=window.__daedScene,cm=window.__daedCam,T=window.THREE;if(!sc||!cm||!T)return;var n=0,inside=0,big=0;cm.updateMatrixWorld&&cm.updateMatrixWorld();var fr=new T.Frustum().setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cm.projectionMatrix,cm.matrixWorldInverse));sc.traverse(function(o){if(!o.isMesh||!o.visible||!o.geometry)return;if(!o.geometry.boundingSphere)o.geometry.computeBoundingSphere();var bs=o.geometry.boundingSphere;if(bs&&bs.radius>=5000)return;n++;var p=new T.Vector3();o.getWorldPosition(p);if(fr.containsPoint(p))inside++;var sv=new T.Vector3();o.getWorldScale(sv);var rr=bs.radius*Math.max(sv.x,sv.y,sv.z),dd=p.distanceTo(cm.position);if(dd>0&&rr/dd>0.3)big++;});var want=' + wantMeshes + ';if(n<want||inside<Math.min(n,want)*0.6||big>1){parent.postMessage({daedPreviewError:"Sanity check failed: the scene has "+n+" visible meshes (expected at least "+want+" separate meshes, one per requested body), "+inside+" of them are inside the camera view, and "+big+" fill a large part of the view (planets too big or camera too close). Give each body its own mesh added to the scene, keep the camera far enough to see all orbits, and update positions every frame."},"*");}}catch(e){}},4000);<\/script>';
       }
       if (!isThree) {
         rawHtml = rawHtml.replace(/<script([^>]*)\stype=["']module["']([^>]*)>([\s\S]*?)<\/script>/gi, function(m, a, b, body, off) {
@@ -970,8 +975,9 @@ window.previewHtmlArtifact = function(btn) {
       if (!codeEl || !errBox) return;
       const msg = ev.data.daedPreviewError;
       errBox.style.display = "block";
-      if (codeEl.__fixTried) { errBox.textContent = "Preview error: " + msg; return; }
-      codeEl.__fixTried = true;
+      codeEl.__fixCount = codeEl.__fixCount || 0;
+      if (codeEl.__fixCount >= 2 || (codeEl.__fixCount >= 1 && !/^Sanity check/.test(msg))) { errBox.textContent = "Preview error: " + msg; return; }
+      codeEl.__fixCount++;
       errBox.textContent = "Preview error: " + msg + "\nAsking Daedalus to fix it...";
       try {
         const r = await fetch("/fix_preview", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify({ code: codeEl.textContent, error: msg }) });
