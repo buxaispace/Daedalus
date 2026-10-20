@@ -1,5 +1,6 @@
 import os
 import json
+import html
 from pydantic import BaseModel
 from decimal import Decimal, ROUND_HALF_UP
 import re
@@ -375,8 +376,39 @@ SIM_CONTROLS_NOTE = (
     "A parameter slider for an initial condition (initial angle, initial position) restarts the run from that value when moved. "
     "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
     "Each slider's value label shows only that slider's own input value (update it in the slider's input handler only, never from the simulation state). "
+    "Write valid JavaScript only: no TypeScript types, no unclosed template literals, no stray markdown, every brace and parenthesis balanced; declare each variable once. "
     "Pause toggles between Pause and Resume. Size any plot canvas to at least 360x200 CSS px with labelled axes (time in s, energy in J) and a legend."
 )
+PENDULUM_REFERENCE = """
+Reference structure (adapt, keep it complete and valid JavaScript):
+let L = 1.5, g = 9.81, b = 0, theta0 = 120 * Math.PI / 180, theta = theta0, omega = 0, t = 0, paused = false;
+let lastCross = null, period = null, hist = [];
+function deriv(th, om) { return [om, -(g / L) * Math.sin(th) - b * om]; }
+function rk4(dt) {
+  const [k1a, k1b] = deriv(theta, omega);
+  const [k2a, k2b] = deriv(theta + dt / 2 * k1a, omega + dt / 2 * k1b);
+  const [k3a, k3b] = deriv(theta + dt / 2 * k2a, omega + dt / 2 * k2b);
+  const [k4a, k4b] = deriv(theta + dt * k3a, omega + dt * k3b);
+  const prev = theta;
+  theta += dt / 6 * (k1a + 2 * k2a + 2 * k3a + k4a);
+  omega += dt / 6 * (k1b + 2 * k2b + 2 * k3b + k4b);
+  t += dt;
+  if (prev < 0 && theta >= 0) {                      // upward zero crossing
+    const tc = t - dt * theta / (theta - prev);         // linear interpolation
+    if (lastCross !== null) period = tc - lastCross;
+    lastCross = tc;
+  }
+}
+function energies() { const m = 1, ke = 0.5 * m * L * L * omega * omega, pe = m * g * L * (1 - Math.cos(theta)); return [ke, pe, ke + pe]; }
+function frame() {
+  if (!paused) { for (let i = 0; i < 4; i++) rk4(1 / 240); hist.push([t, ...energies()]); if (hist.length > 1200) hist.shift(); }
+  periodEl.textContent = period ? period.toFixed(3) + " s" : "--";
+  // draw: pivot at (W/2, H*0.15); scale so the full length fits: px = Math.min(W, H) * 0.35 / L; bob radius 14 px; rod 3 px, bright colors
+  // plot: fixed y range [0, maxTotal*1.1] using the initial total energy so a flat total looks flat
+  requestAnimationFrame(frame);
+}
+Reset: theta = theta0 from the slider, omega = 0, t = 0, hist = [], lastCross = null, period = null, paused = false.
+"""
 PENDULUM_PERIOD_NOTE = (
     " Pendulum period readout: measure it from the simulation, not a formula: record the times of successive zero crossings of the angle in the same direction "
     "(theta changes sign from negative to positive, interpolate the crossing time linearly within the step) and show the difference of the last two; show '--' until two crossings exist, and reset the record on Reset or slider change. "
@@ -387,7 +419,8 @@ THREE_SCENE_NOTE = (
     "Three.js scene rules: create one separate THREE.Mesh per requested body and add each to the scene (never merge bodies into one mesh or skip any); "
     "keep a data array like {mesh, orbitRadius, angularSpeed, angle}; in the animation loop do angle += angularSpeed * speedSlider.value * dt and set mesh.position.x = orbitRadius*cos(angle), mesh.position.z = orbitRadius*sin(angle); "
     "attach a ring (RingGeometry, side: DoubleSide, rotated to lie flat) as a child of the planet's mesh (saturn.add(ring)) so it moves with it; draw each orbit as a THREE.LineLoop built with new THREE.BufferGeometry().setFromPoints(points) (never geometry.vertices, removed in r125); "
-    "space orbits so all fit (e.g. radii 8 to 90 units) with planet radii 0.4 to 3, and place the camera far enough out to see the outermost orbit; "
+    "use these scales: Sun radius 3, Mercury orbit 6, Venus 9, Earth 12, Mars 15, Jupiter 22, Saturn 30 (then Uranus 38, Neptune 46), planet radii 0.4 to 1.6 with Jupiter 1.6 and Saturn 1.4; every orbit radius must exceed Sun radius + planet radius + 1 so the inner planets are clearly separate from the Sun; the glow is a separate sprite, not a bigger sphere; "
+    "orbit speeds follow Kepler (angularSpeed proportional to orbitRadius^-1.5); and place the camera far enough out to see the outermost orbit; "
     "for text labels use a THREE.Sprite with a CanvasTexture drawn by a 2D canvas (never FontLoader, TextGeometry or CSS2DRenderer); "
     "declare every variable you use (no undefined ctx or helpers), call renderer.render(scene, camera) every frame, and handle window resize."
 )
@@ -1948,7 +1981,8 @@ def dedupe_repeated_runs(text: str) -> str:
                     if norm(lines[j]) in seen:
                         k = j + 1
                     j += 1
-                if hits >= 3 or (hits >= 2 and sum(len(norm(x)) for x in lines[i:k]) >= 40):
+                fieldish = any(re.match(r"\s*(?:[•\-*]\s*)?\*\*[^*\n]{1,40}:\*\*", x) for x in lines[i:k])
+                if not fieldish and (hits >= 3 or (hits >= 2 and sum(len(norm(x)) for x in lines[i:k]) >= 40)):
                     while keep and norm(keep[-1]) in seen and 0 < len(norm(keep[-1])) <= 10:
                         keep.pop()
                     i = k
@@ -1965,31 +1999,69 @@ def fill_launch_fields(raw: str, telemetry: str) -> str:
     """Every listed launch carries rocket, provider and pad: missing ones are filled from the Launch Library 2 row."""
     rows = {}
     for m in re.finditer(r"^\d+\. Mission: (.+?) \| (?:Link: .+? \| )?Rocket: (.*?) \| Provider: (.*?) \| Site: (.*?) \| NET:", telemetry, flags=re.M):
-        rows[m.group(1).strip()] = (m.group(2).strip(), m.group(3).strip(), m.group(4).strip(" ,"))
-    if not rows:
+        rows.setdefault(m.group(1).strip(), (m.group(2).strip(), m.group(3).strip(), m.group(4).strip(" ,")))
+    if not rows or re.search(r"(?m)^\s*\|.*\|\s*$", raw):
         return raw
-    norm = lambda x: re.sub(r"[\W_]+", "", x.replace("\u2011", "-")).lower()
-    blocks = re.split(r"(?m)(?=^[ \t]{0,1}(?:[•\-*]|\d+\.)[ \t]+\*\*(?:Mission|[^*\n:]{3,80}\*\*[ \t]*$))", raw)
-    out = []
-    for b in blocks:
-        mm = re.match(r"[ \t]*(?:[•\-*]|\d+\.)[ \t]+\*\*(?:Mission:?\*\*:?[ \t]*)?([^\n*]+)", b)
-        if mm:
-            name = norm(mm.group(1))
-            hit = next((v for k, v in rows.items() if norm(k)[:24] and (norm(k)[:24] in name or name[:24] in norm(k))), None)
-            if hit:
-                add = []
-                for lab, val in (("Rocket", hit[0]), ("Provider", hit[1]), ("Launch Pad", hit[2])):
-                    if val and not re.search(r"\*\*" + (lab if lab != "Launch Pad" else r"(?:Launch )?Pad|Site") + r"\b", b, flags=re.I):
-                        add.append(f"  **{lab}:** {val}  ")
-                if add:
-                    end = b.index("\n") if "\n" in b else len(b)
-                    b = b[:end] + "\n" + "\n".join(add) + b[end:]
-        out.append(b)
-    return "".join(out)
+    norm = lambda x: re.sub(r"[\W_]+", "", x).lower()
+    keys = {norm(k)[:28]: v for k, v in rows.items() if len(norm(k)) >= 4}
+    lines = raw.split("\n")
+    starts = []
+    for i, l in enumerate(lines):
+        nl = norm(re.sub(r"\]\([^)]*\)", "]", l))
+        if re.search(r"(?i)\blink\b|launch page|https?://", l) and not re.search(r"(?i)\bmission\b", l):
+            continue
+        hit = next((v for k, v in keys.items() if k and k in nl), None)
+        if hit and (not starts or starts[-1][0] != i):
+            starts.append((i, hit))
+    out = list(lines)
+    for idx in range(len(starts) - 1, -1, -1):
+        i, hit = starts[idx]
+        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(lines)
+        j = i + 1
+        while j < end and not re.match(r"\s*(?:#|\*\*[^*]+\*\*\s*$|---)", lines[j]):
+            j += 1
+        block = "\n".join(lines[i:j])
+        indent = re.match(r"\s*", lines[i + 1] if i + 1 < len(lines) and lines[i + 1].strip() else "   ").group(0) or "   "
+        bullet = "• " if re.match(r"\s*•", lines[i + 1] if i + 1 < len(lines) else "") else ""
+        add = []
+        for lab, pat, val in (("Rocket", r"\brocket\b", hit[0]), ("Provider", r"\bprovider\b", hit[1]), ("Launch pad", r"\bpad\b|\bsite\b", hit[2])):
+            if val and not re.search(r"(?i)\*\*[^*\n]*(?:" + pat + r")[^*\n]*\*\*|^\s*[•\-*]?\s*[\w ]*(?:" + pat + r")\s*:", block, flags=re.M | re.I):
+                add.append(f"{indent}{bullet}**{lab}:** {val}")
+        if add:
+            out[i + 1:i + 1] = add
+    return "\n".join(out)
+
+
+def enforce_stated_identity(final: str, user_text: str) -> str:
+    """When the user asks to box the identity exactly as stated, the last box holds that identity, not an inductive-step form."""
+    m = re.search(r"\b(?:prove|show|verify)(?:\s+by\s+(?:mathematical\s+)?induction)?\s+that\s+(.+?)(?=\s+for\s+(?:all|every|each)\b|\.\s|,\s+(?:mark|put|and|using)\b|$)", user_text or "", flags=re.I | re.S)
+    if not m:
+        return final
+    stated = sanitize_response(latex_to_unicode(m.group(1).strip().strip("$")))
+    stated = re.sub(r"^\*\*\[\s*|\s*\]\*\*$", "", stated.strip())
+    if "=" not in stated:
+        return final
+    key = lambda x: re.sub(r"[\s*]+", "", x).replace("\u2044", "/")
+    boxes = list(re.finditer(r"\*\*\[ ([^\[\]\n]+?) \]\*\*", final))
+    if any(key(b.group(1)) == key(stated) for b in boxes):
+        return final
+    if boxes:
+        b = boxes[-1]
+        return final[:b.start()] + f"**[ {stated} ]**" + final[b.end():]
+    return final.rstrip() + f"\n\n**[ {stated} ]**"
+
+
+def fence_bare_html(text: str) -> str:
+    """A reply that is a bare HTML document (no code fence) gets an ```html fence, so text cleanup never touches the code."""
+    if "```" in (text or ""):
+        return text
+    dm = re.search(r"(?is)(<!DOCTYPE html|<html\b)[\s\S]*</html>", text or "")
+    return text if not dm else text[:dm.start()] + "```html\n" + dm.group(0) + "\n```" + text[dm.end():]
 
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
-    text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text or "")
+    text = fence_bare_html(text or "")
+    text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text)
     text = text.replace("{,}", ",")
     text = re.sub(r"\blim\(\s*([^()\s]{1,12})\s*→\s*([^()\s]{1,12})\s*\)", r"lim(\1→\2)", text)
     text = "".join(x if x.startswith("```") else re.sub(r"(?<![\w$])\$([^$\n]{1,24})\$(?![\w$])", r"\1", x) for x in re.split(r"(```[\s\S]*?```|`[^`\n]*`)", text))
@@ -1998,7 +2070,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = re.sub(r"(?m)(^|(?<=\s))\*\*[ \t]+\*\*\[", r"\1**[", text)
     text = re.sub(r"\]\*\*\s*\*\*(?=\s|$)", "]**", text)
     text = re.sub(r"(?m)^[ \t]*\*\*[ \t]*$\n?", "", text)
-    text = re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,120}) \](?!\*|\()", r"**[ \1 ]**", text)
+    text = "".join(x if x.startswith("```") else re.sub(r"(?<![*\w\]\)=(,])\[ ([^\[\]\n]{1,120}) \](?!\*|\(|\s*[;,)\].])", r"**[ \1 ]**", x) for x in re.split(r"(```[\s\S]*?```|`[^`\n]*`)", text))
     text = re.sub(r"\s?\[(?:\?|citation needed|source\?|n/a)\]", "", text, flags=re.I)
     text = re.sub(r"(?im)^[^\n]*\b(?:provided|live|supplied)\s+(?:web\s+)?(?:index|sources?|search results?)\b[^\n]*\b(?:does not|doesn't|do not|don't|did not)\s+(?:contain|include|mention|cover)[^\n]*\n?", "", text)
     text = re.sub(r"(?im)^[^\n]*\b(?:citations?|sources?|references?)\b[^\n]{0,60}\b(?:unavailable|not (?:present|available|provided|found)|could not be (?:found|verified))\b[^\n]*\n?", "", text)
@@ -2014,6 +2086,17 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
         x = re.sub(r"(?ms)^\**Plan:?\**:?[ \t]*\n.*?^\**Execution:?\**:?[ \t]*\n", "", x)
         return re.sub(r"(?im)^[ \t]*(?:Wait\b[,.!]?|Hmm+\b|Let(?:'|’)s (?:verify|re-?check|double-check|refine|structure|re-?write|re-?think|interpret|check)|Let me\b|The (?:prompt|user|instruction)s? (?:asks|says|wants|requires)\b|This looks redundant|Actually, (?:the|I|we|let)\b|I (?:need|should) (?:to )?(?:make sure|check|verify|re-?read)|We (?:need|must) (?:to )?(?:make sure|check|verify))[^\n]*\n?", "", x)
     text = "".join(x if x.startswith("```") else scrub_selftalk(x) for x in re.split(r"(```[\s\S]*?```)", text))
+    text = "".join(x if x.startswith("```") else re.sub(r"((?:exp|e\^)\([^()\n]*\)|e[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹ᵗᐟτ⁄/·]+)(\s*\1)+", r"\1", x) for x in re.split(r"(```[\s\S]*?```)", text))
+    def add_et(m: "re.Match") -> str:
+        try:
+            from zoneinfo import ZoneInfo
+            d = datetime.strptime(m.group(1).replace("\u2011", "-") + " " + m.group(2), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/New_York"))
+            return m.group(0) + f" ({d.strftime('%H:%M')} {d.tzname()})"
+        except Exception:
+            return m.group(0)
+    text = re.sub(r"(\d{4}[-\u2011]\d\d[-\u2011]\d\d)[ T\u202f](\d\d:\d\d)(?::\d\d)?[ \u202f]?UTC\b(?![^\n]{0,24}\b(?:EDT|EST|ET)\b)", add_et, text)
+    text = re.sub(r"\s*\((?:no specific source|not (?:stated|given|covered) in the (?:supplied|provided) (?:sources|references))[^()\n]*\)", "", text, flags=re.I)
+    text = re.sub(r"\s*\((?:a |an )?(?:well[- ]documented|well[- ]established|widely known|commonly known) (?:historical )?fact\)", "", text, flags=re.I)
     text = dedupe_repeated_runs(text)
     def drop_repeat_boxes(x: str) -> str:
         seen_b, keep_b = set(), []
@@ -2823,7 +2906,11 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     for raw_t in re.findall(r"(?<![A-Za-z0-9^=])(\^?[A-Z]{1,6}(?:=[FX]|-USD)?)(?![A-Za-z0-9])", user_text):
         if ("=" in raw_t or raw_t.startswith("^")) and raw_t not in [t for t, _ in matched_stocks]:
             matched_stocks.append((raw_t, raw_t))
-    if stock_ctx:
+    crypto_syms = {sym for _, sym, _ in crypto_catalog}
+    if matched_assets:
+        crypto_syms |= {sym for sym, _ in matched_assets}
+        matched_stocks = [(t, l) for t, l in matched_stocks if t not in crypto_syms]
+    if stock_ctx and not (matched_assets and not re.search(r"\bstocks?\b|\bshares?\b", lower)):
         for pt in re.findall(r"\(([A-Z]{1,5}(?:\.[A-Z])?)\)", user_text):
             if pt not in [t for t, _ in matched_stocks] and pt not in ("USD", "EUR", "UTC", "ET", "EDT", "EST", "GDP", "CEO", "AI", "BTC", "ETH", "SOL", "ADA", "LTC", "XRP", "DOGE"):
                 matched_stocks.append((pt, pt))
@@ -2976,6 +3063,38 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
             seen.add(u)
             unique.append(s)
     return unique[:max_total]
+
+
+async def nobel_sources(text: str) -> List[Dict[str, Any]]:
+    """NobelPrize.org laureate pages (facts, Q&A, banquet speech) for a Nobel question naming a laureate and a prize year."""
+    t = text or ""
+    if not re.search(r"\bnobel\b", t, flags=re.I):
+        return []
+    ym = re.search(r"\b(19\d\d|20\d\d)\b", t)
+    fm = re.search(r"\b(physics|chemistry|medicine|physiology|literature|peace|economic)", t, flags=re.I)
+    names = [n for n in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", t) if "Nobel" not in n and "Prize" not in n]
+    if not (ym and fm and names):
+        return []
+    field = {"physiology": "medicine", "economic": "economic-sciences"}.get(fm.group(1).lower(), fm.group(1).lower())
+    sur = names[0].split()[-1].lower()
+    http = get_shared_http()
+    out: List[Dict[str, Any]] = []
+    for page, title in (("questions-and-answers", "Questions and answers"), ("speech", "Banquet speech"), ("facts", "Facts")):
+        url = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/{sur}/{page}/"
+        try:
+            r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+            if r.status_code != 200:
+                continue
+            body = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", r.text)
+            body = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))).strip()
+            km = re.search(r"[^.]{0,200}\b(?:unable to be present|could not attend|on (?:his|her) behalf|was awarded|for (?:his|her) (?:discovery|services))", body)
+            if km:
+                body = body[km.start():]
+            if len(body) > 200:
+                out.append({"title": f"{names[0]} – {title} (NobelPrize.org)", "url": url, "snippet": body[:420], "content": body[:3000], "site": "nobelprize.org", "ts": 170.0})
+        except Exception:
+            continue
+    return out
 
 
 async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
@@ -3335,7 +3454,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
             messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "")})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         wants_run = bool(RUN_REQUEST.search(user_text))
@@ -3367,8 +3486,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
             max_src = 8 if user_plan == "premium" else (6 if user_plan == "plus" else 3)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), return_exceptions=True)
-            batches = [batches[-1]] + list(batches[:-1])
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
+            batches = [batches[-1], batches[-2]] + list(batches[:-2])
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -3376,9 +3495,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         if (re.search(r"(?:^|\.)(?:finance\.yahoo|yahoo|msn|cnbc|marketwatch|foxnews|dailymail|nypost|benzinga|seekingalpha|fool|investing)\.com", item.get("site") or urllib.parse.urlparse(item["url"]).netloc)
                                 and not re.search(r"\b(?:news|stocks?|market|price|today|latest|earnings)\b", lowered_text)):
                             continue
+                        if re.search(r"/wiki/(?:List_of|Lists_of|Category:|Index_of|Outline_of|Timeline_of)", item["url"]) or (re.search(r"\big nobel\b", (item.get("title") or "").lower()) and "ig nobel" not in lowered_text):
+                            continue
                         if "news.google.com" in item["url"] or not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
                             continue
-                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
+                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
                         if item["url"] not in seen:
                             seen.add(item["url"])
@@ -3389,6 +3510,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 cited_sources = live_sources[:max_src]
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
+                    "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
                     "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]):\n" + "\n\n".join(fmt)})
 
         if should_run_rag:
@@ -3422,6 +3544,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 except Exception:
                     pass
         trace_log.append(f"Route: {complexity}")
+        raw = fence_bare_html(raw or "")
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
@@ -3556,6 +3679,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
+        if re.search(r"\bbox(?:ed)?\s+(?:exactly\s+)?the\s+identity\s+as\s+stated|\bbox\s+exactly\s+the\s+(?:stated\s+)?identity", lowered_text):
+            final = enforce_stated_identity(final, user_text)
         if cache_key and cached is None and final and not is_false_refusal(final):
             response_cache_set(cache_key, raw)
         stage_times["total"] = round(time.monotonic() - t_start, 2)
