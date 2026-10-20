@@ -165,6 +165,8 @@
       font-size: 0.68rem; font-weight: 600; color: #a7f3d0; background: rgba(52,211,153,0.08);
       border: 1px solid rgba(52,211,153,0.24); padding: 3px 9px; border-radius: 999px;
     }
+    .trace-pill.fail { color: #fecaca; background: rgba(248,113,113,0.08); border-color: rgba(248,113,113,0.3); }
+    .trace-pill.warn { color: #fde68a; background: rgba(251,191,36,0.08); border-color: rgba(251,191,36,0.3); }
     .trace-pill.upsell {
       color: #fde68a; background: rgba(251,191,36,0.08); border-color: rgba(251,191,36,0.28); cursor: pointer;
     }
@@ -875,22 +877,34 @@ window.previewHtmlArtifact = function(btn) {
         })();
       <\/script>`;
       let rawHtml = codeEl.textContent;
-      let harness = autoFillEngine;
-      if (/\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three['"]/.test(rawHtml)) {
-        const T_VER = "0.160.0";
+      if (!/<[a-z!][^>]*>/i.test(rawHtml) && /&lt;[a-z!]/i.test(rawHtml)) {
+        const ta = document.createElement("textarea"); ta.innerHTML = rawHtml; rawHtml = ta.value;
+      }
+      const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100vw";c.style.height=c.height>150?c.height+"px":"100vh";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
+      const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
+      const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
+      let harness = (isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : autoFillEngine + canvasFix;
+      if (isThree) {
+        const T_VER = "0.150.1";
         const T_UMD = "0.147.0";
+        const CDN = "https://cdn.jsdelivr.net/npm/three@";
         const hasImportMap = /<script[^>]+type=["']importmap["']/i.test(rawHtml);
+        const usesModules = /<script[^>]+type=["']module["']/i.test(rawHtml) || /\bimport\s[^;]*from\s*['"]/.test(rawHtml);
+        rawHtml = rawHtml.replace(/<script[^>]+type=["']importmap["'][^>]*>[\s\S]*?<\/script>/gi, "");
         rawHtml = rawHtml.replace(/<script[^>]*src=["'][^"']*three(?:\.module)?(?:\.min)?\.js["'][^>]*><\/script>/gi, "");
-        rawHtml = rawHtml.replace(/<script[^>]*src=["'][^"']*examples\/js\/controls\/OrbitControls\.js["'][^>]*><\/script>/gi, "");
-        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*three(?:@[\d\.]+)?\/build\/three\.module(?:\.min)?\.js\1/g, "$1three$1");
-        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*three(?:@[\d\.]+)?\/examples\/jsm\/([^'"]+)\1/g, "$1three/addons/$2$1");
-        harness += (hasImportMap ? "" :
-          '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/build/three.module.js",' +
-          '"three/addons/":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/examples/jsm/",' +
-          '"three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@' + T_VER + '/examples/jsm/"}}<\/script>') +
-          '<script src="https://cdn.jsdelivr.net/npm/three@' + T_UMD + '/build/three.min.js"><\/script>' +
-          '<script src="https://cdn.jsdelivr.net/npm/three@' + T_UMD + '/examples/js/controls/OrbitControls.js"><\/script>' +
-          '<script>window.THREE = window.THREE || {}; if (window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;<\/script>';
+        rawHtml = rawHtml.replace(/<script[^>]*src=["'][^"']*(?:examples\/js|jsm|addons)\/controls\/OrbitControls(?:\.min)?\.js["'][^>]*><\/script>/gi, "");
+        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*\/three(?:@[^\/'"]+)?\/build\/three\.module(?:\.min)?\.js(?:\?[^'"]*)?\1/g, "$1three$1");
+        rawHtml = rawHtml.replace(/(['"])https?:\/\/[^'"]*\/three(?:@[^\/'"]+)?\/(?:examples\/jsm|addons)\/([^'"?]+)(?:\?[^'"]*)?\1/g, "$1three/addons/$2$1");
+        rawHtml = rawHtml.replace(/(['"])https?:\/\/(?:esm\.sh|cdn\.skypack\.dev|unpkg\.com|cdn\.jsdelivr\.net\/npm)\/three(?:@[^\/'"]+)?(?:\?[^'"]*)?\1/g, "$1three$1");
+        rawHtml = rawHtml.replace(/(['"])three\/examples\/jsm\/([^'"]+)\1/g, "$1three/addons/$2$1");
+        if (usesModules) {
+          harness += '<script type="importmap">{"imports":{"three":"' + CDN + T_VER + '/build/three.module.js","three/addons/":"' + CDN + T_VER + '/examples/jsm/"}}<\/script>';
+        } else {
+          harness += '<script src="' + CDN + T_UMD + '/build/three.min.js"><\/script>' +
+            '<script src="' + CDN + T_UMD + '/examples/js/controls/OrbitControls.js"><\/script>' +
+            '<script>if (window.THREE && window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;<\/script>';
+        }
+        harness += '<style>canvas{display:block}<\/style>';
       }
       const headMatch = rawHtml.match(/<head[^>]*>/i);
       document.getElementById("artifact-iframe").srcdoc = headMatch
@@ -1248,7 +1262,10 @@ window.previewHtmlArtifact = function(btn) {
       if (role === "ai") {
         let pills = [];
         if (Array.isArray(traceItems) && traceItems.length) {
-          pills = traceItems.map(t => '<span class="trace-pill">✓ ' + escapeHtml(t) + '</span>');
+          pills = traceItems.map(t => {
+            const bad = /Failed|Not Executed/i.test(t), slow = /Timed Out/i.test(t);
+            return '<span class="trace-pill' + (bad ? ' fail' : slow ? ' warn' : '') + '">' + (bad ? '× ' : slow ? '◷ ' : '✓ ') + escapeHtml(t) + '</span>';
+          });
         }
         if (userPlan === "free") {
           pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) or Premium ($8) for Daedalus 1.1 Deep Reasoning & Daedalus Vision.\')">▸ Unlock Daedalus 1.1</span>');
@@ -1392,11 +1409,16 @@ window.previewHtmlArtifact = function(btn) {
     btnPlus.addEventListener("click", () => startCheckout("plus"));
     btnPremium.addEventListener("click", () => startCheckout("premium"));
 
+    let convReqSeq = 0, knownConvIds = new Set(), emptyConvIds = new Set();
     async function refreshConversations() {
+      const seq = ++convReqSeq;
       const res = await fetch("/conversations", { headers: authHeaders() });
       if (res.status === 401) { clearToken(); showAuth(); return; }
       const data = await res.json();
+      if (seq !== convReqSeq) return;
       const list = data.conversations || []; convList.innerHTML = "";
+      knownConvIds = new Set(list.map(c => c.id));
+      if (currentConvId && !knownConvIds.has(currentConvId)) { currentConvId = list.length ? list[0].id : null; if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId)); else localStorage.removeItem("nebula_conv"); }
       if (!currentConvId && list.length) { currentConvId = list[0].id; localStorage.setItem("nebula_conv", String(currentConvId)); }
       list.forEach(c => {
         const item = document.createElement("div");
@@ -1425,7 +1447,7 @@ window.previewHtmlArtifact = function(btn) {
     async function createConversation() {
       const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
       if (res.status !== 200) return;
-      const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id));
+      const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
       closeSidebar(); await refreshConversations(); chatEl.innerHTML = "";
       addMessage("system", "System ready · Daedalus");
       renderStarterCards();
@@ -1434,8 +1456,10 @@ window.previewHtmlArtifact = function(btn) {
 
     async function loadHistory() {
       chatEl.innerHTML = "";
-      if (!currentConvId) { addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
+      if (currentConvId && !knownConvIds.has(currentConvId)) await refreshConversations();
+      if (!currentConvId || emptyConvIds.has(currentConvId)) { addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       const res = await fetch("/history?conversation_id=" + currentConvId, { headers: authHeaders() });
+      if (res.status === 404) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
       if (res.status !== 200) return;
       const data = await res.json();
       if (!data.messages || !data.messages.length) {
@@ -1490,6 +1514,9 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) await createConversation();
       if (selectedFile) { await sendUploadedFile(text); return; }
       addMessage("user", text); msgInput.value = ""; autoResize();
+      emptyConvIds.delete(currentConvId);
+      const sentConvId = currentConvId, activeItem = convList.querySelector(".conv-item.active .title-text");
+      if (activeItem && activeItem.textContent === "New chat") activeItem.textContent = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim().slice(0, 48) || "New chat";
       setStatus("Thinking…", "var(--amber)"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
@@ -1500,7 +1527,11 @@ window.previewHtmlArtifact = function(btn) {
         const data = await res.json(); hideTyping();
         if (data.error) addMessage("system", "Error: " + data.error);
         else addMessage("ai", data.reply, data.trace, true);
-        refreshConversations();
+        await refreshConversations();
+        if (data.title && sentConvId === currentConvId) {
+          const t = convList.querySelector(".conv-item.active .title-text");
+          if (t && t.textContent === "New chat") t.textContent = data.title;
+        }
       } catch (err) {
         hideTyping();
         if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
