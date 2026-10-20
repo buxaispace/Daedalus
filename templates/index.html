@@ -899,9 +899,11 @@ window.previewHtmlArtifact = function(btn) {
         rawHtml = rawHtml.replace(/(['"])https?:\/\/(?:esm\.sh|cdn\.skypack\.dev|unpkg\.com|cdn\.jsdelivr\.net\/npm)\/three(?:@[^\/'"]+)?(?:\?[^'"]*)?\1/g, "$1three$1");
         rawHtml = rawHtml.replace(/(['"])three\/examples\/jsm\/([^'"]+)\1/g, "$1three/addons/$2$1");
         rawHtml = rawHtml.replace(/https?:\/\/(?:www\.)?threejs\.org\/examples\/(textures|models)\//g, "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/$1/");
+        rawHtml = rawHtml.replace(/(three\.js@r150\/examples\/textures\/)(?:planets\/)?((?:earth_(?:atmos|normal|specular|lights|clouds)_\d+|moon_1024)\.(?:jpg|png))/g, "$1planets/$2");
         rawHtml = rawHtml.replace(/https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/mrdoob\/three\.js\/(?:raw\/)?(?:master|dev|r\d+)\/examples\//g, "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/");
         const safetyJs = 'var T=THREE;if(T&&!window.__daedSafe){window.__daedSafe=1;var white=document.createElement("canvas");white.width=white.height=2;var g=white.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,2,2);' +
-          'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var tex;tex=ol.call(this,u,onL,onP,function(e){try{tex.image=white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});return tex;};}' +
+          'var glow=document.createElement("canvas");glow.width=glow.height=128;var gg=glow.getContext("2d"),rg=gg.createRadialGradient(64,64,0,64,64,64);rg.addColorStop(0,"rgba(255,255,255,1)");rg.addColorStop(0.25,"rgba(255,230,160,0.8)");rg.addColorStop(1,"rgba(255,200,80,0)");gg.fillStyle=rg;gg.fillRect(0,0,128,128);' +
+          'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var tex;tex=ol.call(this,u,onL,onP,function(e){try{tex.image=/sprite|glow|flare|spark|particle|halo|corona/i.test(String(u))?glow:white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});return tex;};}' +
           'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}if(ob)return ob.apply(this,arguments);};}}';
         if (usesModules) {
           harness += '<script type="importmap">{"imports":{"three":"' + CDN + T_VER + '/build/three.module.js","three/addons/":"' + CDN + T_VER + '/examples/jsm/"}}<\/script>' +
@@ -1062,8 +1064,11 @@ window.previewHtmlArtifact = function(btn) {
       }).join("\n").trim();
     }
 
-    function formatLinksAndMarkdown(text) {
+    function formatLinksAndMarkdown(text, isUser) {
       if (!text) return "";
+      if (isUser) {
+        return escapeHtml(text.trim()).replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2</a>');
+      }
       let t = text.trim();
       const fc = (t.match(/```/g) || []).length;
       if (fc % 2 === 1) t += "\n```";
@@ -1280,7 +1285,7 @@ window.previewHtmlArtifact = function(btn) {
         if (pills.length) traceHtml = '<div class="trace-hud">' + pills.join("") + '</div>';
       }
       div.innerHTML = '<div class="role">' + roleLabel + '</div>' + traceHtml + '<div class="body"></div>';
-      div.querySelector(".body").innerHTML = formatLinksAndMarkdown(text);
+      div.querySelector(".body").innerHTML = formatLinksAndMarkdown(text, role === "user");
       chatEl.appendChild(div);
       if (scrollToStart && role === "ai") {
         div.scrollIntoView({ behavior: "smooth", block: "start" });
