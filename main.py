@@ -1,4 +1,5 @@
 import os
+import json
 import re
 import ast
 import math
@@ -28,7 +29,7 @@ from typing import List, Optional, Dict, Any, Tuple
 
 import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -66,6 +67,21 @@ BUILD_ID = _compute_build_id()
 async def _build_header(request, call_next):
     resp = await call_next(request)
     resp.headers["X-Daedalus-Build"] = BUILD_ID
+    # Tabs opened before the build header existed run a client with no banner code and send no X-Daedalus-Client;
+    # their reply renderer shows the note below, so the reload prompt reaches them through the reply itself.
+    if (request.method == "POST" and request.url.path in ("/chat", "/upload") and resp.status_code == 200
+            and "mozilla" in request.headers.get("user-agent", "").lower() and not request.headers.get("x-daedalus-client")
+            and "application/json" in resp.headers.get("content-type", "")):
+        body = b"".join([chunk async for chunk in resp.body_iterator])
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict) and isinstance(data.get("reply"), str):
+                data["reply"] = data["reply"].rstrip() + "\n\n---\n**A new version of Daedalus is available. Reload this page (F5) to get the latest fixes.**"
+                body = json.dumps(data).encode()
+        except ValueError:
+            pass
+        headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
+        return Response(content=body, status_code=resp.status_code, headers=headers, media_type="application/json")
     return resp
 templates = Jinja2Templates(directory="templates")
 os.makedirs("static", exist_ok=True)
@@ -337,10 +353,14 @@ STEM_DIRECTIVE = (
     "Reset restores every slider and its label (including counts) to the default value and rebuilds the state. "
     "Every slider applies live on its `input` event: a count slider re-seeds the simulation immediately (add/remove bodies), never only updating its label. "
     "Buttons need visible text: give them an explicit light color on dark panels. "
-    "Orbit/solar-system scenes: use a visual time scale (at 1x Earth orbits in about 20 s; angle += 2π/periodDays * daysPerSecond * dt * speed), never real periods in seconds, so motion is visible and the speed slider changes it; "
+    "Orbit/solar-system scenes: use a visual time scale (keep const clock = new THREE.Clock(); in animate() call requestAnimationFrame(animate) first, then const dt = Math.min(clock.getDelta(), 0.05), and advance every body angle by dt * speed each frame; at 1x Earth orbits in about 20 s; angle += 2π/periodDays * daysPerSecond * dt * speed), never real periods in seconds, so motion is visible and the speed slider changes it; "
     "compress sizes so the largest planet radius is at most 3 units and every orbit radius exceeds the inner bodies' radii; a moon orbits at least 2.5x its planet's radius away and is at least 0.3 units; "
     "place the camera so the outermost orbit fits (distance about 1.4 * outerRadius / tan(fov/2)); give the Sun a glow (additive Sprite with a CanvasTexture radial gradient, or a larger transparent additive sphere). "
     "Spiral galaxies: place stars along N distinct logarithmic arms (angle = arm*2π/N + k*ln(r) + small gaussian scatter that shrinks with arm tightness), so the arms are clearly separated with dark gaps. "
+    "Plots and histograms go on their own <canvas> inside their HUD panel, sized from the panel's clientWidth/clientHeight (times devicePixelRatio) on load and resize; never draw them at hand-computed positions on the main canvas. "
+    "Pendulum sims: always draw the pendulum (pivot, rod, bob) in the free area above the plot panel, pivot at 30% of that area's height, rod length 0.35 * min(width, freeHeight) px, so the whole swing stays on screen; "
+    "plot the angle wrapped to [-π, π] (atan2(sin θ, cos θ)) with a rolling window, y-axis auto-scaled to the data, clipped with ctx.save/rect/clip so the trace never leaves the panel. "
+    "Histograms: bar height = count / max(1, maxBinCount) * 0.9 * plotHeight, semi-transparent fill, clipped to the plot canvas, so bars always fit. "
     "Numeric readouts never show -0.00 (format with (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).\n"
     "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
@@ -353,29 +373,125 @@ DOUBLE_PENDULUM_NOTE = (
     "Energy E = ½(m1+m2)L1²ω1² + ½m2L2²ω2² + m2L1L2ω1ω2·cosΔ − (m1+m2)g·L1·cosθ1 − m2·g·L2·cosθ2 (y up, θ from the downward vertical); it must stay nearly constant."
 )
 
+_SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+
+
+def sandbox_values(sandbox_math: Optional[str]) -> List[float]:
+    vals: List[float] = []
+    for line in (sandbox_math or "").splitlines():
+        if line.startswith("• `"):
+            for x in re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", line.split("=", 1)[-1] if "` = `" in line else line.split(":", 1)[-1]):
+                try:
+                    v = float(x)
+                except ValueError:
+                    continue
+                if v and len(re.sub(r"[^0-9]", "", x.split("e")[0]).lstrip("0")) >= 3:
+                    vals.append(v)
+    return vals
+
+
 def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
-    """Decimal numbers in prose that differ from a sandbox value only by rounding drift are snapped to the sandbox value at the same precision."""
-    if not sandbox_math or not raw:
-        return raw
-    vals = [float(x) for x in re.findall(r"= `(-?\d+\.\d{4,}(?:e[-+]?\d+)?)`", sandbox_math)]
-    if not vals:
+    """Numbers that differ from a sandbox value only by hand-rounding drift are replaced by the sandbox value at the same precision.
+    Boxed result lines get a wider tolerance, so early-rounded intermediates never leak into final answers."""
+    vals = sandbox_values(sandbox_math)
+    if not vals or not raw:
         return raw
 
-    def fix_num(m: "re.Match") -> str:
-        tok = m.group(0)
-        try:
-            n = float(tok.replace(",", ""))
-        except ValueError:
-            return tok
-        dec = len(tok.split(".")[1]) if "." in tok else 0
+    def nearest(n: float, tol: float) -> Optional[float]:
+        best = None
         for v in vals:
-            if v and abs(n - v) / abs(v) < 6e-4:
-                r = f"{round(v, dec):,.{dec}f}" if "," in tok else f"{round(v, dec):.{dec}f}"
-                return r
-        return tok
+            d = abs(n - v) / abs(v)
+            if d < tol and (best is None or d < best[0]):
+                best = (d, v)
+        return best[1] if best else None
+
+    def fmt(v: float, tok: str) -> str:
+        dec = len(tok.split(".")[1]) if "." in tok else 0
+        return f"{round(v, dec):,.{dec}f}" if "," in tok else f"{round(v, dec):.{dec}f}"
+
+    def fixer(tol: float):
+        def sci(m: "re.Match") -> str:
+            mant, ex = m.group(1), m.group(2).translate(_SUP_DIGITS).strip("^() ")
+            try:
+                e = int(ex)
+                v = nearest(float(mant) * 10 ** e, tol)
+            except ValueError:
+                return m.group(0)
+            return m.group(0) if v is None else m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
+
+        def num(m: "re.Match") -> str:
+            tok = m.group(0)
+            digits = len(re.sub(r"[^0-9]", "", tok).lstrip("0"))
+            if digits < 3 or ("." not in tok and digits < 4):
+                return tok
+            try:
+                v = nearest(float(tok.replace(",", "")), tol)
+            except ValueError:
+                return tok
+            return tok if v is None else fmt(v, tok)
+
+        def run(seg: str) -> str:
+            out, last = [], 0
+            for m in re.finditer(r"(?<![\w.])(\d+\.\d+)\s*[×x·]\s*10(\^\(?[-−]?\d+\)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+)", seg):
+                out.append(re.sub(r"(?<![\w.\^⁄/])\d[\d,]*\.\d+|(?<![\w.\^⁄/,])\d{4,}(?![\d.,])", num, seg[last:m.start()]))
+                out.append(sci(m))
+                last = m.end()
+            out.append(re.sub(r"(?<![\w.\^⁄/])\d[\d,]*\.\d+|(?<![\w.\^⁄/,])\d{4,}(?![\d.,])", num, seg[last:]))
+            return "".join(out)
+        return run
+
+    prose, boxed = fixer(1.5e-3), fixer(6e-3)
+
+    def line_fix(line: str) -> str:
+        if re.search(r"\\boxed|\*\*\[|^\s*\[ ", line):
+            return re.sub(r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]", lambda m: boxed(m.group(0)), prose(line))
+        if "=" in line:
+            head, _, tail = line.rpartition("=")
+            return prose(head) + "=" + boxed(tail)
+        return prose(line)
 
     parts = re.split(r"(```[\s\S]*?```)", raw)
-    return "".join(p if p.startswith("```") else re.sub(r"(?<![\w.])\d[\d,]*\.\d+", fix_num, p) for p in parts)
+    return "".join(p if p.startswith("```") else "\n".join(line_fix(l) for l in p.split("\n")) for p in parts)
+
+
+_SIGFIG_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
+
+
+def requested_sig_figs(user_text: str) -> Optional[int]:
+    m = re.search(r"\b(\d|two|three|four|five|six|seven)[\s-]*(?:sig(?:nificant)?\.?[\s-]*fig(?:ure)?s?|s\.?f\.?)\b", user_text or "", flags=re.IGNORECASE)
+    if not m:
+        return None
+    k = m.group(1).lower()
+    n = int(k) if k.isdigit() else _SIGFIG_WORDS[k]
+    return n if 2 <= n <= 7 else None
+
+
+def enforce_boxed_sig_figs(raw: str, n: Optional[int]) -> str:
+    """Boxed results keep exactly the requested significant figures when the model printed more digits."""
+    if not n or not raw:
+        return raw
+
+    def num(m: "re.Match") -> str:
+        tok = m.group(0)
+        digits = re.sub(r"[^0-9]", "", tok).lstrip("0")
+        if "." not in tok or len(digits) <= n:
+            return tok
+        try:
+            v = float(tok.replace(",", ""))
+        except ValueError:
+            return tok
+        if v == 0:
+            return tok
+        dec = n - 1 - int(math.floor(math.log10(abs(v))))
+        r = round(v, dec)
+        out = f"{r:,.{max(dec, 0)}f}" if "," in tok else f"{r:.{max(dec, 0)}f}"
+        return out
+
+    def box(m: "re.Match") -> str:
+        return re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+(?![\d]|\s*[×x]\s*10\^?[-−(]?\d)", num, m.group(0))
+
+    parts = re.split(r"(```[\s\S]*?```)", raw)
+    return "".join(p if p.startswith("```") else re.sub(r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]", box, p, flags=re.M) for p in parts)
 
 
 def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
@@ -730,7 +846,7 @@ SAFE_MATH_NAMESPACE: Dict[str, Any] = {
     "sqrt": math.sqrt, "cbrt": getattr(math, "cbrt", lambda x: x ** (1.0 / 3.0)),
     "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin, "acos": math.acos, "atan": math.atan, "atan2": math.atan2,
     "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh, "degrees": math.degrees, "radians": math.radians,
-    "log": math.log, "log10": math.log10, "log2": math.log2, "exp": math.exp,
+    "log": math.log, "ln": math.log, "log10": math.log10, "log2": math.log2, "exp": math.exp,
     "pow": pow, "abs": abs, "round": round, "min": min, "max": max, "sum": sum, "len": len, "range": _safe_range,
     "list": list, "dict": dict, "tuple": tuple, "set": set, "float": float, "int": int, "str": str, "bool": bool,
     "G_SI": 6.67430e-11, "c_SI": 299792458.0, "h_SI": 6.62607015e-34, "k_B": 1.380649e-23,
@@ -850,9 +966,14 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
             if k.startswith("_") or not (_is_sympy_obj(v) or (not callable(v) and isinstance(v, (int, float, complex, str, list, dict, tuple)))):
                 continue
             sv = show(v)
+            if isinstance(v, str) or (k.lower().endswith(("_4sf", "_sf", "_rounded", "_box", "_str", "_fmt"))):
+                continue
             if sv is not None:
                 captured.append(f"• `{k}` = `{sv}`")
         for pl in printed_lines[:10]:
+            pl = re.sub(r"\s+#.*$", "", pl)
+            if not re.search(r"\d", pl):
+                continue
             pl = re.sub(r"(?<![\w.])-?\d+\.\d{11,}(?:e[-+]?\d+)?", lambda m: f"{float(m.group(0)):.10g}", pl)
             captured.append(f"• `output`: `{pl}`")
         return "\n".join(captured[:20]) if captured else None
@@ -874,6 +995,8 @@ _LIVE_DATA_CLAUSE = re.compile(
 
 def extract_math_portion(user_text: str) -> str:
     """Strip live-data clauses (prices, weather, news) so the math prepass only sees computable physics."""
+    if not _LIVE_DATA_CLAUSE.search(user_text):
+        return user_text
     parts = re.split(r"\s+(?:and also|and then|also|plus|and)\s+(?=(?:what|tell|give|show|get|fetch|the|current|latest|today)\b)", user_text, flags=re.IGNORECASE)
     keep = [p for p in parts if needs_deterministic_math_sandbox(p)] or [user_text]
     cleaned = " ".join(_LIVE_DATA_CLAUSE.sub(" ", p) if needs_deterministic_math_sandbox(_LIVE_DATA_CLAUSE.sub(" ", p)) else p for p in keep)
@@ -905,10 +1028,11 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                 "role": "system",
                 "content": (
                     "You are a deterministic Python scientific calculator. Write a short pure Python script "
-                    "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
+                    "(NO `import` statements; `math`, `sqrt`, `log` (natural log, also `ln`), `exp`, `log10`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
                     "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
-                    "Trig: components are v*cos(theta) and v*sin(theta) with theta = deg*sym_pi/180; never rewrite sin as sqrt(1 - cos^2) or vice versa; give each requested quantity as a float. "
+                    "Trig: components are v*cos(theta) and v*sin(theta) with theta = radians(deg) (a float); never rewrite sin as sqrt(1 - cos^2) or vice versa; give each requested quantity as a float. "
+                    "Kepler/orbits: r_p = a(1-e), r_a = a(1+e), and by angular momentum v_p/v_a = r_a/r_p = (1+e)/(1-e) (no square root). Isothermal ideal gas: W = n*R*T*log(V2/V1), Q = W, dS = n*R*log(V2/V1) (always log, never a ratio minus 1). Series RLC: phi = degrees(atan((XL-XC)/R)); current leads when XC > XL; P = Irms**2 * R. Adiabatic steps: T2 = T1*(V1/V2)**(gamma-1) with V1 the volume before the step (compression heats the gas); W_on = n*Cv*(T_after - T_before) where T_before is the temperature at the start of that step (use distinct names per state, never chained assignments like a = b = x) with Cv = 1.5*R for a monatomic gas (2.5*R diatomic). Bat-and-ball riddles: ball = (total - difference)/2 (e.g. (1.10-1.00)/2 = 0.05), bat = ball + difference. Keep full precision: never round intermediates or results in the script (no round(), no sig-fig helpers); the server rounds. Assign only numbers: no strings, no f-strings, no formatted boxes or unit comments inside values; print(name, value) only. "
                     "Work-rate riddles: rate per machine = widgets / (machines * minutes); 5 machines making 5 widgets in 5 minutes means each machine makes 1 widget per 5 minutes, so 100 machines make 100 widgets in 5 minutes. "
                     "Use every value stated in the question exactly as given (v = 0.995c means v = 0.995*c; never round a speed to c or drop a factor; every distance travelled = v*t uses that v, never c, including the naive/non-relativistic distance). "
                     "Simplify radicals fully with sym_sqrt (sqrt(396) = 6*sqrt(11)). Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
@@ -935,11 +1059,12 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             if out:
                 break
         return (
-            "DETERMINISTIC PYTHON SANDBOX RESULT (authoritative and final: every number in your answer must match these values, "
+            "DETERMINISTIC PYTHON SANDBOX RESULT (full-precision values; copy them verbatim, rounded only at the end to the requested precision; "
+            "never recompute intermediates by hand or round sin/cos/ln early: when you substitute numbers, use these values (intermediate steps may show 5 significant figures, never all digits; final answers use exactly the requested significant figures); every number in your answer must match these values, "
             "rounded to the precision the user asked for, default 4 significant figures; when exact forms are listed and the user asks for exact values, "
             "state the exact forms (e.g. 2 ± √2, radicals in simplest form) as well as decimals; never redo or adjust this arithmetic yourself; "
             "if the user asked to derive or show steps, still write the full derivation; give results to exactly the number of significant figures requested; "
-            "never mention these variable names or paste raw expressions like 7.7*sin(0.34*pi) into the prose: write normal math):\n" + out
+            "never mention the sandbox, a script or where these values came from; never mention these variable names or paste raw expressions like 7.7*sin(0.34*pi) into the prose: write normal math):\n" + out
         ) if out else None
     except Exception:
         return None
@@ -1204,16 +1329,24 @@ def summarize_title(text: str) -> Optional[str]:
     try:
         out = call_llm_with_failover(
             MODEL_FREE,
-            [{"role": "system", "content": "Write a 3 to 6 word title summarizing the user's request. Title case, no quotes, no trailing punctuation, no emojis. Output only the title."},
+            [{"role": "system", "content": "Write a 3 to 6 word title (under 50 characters) summarizing the user's request. Title case, no quotes, no trailing punctuation, no emojis. Output only the title."},
              {"role": "user", "content": "Request to title:\n" + latex_to_unicode(re.sub(r"```[\s\S]*?(```|$)", " [code] ", text or ""))[:800]}],
             0.2, 400, False, "low",
         )
         t = re.sub(r"[\"'`*#]", "", (out or "").strip().splitlines()[0] if (out or "").strip() else "").strip(" .:-")
+        h = len(t) // 2
+        if h > 4 and t[:h].strip() == t[h:].strip():
+            t = t[:h].strip()
+        t = re.sub(r"(\w)([A-Z][a-z])", lambda m: m.group(1) + " " + m.group(2) if not re.search(r"[A-Z][a-z]+$", t[:t.find(m.group(0)) + 1]) else m.group(0), t) if re.search(r"[a-z][A-Z][a-z]", t) else t
+        words_t = t.split()
+        while len(words_t) > 2 and (len(" ".join(words_t)) > 56 or len(words_t) > 7 or words_t[-1].isdigit() or words_t[-1].lower() in ("and", "of", "the", "for", "with", "to", "a", "in")):
+            words_t.pop()
+        t = " ".join(words_t)
         low = (text or "").lower()
         words = {w for w in re.findall(r"[a-z0-9]{4,}", low)}
-        foreign = [w for w in re.findall(r"\b(?:[A-Z]{2,}\w*|\w*\d\w*|[A-Z][a-z]+[A-Z]\w*)\b", t) if w.lower() not in low]
+        foreign = [w for w in re.findall(r"\b(?:[A-Z]{2,}\w*|\w*\d\w*|[A-Z][a-z]+[A-Z]\w*)\b", t) if w.lower() not in low and not w.isdigit()]
         overlap = any(w in words or w.rstrip("s") in words for w in re.findall(r"[a-z0-9]{4,}", t.lower()))
-        ok = "\\" not in t and 2 <= len(t) <= 60 and len(t.split()) <= 9 and not foreign and (overlap or len(t.split()) <= 6)
+        ok = not re.search(r"(?i)unavailable|cannot|can.t|sorry|not available", t) and "\\" not in t and 2 <= len(t) <= 60 and len(t.split()) <= 9 and not foreign and (overlap or len(t.split()) <= 6)
         return t[:60] if ok else None
     except Exception:
         return None
@@ -1227,7 +1360,8 @@ def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
     if len(words) < 2:
         return True
     hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
-    return sum(1 for w in words if w in hay) >= max(2, -(-len(words) * 2 // 5))
+    need = -(-len(words) // 2) if "arxiv" in (item.get("site") or "") else -(-len(words) // 4)
+    return sum(1 for w in words if w[:6] in hay) >= max(2, need)
 
 
 def make_conversation_title(text: str) -> str:
@@ -1382,13 +1516,18 @@ _FN_GLUE = re.compile(r"(?<=[0-9₀-₉)²³])(?=(?:ln|log|sin|cos|tan|exp|arcta
 
 def latex_to_unicode(t: str) -> str:
     out = _latex_to_unicode_core(t)
-    return _FN_GLUE.sub(" ", out) if out is not t else out
+    if out is t:
+        return out
+    out = _FN_GLUE.sub(" ", out)
+    out = re.sub(r"(?<![A-Za-z\\])([b-zA-Zα-ω])(ln|cos|sin|tan|exp|log)(?=[\s(θφαβγω\d])", r"\1 \2", out)
+    return re.sub(r"([Σ∑∏][₀₁₂₃₄₅₆₇₈₉ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼ₊₋₌₍₎]+(?:\^∞|[⁰¹²³⁴⁵⁶⁷⁸⁹ⁱⁿᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ⁺⁻⁼⁽⁾∞]*))(?![₀₁₂₃₄₅₆₇₈₉ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼ₊₋₌₍₎⁰¹²³⁴⁵⁶⁷⁸⁹ⁱⁿ⁺⁻⁼⁽⁾∞^])(?=[\w(])", r"\1 ", out)
 
 
 def _latex_to_unicode_core(t: str) -> str:
     """Converts TeX math (including partially broken output) to readable Unicode with balanced brace handling."""
     if not t or not re.search(r"[\\^_{}$]", t):
         return t
+    t = re.sub(r"(?<=[_^])\\(?:text|mathrm|textrm|mathit|operatorname)\s*(?=\{)", "", t)
     t = re.sub(r"(?<=[_^])\{\s*\\(?:rm|mathrm|textrm|it|bf|sf)\s+([^{}]*)\}", r"{\1}", t)
     t = re.sub(r"\{\s*\\(?:rm|mathrm|textrm|it|bf|sf)\s+([^{}]*)\}", r"\1", t)
     t = re.sub(r"\\(?:rm|it|bf|sf)\b\s*", "", t)
@@ -1429,9 +1568,11 @@ def _latex_to_unicode_core(t: str) -> str:
                 den = latex_to_unicode(b).strip()
                 den = den if re.fullmatch(r"[\d\.]+|[^\W\d]", den) or _single_group(den) else f"({den})"
                 num = latex_to_unicode(a).strip()
-                if num and den and len(num) <= 40 and len(den) <= 40 and "\n" not in num + den:
+                if num and den.strip("() ") in ("", "1"):
+                    out.append(num + (" " if i < n and (t[i].isalnum() or t[i] == "\\") else ""))
+                elif num and den and len(num) <= 40 and len(den) <= 40 and "\n" not in num + den:
                     # U+2044 FRACTION SLASH: reads as a/b in any client; the current client stacks it.
-                    out.append(_wrap(num) + "\u2044" + _wrap(latex_to_unicode(b)) + (" " if i < n and t[i].isalnum() else ""))
+                    out.append(_wrap(num) + "\u2044" + _wrap(latex_to_unicode(b)) + (" " if i < n and (t[i].isalnum() or t[i] == "\\") else ""))
                 else:
                     out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
             elif cmd == "sqrt":
@@ -1449,7 +1590,8 @@ def _latex_to_unicode_core(t: str) -> str:
             elif cmd in ("overset", "stackrel", "underset") and re.match(r"\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\s*\{", t[i:]):
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
-                out.append(f"{latex_to_unicode(b).strip()}\u2009({latex_to_unicode(a).strip()})")
+                lab, base = latex_to_unicode(a).strip(), latex_to_unicode(b).strip()
+                out.append(f"{base}⁽{lab.translate(_SUP)}⁾" if cmd != "underset" and lab and len(lab) <= 6 and all(c in _SUP_OK for c in lab) else f"{base}\u2009({lab})")
             elif cmd == "binom":
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
@@ -1547,6 +1689,7 @@ def linkify_bare_sources(text: str) -> str:
     parts = re.split(r"(```[\s\S]*?```)", text)
 
     def fix(p: str) -> str:
+        p = re.sub(r"(?<![\[\w])\[((?:www\.)?(?:nobelprize\.org|britannica\.com|nasa\.gov|nih\.gov|who\.int|nature\.com|[a-z]{2}\.wikipedia\.org))\](?!\()", lambda m: f"[{m.group(1)}](https://{m.group(1)})", p)
         return re.sub(r"(?<![\[/\w.@])((?:[a-z0-9-]+\.)*(?:wikipedia\.org|nobelprize\.org|nasa\.gov|britannica\.com|[a-z0-9-]+\.edu|[a-z0-9-]+\.gov)/[^\s)<>\]]*[\w/])", lambda m: f"[{m.group(1)}](https://{m.group(1)})", p)
     return "".join(x if x.startswith("```") else fix(x) for x in parts)
 
@@ -1557,7 +1700,16 @@ def star_bullets(text: str) -> str:
 
 
 def fix_degree_marks(text: str) -> str:
-    return re.sub(r"\^\s*\(?\s*(?:°|∘|\\circ)\s*\)?", "°", text)
+    text = re.sub(r"\^[ \t]*(?:\([ \t]*(?:°|∘|\\circ)[ \t]*\)|\{[ \t]*(?:°|∘|\\circ)[ \t]*\}|°|∘|\\circ)", "°", text)
+
+    def sci_deg(m: "re.Match") -> str:
+        try:
+            v = float(m.group(2)) * 10 ** int(m.group(3).replace("−", "-"))
+        except ValueError:
+            return m.group(0)
+        return f"{m.group(1)}{v:g}°"
+    text = re.sub(r"([-−]?)(\d+(?:\.\d+)?)[ \t]*[×x][ \t]*10\^\(?([-−]?\d+)[ \t]*°\)?", sci_deg, text)
+    return re.sub(r"°(?=[A-Za-z])", "° ", text)
 
 
 def bold_boxed_lines(text: str) -> str:
@@ -1565,6 +1717,13 @@ def bold_boxed_lines(text: str) -> str:
 
     def fix(p: str) -> str:
         p = re.sub(r"【\s*([^【】\n]{1,200}?)\s*】", r"[ \1 ]", p)
+        for _ in range(2):
+            p = re.sub(r"\*{0,2}\[\s*\*{0,2}\[\s*([^\[\]\n]{1,200}?)\s*\]\*{0,2}\s*\]\*{0,2}", r"[ \1 ]", p)
+        p = re.sub(r"\*{0,2}\[\s*([^\[\]\n]{1,200}?)\s*\]\*{0,2}[ \t]*#[ \t]*([A-Za-z][\w/^ ]{0,24}?)[ \t]*\**[ \t]*(?=$|[,;)\n])",
+                   lambda m: "[ " + m.group(1) + ("" if m.group(2).strip().lower() in ("dimensionless", "unitless", "ratio", "none") else " " + m.group(2).strip()) + " ]", p, flags=re.M)
+        p = re.sub(r"(?m)^([ \t]*(?:[•\-]\s*)?(?:\([a-z0-9]\)\s*)?(?:[^\[\]\n]{0,40}:\s*)?)\[([^\s\[\]][^\[\]\n]{0,198}?)\](?=\s*(?:\(|$))(?!\()", r"\1[ \2 ]", p)
+        p = re.sub(r"(\[ [^\[\]\n]*?(?<![\d.])\d+)\.(?=\s+[^\d\s])", r"\1.0", p)
+        p = re.sub(r"(\[ [^\[\]\n]*?)\s+#\s*([A-Za-z][\w/^]{0,12})[\w/^ ]{0,12}?\s*( \])", lambda m: m.group(1) + ("" if m.group(2).lower() in ("dimensionless", "unitless", "ratio") else " " + m.group(2)) + m.group(3), p)
         p = re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,200}) \](?!\*|\()", r"**[ \1 ]**", p)
         return re.sub(r"(?<![\w.])[-−‑](0(?:\.0+)?)(?![\d.])", r"\1", p)
     return "".join(p if p.startswith("```") else fix(p) for p in parts)
@@ -1614,7 +1773,8 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
         "coinbase.com", "kraken.com", "open-meteo.com", "nextspaceflight.com",
         "finance.yahoo.com", "arxiv.org", "export.arxiv.org", "wikipedia.org",
         "github.com", "stackoverflow.com", "stackexchange.com", "doi.org",
-        "nasa.gov", "spacex.com", "rockstargames.com"
+        "nasa.gov", "spacex.com", "rockstargames.com", "nobelprize.org", "britannica.com", "nih.gov", "who.int",
+        "nature.com", "science.org", "royalsocietypublishing.org", "cern.ch", "esa.int", "noaa.gov", "nist.gov"
     }
 
     def is_url_permitted(u_str: str) -> bool:
@@ -1638,6 +1798,7 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
 
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
+    text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text or "")
     cleaned = strip_thinking_and_tool_tags(text)
     if not allow_identity_intro:
         cleaned = re.sub(
@@ -2305,7 +2466,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
         return cached
     try:
         http = get_shared_http()
-        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=5d", timeout=3.5)
+        r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=1d&range=1d", timeout=3.5)
         if r.status_code == 200:
             meta = r.json().get("chart", {}).get("result", [{}])[0].get("meta", {})
             price = meta.get("regularMarketPrice")
@@ -2317,8 +2478,11 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
                 when = datetime.fromtimestamp(mt, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if mt else utc_stamp()
                 stale = bool(mt) and now_ts - mt > 1800
                 kind = (f"delayed quote, last update {when} (market open)" if stale else f"live price as of {when}") if is_open else f"last close at {when} (market closed now; quote this as the last close, not a live level)"
-                value = f"{price:.3f}% yield" if ticker == "^TNX" else (f"{price:,.2f} index points (an index level, not a dollar price)" if ticker.startswith("^") else f"${price:,.2f} USD")
-                res = f"• VERIFIED MARKET QUOTE — {label} ({ticker}): {value}, {kind} — [Yahoo Finance](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
+                fx = ticker.endswith("=X")
+                value = f"{price:.3f}% yield" if ticker == "^TNX" else (f"{price:,.2f} index points (an index level, not a dollar price)" if ticker.startswith("^") else (f"{price:.4f} (exchange rate)" if fx else f"${price:,.2f} USD" + (" per troy ounce" if ticker in ("GC=F", "SI=F") else " per barrel" if ticker in ("CL=F", "BZ=F") else "")))
+                prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+                chg = f", change vs previous close {prev:,.{4 if fx else 2}f}: {(price - prev) / prev * 100:+.2f}%" if isinstance(prev, (int, float)) and prev else ""
+                res = f"• VERIFIED MARKET QUOTE — {label} ({ticker}): {value}{chg}, {kind} — [Yahoo Finance](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
                 cache_set(f"stock:{ticker}", res)
                 return res
     except Exception:
@@ -2341,8 +2505,11 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
         if telemetry_lines:
             trace_log.append(f"Live Crypto Spot ({', '.join(s for s, _ in matched_assets)})")
 
-    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "s&p500", "sp500", "spy", "s and p 500"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ Composite"), (["dow jones", "djia", "the dow", "dow industrial", "dow 30", "dow index", "dow level"], "^DJI", "Dow Jones Industrial Average"), (["russell 2000", "russell2000"], "^RUT", "Russell 2000"), (["vix", "volatility index"], "^VIX", "CBOE Volatility Index"), (["nikkei"], "^N225", "Nikkei 225"), (["ftse 100", "ftse"], "^FTSE", "FTSE 100"), (["dax"], "^GDAXI", "DAX"), (["hang seng"], "^HSI", "Hang Seng"), (["gold price", "xau"], "GC=F", "Gold Futures"), (["crude oil", "wti oil"], "CL=F", "WTI Crude Oil"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
+    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "s&p500", "sp500", "spy", "s and p 500"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ Composite"), (["dow jones", "djia", "the dow", "dow industrial", "dow 30", "dow index", "dow level"], "^DJI", "Dow Jones Industrial Average"), (["russell 2000", "russell2000"], "^RUT", "Russell 2000"), (["vix", "volatility index"], "^VIX", "CBOE Volatility Index"), (["nikkei"], "^N225", "Nikkei 225"), (["ftse 100", "ftse"], "^FTSE", "FTSE 100"), (["dax"], "^GDAXI", "DAX"), (["hang seng"], "^HSI", "Hang Seng"), (["gold price", "price of gold", "gold per", "gold spot", "gold futures", "xau", "gc=f"], "GC=F", "Gold Futures"), (["silver price", "price of silver", "silver per", "xag"], "SI=F", "Silver Futures"), (["crude oil", "wti", "cl=f", "oil price", "price of oil"], "CL=F", "WTI Crude Oil"), (["brent"], "BZ=F", "Brent Crude Oil"), (["natural gas"], "NG=F", "Natural Gas Futures"), (["eur/usd", "eurusd", "euro dollar", "euro to dollar", "euro exchange rate", "eur to usd"], "EURUSD=X", "EUR/USD"), (["gbp/usd", "gbpusd", "pound to dollar"], "GBPUSD=X", "GBP/USD"), (["usd/jpy", "usdjpy", "dollar to yen"], "JPY=X", "USD/JPY"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
     matched_stocks = [(tkr, lbl) for kws, tkr, lbl in stock_catalog if any(re.search(r"(?<![a-z0-9])" + re.escape(kw.strip()) + r"(?![a-z0-9])", lower) for kw in kws)]
+    for raw_t in re.findall(r"(?<![A-Za-z0-9^=])(\^?[A-Z]{1,6}(?:=[FX]|-USD)?)(?![A-Za-z0-9])", user_text):
+        if ("=" in raw_t or raw_t.startswith("^")) and raw_t not in [t for t, _ in matched_stocks]:
+            matched_stocks.append((raw_t, raw_t))
     if matched_stocks:
         srs = await asyncio.gather(*(fetch_yahoo_finance_quote(t, l) for t, l in matched_stocks), return_exceptions=True)
         for sr in srs:
@@ -2541,6 +2708,20 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
         except Exception:
             pass
 
+    try:
+        kw = " ".join([w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]+", query) if w.lower() not in _STOP and w.lower() not in ("cite", "sources", "share", "category", "year", "whom", "discoverer", "right", "now", "in", "of", "it", "his", "her", "a", "an", "to", "on", "by")][:8])
+        for kq in ([kw, " ".join(kw.split()[:4])] if kw else []):
+            r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": kq, "gsrlimit": 2, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"}, headers={"User-Agent": "DaedalusBot/1.0 (https://astrovect.online)", "Accept": "application/json"}, timeout=3.5)
+            if r.status_code == 200:
+                pages = sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9))
+                for pg in pages:
+                    if pg.get("fullurl") and pg.get("extract"):
+                        sources.append({"title": f"{pg.get('title', '')} (Wikipedia)", "url": pg["fullurl"], "snippet": pg["extract"][:420], "content": pg["extract"], "site": "en.wikipedia.org", "ts": 150.0 - pg.get("index", 0)})
+                if pages:
+                    break
+    except Exception:
+        pass
+
     web_extra = await universal_web_and_entity_search([query], max_total=3)
     for w in web_extra:
         w["ts"] = 25.0
@@ -2552,6 +2733,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
             seen.add(s["url"])
             unique.append(s)
     unique.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
+    unique.sort(key=lambda x: "news.google.com" in x["url"])
     if unique[:crawl_count]:
         crawled = await asyncio.gather(*(fetch_webpage_content(s["url"]) for s in unique[:crawl_count]), return_exceptions=True)
         for idx, c in enumerate(crawled):
@@ -2755,7 +2937,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             or any(w in lowered_text for w in [
                 "docs", "documentation", "latest", "2026", "2025", "search", "news", "cite", "sources", "citation",
                 "mission", "nasa", "spacex", "starship", "flight", "fact-check", "fact check",
-                "this week", "today", "price", "current", "history", "paper", "arxiv", "pinn"
+                "this week", "today", "price", "current price", "current events", "history", "paper", "arxiv", "pinn"
             ])
         )
 
@@ -2811,7 +2993,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if complexity == "hard":
             messages.append({"role": "system", "content": HARD_TASK_CHECK})
+        if re.search(r"\blead", lowered_text) and re.search(r"\blag", lowered_text) and re.search(r"\b(?:rlc|capacit|inductive|reactance|ac circuit)", lowered_text):
+            messages.append({"role": "system", "content": "Phase convention: φ = arctan((X_L − X_C)/R) is the angle by which the voltage leads the current. If X_C > X_L (φ < 0, capacitive) the CURRENT LEADS the voltage; if X_L > X_C (φ > 0, inductive) the current lags."})
 
+        if should_run_rag and sandbox_math and not live_telemetry and not re.search(r"\b(?:cite|sources?|citations?|news|latest|history|paper|arxiv|docs|documentation)\b", lowered_text):
+            should_run_rag = False
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
             should_run_rag = False
         cited_sources: List[Dict[str, Any]] = []
@@ -2832,7 +3018,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     for item in b:
                         if "news.google.com" in item["url"] or not source_is_relevant(item, user_text):
                             continue
-                        if item.get("ts") and item.get("site") not in ("arxiv.org",) and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
+                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
                         if item["url"] not in seen:
                             seen.add(item["url"])
@@ -2842,7 +3028,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
                 cited_sources = live_sources[:max_src]
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
-                messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general):\n" + "\n\n".join(fmt)})
+                messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
+                    "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]):\n" + "\n\n".join(fmt)})
 
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
@@ -2862,7 +3049,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             )
             stage_times["main"] = round(time.monotonic() - t_main, 2)
         trace_log.append(f"Route: {complexity}")
-        raw = snap_to_sandbox(raw, sandbox_math)
+        raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text))
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
                 t_cont = time.monotonic()
@@ -2947,6 +3134,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
+        for c in cited_sources:
+            dom = _norm_domain(c["url"])
+            raw = re.sub(r"(?<![\[\w])\[(" + re.escape(dom) + r"|www\." + re.escape(dom) + r")\](?!\()", lambda m: f"[{m.group(1)}]({c['url']})", raw)
         if cited_sources:
             def _cite(m: "re.Match") -> str:
                 k = int(m.group(1))
