@@ -113,7 +113,7 @@ def _install_usage_logger(g: Groq, key_index: int) -> None:
 
     def logged_create(*args: Any, **kwargs: Any):
         t0 = time.monotonic()
-        rec: Dict[str, Any] = {"model": kwargs.get("model"), "key": key_index, "effort": kwargs.get("reasoning_effort"), "max_tokens": kwargs.get("max_tokens")}
+        rec: Dict[str, Any] = {"model": kwargs.get("model"), "key": key_index, "effort": kwargs.get("reasoning_effort") or (kwargs.get("extra_body") or {}).get("reasoning_effort"), "max_tokens": kwargs.get("max_tokens")}
         try:
             comp = orig_create(*args, **kwargs)
             u = getattr(comp, "usage", None)
@@ -207,8 +207,10 @@ def _cooldown_for(err: Exception) -> Optional[float]:
 
 
 def _model_kwargs(model: str, reasoning_effort: Optional[str]) -> Dict[str, Any]:
+    """reasoning_effort goes through extra_body so it works with every groq SDK version (0.15 has no keyword for it)."""
     if reasoning_effort and "gpt-oss" in model:
-        return {"reasoning_effort": reasoning_effort}
+        # 'high' is capped at 'medium': production ran at the API default (medium) all along, and high doubled latency and TPM use.
+        return {"extra_body": {"reasoning_effort": "medium" if reasoning_effort == "high" else reasoning_effort}}
     return {}
 
 # Internal Groq Model IDs (Strictly your 3 live Groq models — never exposed to frontend)
@@ -465,6 +467,10 @@ def call_llm_with_failover(
         hit_tpm_too_large = False
         extra = _model_kwargs(target_model, reasoning_effort)
         cap = _fit_cap(target_model, messages, min(max_tokens, 32768 if "gpt-oss" in target_model else 8192))
+        min_useful = min(1536, max_tokens)
+        if cap < min_useful:
+            # A fallback squeezed to a few hundred tokens ships truncated code and half answers; try the next model instead.
+            continue
         for idx in _next_key_order(target_model):
             g_client = groq_clients[idx]
             try:
@@ -473,9 +479,9 @@ def call_llm_with_failover(
                 )
                 out = comp.choices[0].message.content or ""
                 downgrade = {"high": "medium", "medium": "low"}
-                while not out.strip() and extra.get("reasoning_effort") in downgrade:
+                while not out.strip() and (extra.get("extra_body") or {}).get("reasoning_effort") in downgrade:
                     # Reasoning consumed the whole output budget; retry with less deliberation so the user gets an answer.
-                    extra = {"reasoning_effort": downgrade[extra["reasoning_effort"]]}
+                    extra = {"extra_body": {"reasoning_effort": downgrade[extra["extra_body"]["reasoning_effort"]]}}
                     comp = g_client.chat.completions.create(
                         model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
                     )
@@ -516,7 +522,7 @@ def call_llm_with_failover(
                         continue
                 if ("413" in err_s or "too large" in err_s) and _learn_tpm_limit(target_model, e):
                     new_cap = _fit_cap(target_model, messages, cap)
-                    if new_cap < cap:
+                    if min_useful <= new_cap < cap:
                         cap = new_cap
                         try:
                             comp = g_client.chat.completions.create(model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
@@ -558,6 +564,67 @@ def _safe_range(*args: int):
     return range(*args)
 
 
+def _ts_quad(f, a: float, b: float) -> float:
+    """Tanh-sinh quadrature on a finite interval; robust to endpoint singularities."""
+    c, d = (b + a) / 2.0, (b - a) / 2.0
+    prev = None
+    for level in range(3, 10):
+        h = 2.0 ** -level
+        total, k = 0.0, 0
+        while True:
+            t = k * h
+            u = math.pi / 2 * math.sinh(t)
+            ch = math.cosh(u)
+            x, w = math.tanh(u), math.pi / 2 * math.cosh(t) / (ch * ch)
+            if w < 1e-300 or 1 - abs(x) < 1e-16:
+                break
+            for xx in ((x,) if k == 0 else (x, -x)):
+                xv = c + d * xx
+                if a < xv < b:
+                    total += w * f(xv)
+            k += 1
+            if k > 4000:
+                break
+        val = total * h * d
+        if prev is not None and abs(val - prev) <= 1e-12 * max(1.0, abs(val)):
+            return val
+        prev = val
+    return prev
+
+
+def integrate(f, a: float, b: float) -> float:
+    """Definite integral of f from a to b; a or b may be +/-inf (mapped to a finite interval)."""
+    if a == b:
+        return 0.0
+    if a > b:
+        return -integrate(f, b, a)
+    if math.isinf(a) and math.isinf(b):
+        return integrate(f, -math.inf, 0.0) + integrate(f, 0.0, math.inf)
+    if math.isinf(b):
+        g = lambda t: f(a + t / (1.0 - t)) / ((1.0 - t) ** 2)
+        return sum(_ts_quad(g, lo, hi) for lo, hi in ((0.0, 0.5), (0.5, 0.9), (0.9, 0.99), (0.99, 1.0)))
+    if math.isinf(a):
+        return integrate(lambda x: f(-x), -b, math.inf)
+    n = 8
+    step = (b - a) / n
+    return sum(_ts_quad(f, a + i * step, a + (i + 1) * step) for i in range(n))
+
+
+def nsum(f, start: int, end: Optional[int] = None) -> float:
+    """Sum f(n) for n = start..end (end None means until terms are negligible, at most 2e5 terms)."""
+    total, n = 0.0, int(start)
+    stop = int(end) if end is not None else int(start) + 200000
+    small = 0
+    while n <= stop:
+        term = f(n)
+        total += term
+        small = small + 1 if end is None and abs(term) < 1e-17 * max(1.0, abs(total)) else 0
+        if small > 20:
+            break
+        n += 1
+    return total
+
+
 SAFE_MATH_NAMESPACE: Dict[str, Any] = {
     "math": math, "cmath": cmath, "statistics": statistics,
     "pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf,
@@ -570,6 +637,8 @@ SAFE_MATH_NAMESPACE: Dict[str, Any] = {
     "G_SI": 6.67430e-11, "c_SI": 299792458.0, "h_SI": 6.62607015e-34, "k_B": 1.380649e-23,
     "R_EARTH_KM": 6378.137, "R_EARTH_M": 6378137.0, "MU_EARTH_KM3_S2": 398600.4418, "MU_EARTH_M3_S2": 3.986004418e14,
     "J2_EARTH": 1.08262668e-3, "G0_M_S2": 9.80665,
+    "integrate": integrate, "quad": integrate, "nsum": nsum, "erf": math.erf, "erfc": math.erfc, "gamma": math.gamma,
+    "lgamma": math.lgamma, "factorial": math.factorial, "comb": math.comb, "gcd": math.gcd, "isqrt": math.isqrt, "floor": math.floor, "ceil": math.ceil,
 }
 
 ALLOWED_AST_NODES = (
@@ -619,7 +688,7 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
 
 def needs_deterministic_math_sandbox(user_text: str) -> bool:
     lower = user_text.lower()
-    triggers = ["calculate", "compute", "orbital velocity", "orbital period", "inclination", "delta-v", "vis-viva", "tsiolkovsky", "precession", "j2", "escape velocity", "altitude of", "km/s", "m/s", "solve for", "integral", "derivative", "eigenvalue", "wavelength", "frequency", "kinetic energy", "reynolds", "mach", "thrust", "hohmann"]
+    triggers = ["evaluate", "significant figures", "sig figs", "decimal value", "numerically", "∫", "period of", "how long", "how fast", "calculate", "compute", "orbital velocity", "orbital period", "inclination", "delta-v", "vis-viva", "tsiolkovsky", "precession", "j2", "escape velocity", "altitude of", "km/s", "m/s", "solve for", "integral", "derivative", "eigenvalue", "wavelength", "frequency", "kinetic energy", "reynolds", "mach", "thrust", "hohmann"]
     return any(t in lower for t in triggers) or bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:km|m/s|kg|hz|ghz|ev|kelvin|mol|rad|deg)\b", lower))
 
 
@@ -663,7 +732,9 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                 "content": (
                     "You are a deterministic Python scientific calculator. Write a short pure Python script "
                     "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
-                    "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665` are preloaded) "
+                    "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
+                    "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
+                    "Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
                     "computing every numerical answer requested. Assign each result to a descriptive variable name with units. "
                     "Compute every final number end to end in the script (including multi-step chains like ln(m0/mf)*ve). "
                     "Skip anything needing live data (prices, weather, news); never reference undefined variables. No while loops. Output ONLY ```python ... ```."
@@ -671,11 +742,19 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
             },
             {"role": "user", "content": extract_math_portion(user_text)[:1500]},
         ]
-        raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1, 900, False, "low")
-        m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
-        code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
-        out = await asyncio.to_thread(execute_math_sandbox_lenient, code.strip())
-        return f"DETERMINISTIC PYTHON SANDBOX RESULT (authoritative: copy these values for final answers, rounded to 4 significant figures; never redo this arithmetic yourself):\n{out}" if out else None
+        out = None
+        for attempt in range(2):
+            raw = await asyncio.to_thread(call_llm_with_failover, MODEL_FREE, prompt, 0.1 if attempt == 0 else 0.3, 900 if attempt == 0 else 2000, False, "low")
+            m = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
+            code = "\n".join(l for l in (m.group(1) if m else raw).splitlines() if not re.match(r"^\s*(?:import|from)\s+", l))
+            code = re.sub(r"\b(?:math|scipy\.integrate|integrate)\.(quad|integrate)\b", "integrate", code)
+            out = await asyncio.to_thread(execute_math_sandbox_lenient, code.strip())
+            if out:
+                break
+        return (
+            "DETERMINISTIC PYTHON SANDBOX RESULT (authoritative and final: every number in your answer must match these values, "
+            "rounded to the precision the user asked for, default 4 significant figures; never redo or adjust this arithmetic yourself):\n" + out
+        ) if out else None
     except Exception:
         return None
 
@@ -995,13 +1074,35 @@ _SUP_SRC = "0123456789+-=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW"
 _SUP_DST = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ"
 _SUP = str.maketrans(_SUP_SRC, _SUP_DST)
 _SUB = str.maketrans("0123456789+-=()aeoxijknmprst", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚᵣₛₜ")
-_SUP_OK = set(_SUP_SRC)
-_SUB_OK = set("0123456789+-=()aeoxijknmprst")
+_SUP_OK = set(_SUP_SRC) | set(_SUP_DST)
+_SUB_OK = set("0123456789+-=()aeoxijknmprst") | set("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚᵣₛₜ")
+_UNSUB = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚᵣₛₜ", "0123456789+−=()aeoxijknmprst")
+_UNSUP = str.maketrans(_SUP_DST, _SUP_SRC.replace("-", "−"))
+_DASHES = str.maketrans({"‑": "-", "−": "-", "–": "-"})
+
+
+def tidy_unicode_math(line: str) -> str:
+    """Final pass on converted math: superscript ^(...) groups that fit, and turn integral/sum limits a^b into (a→b)."""
+    def lim(m: "re.Match") -> str:
+        lo = m.group(2).translate(_UNSUB).strip("_{} ")
+        lo = lo[1:-1] if _single_group(lo) else lo
+        hi = m.group(3).strip("{}() ").translate(_UNSUP)
+        return (f"{m.group(1)}({lo}→{hi})" if lo else f"{m.group(1)}(→{hi})") + " "
+    line = re.sub(r"\blim_\(([^()]*)\)\s*", r"lim(\1) ", line)
+    line = re.sub(r"([∫∑Σ∏∮\]|])\s?(_?(?:\([^()\s]+\)|[₀-₉₊₋₌ₐ-ₜᵢⱼₖₙₘₚᵣₛ\w\-−+=π∞.]*))\^(\{[^{}\s]+\}|\([^()\s]+\)|[−\-]?(?:∞|π|\w+))", lim, line)
+    line = re.sub(r"(?<![\w])e\^\(([^()]*(?:\([^()]*\)[^()]*)*)\)", lambda m: m.group(0) if all(c in _SUP_OK for c in m.group(1).translate(_DASHES).replace(" ", "")) else f"exp({m.group(1)})", line)
+    def sup(m: "re.Match") -> str:
+        inner = m.group(1).translate(_DASHES).replace(" ", "")
+        return inner.translate(_SUP) if inner and all(c in _SUP_OK for c in inner) else m.group(0)
+    line = re.sub(r"→([^()\s]*)\) {2,}", r"→\1) ", line)
+    line = re.sub(r"\^\(([^()]{1,24})\)", sup, line)
+    line = re.sub(r"\^([‑−\-]?[\w])(?![\w(])", lambda m: m.group(1).translate(_DASHES).translate(_SUP) if all(c in _SUP_OK for c in m.group(1).translate(_DASHES)) else m.group(0), line)
+    return line
 
 
 def _read_group(t: str, i: int) -> Tuple[str, int]:
     """Read one TeX argument starting at t[i]: a balanced {...} group, a \\command, or a single char."""
-    while i < len(t) and t[i] == " ":
+    while i < len(t) and t[i] in " \n\t":
         i += 1
     if i >= len(t):
         return "", i
@@ -1033,18 +1134,26 @@ def _read_group(t: str, i: int) -> Tuple[str, int]:
 
 def _wrap(x: str) -> str:
     x = x.strip()
-    return x if re.fullmatch(r"[\w\.\u0370-\u03ff′]+", x) or (x.startswith("(") and x.endswith(")") and x.count("(") == 1) else f"({x})"
+    return x if re.fullmatch(r"[\w\.\u0370-\u03ff′]+", x) or _single_group(x) else f"({x})"
 
 
 def latex_to_unicode(t: str) -> str:
     """Converts TeX math (including partially broken output) to readable Unicode with balanced brace handling."""
     if not t or not re.search(r"[\\^_{}$]", t):
         return t
+    t = re.sub(r"\\(?:begin|end)\s*\{[a-zA-Z*]+\}(?:\{[^{}]*\})?", "", t)
+    t = re.sub(r"\\\\(?:\s*\[[^\]\n]{0,8}\])?", "\x00", t)
+    t = re.sub(r"\s*&\s*(?=[=<>≈≤≥]|\\(?:approx|le|ge|leq|geq|equiv|sim|to)\b)", " ", t)
+    t = re.sub(r"(?<=\S)\s*&\s*", " ", t) if "\\" in t or "=" in t else t
     t = re.sub(r"\$\$([\s\S]+?)\$\$", r"\1", t)
     t = re.sub(r"(?<![\w\\])\$([^$\n]*[\\^_][^$\n]*)\$", r"\1", t)
+    t = re.sub(r"(?<![\w$\\])\$([A-Za-z|\\][^$\n]{0,40}?)\$(?![\w$])", r"\1", t)
+    t = re.sub(r"\\pmod\s*\{([^{}]*)\}", r"(mod \1)", t)
+    t = re.sub(r"\\(?:bmod|mod)(?![A-Za-z])", " mod ", t)
     t = re.sub(r"\\\[\s*([\s\S]*?)\s*\\\]", r"\1", t)
     t = re.sub(r"\\\(\s*([\s\S]*?)\s*\\\)", r"\1", t)
-    t = re.sub(r"\\(?:left|right|big|Big|bigg|Bigg|displaystyle|limits)(?![A-Za-z])", "", t)
+    t = re.sub(r"\\(?:left|right|[bB]igg?[lrm]?|displaystyle|textstyle|limits|nolimits|tag\*?\{[^{}]*\})(?![A-Za-z])", "", t)
+    t = re.sub(r"\\(?:left|right)(?=[.\[\]()|])\.?", "", t)
     t = re.sub(r"\\[!,;:> ]", lambda m: "" if m.group(0) == "\\!" else " ", t)
     t = re.sub(r"\\q?quad(?![A-Za-z])", " ", t)
     out: List[str] = []
@@ -1063,7 +1172,7 @@ def latex_to_unicode(t: str) -> str:
                 a, i = _read_group(t, i)
                 b, i = _read_group(t, i)
                 den = latex_to_unicode(b).strip()
-                den = den if re.fullmatch(r"[\d\.]+|[^\W\d]|\(.*\)", den) else f"({den})"
+                den = den if re.fullmatch(r"[\d\.]+|[^\W\d]", den) or _single_group(den) else f"({den})"
                 out.append(f"{_wrap(latex_to_unicode(a))}/{den}" + (" " if i < n and t[i].isalnum() else ""))
             elif cmd == "sqrt":
                 deg = ""
@@ -1074,7 +1183,14 @@ def latex_to_unicode(t: str) -> str:
                 a, i = _read_group(t, i)
                 root = {"3": "∛", "4": "∜"}.get(deg.strip(), (deg.strip().translate(_SUP) + "√") if deg.strip() else "√")
                 out.append(root + _wrap(latex_to_unicode(a)))
-            elif cmd in ("text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathcal", "boldsymbol", "mathsf", "unit", "boxed", "fbox", "mathbb"):
+            elif cmd in ("boxed", "fbox"):
+                a, i = _read_group(t, i)
+                out.append("[ " + latex_to_unicode(a).strip() + " ]")
+            elif cmd == "binom":
+                a, i = _read_group(t, i)
+                b, i = _read_group(t, i)
+                out.append(f"C({latex_to_unicode(a)}, {latex_to_unicode(b)})")
+            elif cmd in ("text", "mathrm", "mathbf", "mathit", "operatorname", "textbf", "textit", "mathcal", "boldsymbol", "mathsf", "unit", "mathbb", "textrm", "mbox"):
                 a, i = _read_group(t, i)
                 out.append(latex_to_unicode(a))
             elif cmd in ("vec", "hat", "bar", "dot", "ddot", "overline", "tilde"):
@@ -1094,10 +1210,10 @@ def latex_to_unicode(t: str) -> str:
                     if depth == 0:
                         break
                     k += 1
-                inner = latex_to_unicode(t[i + 2:k]).replace("−", "-").replace(" ", "")
+                inner = latex_to_unicode(t[i + 2:k]).translate(_DASHES).replace(" ", "")
                 table, ok = (_SUP, _SUP_OK) if ch == "^" else (_SUB, _SUB_OK)
                 if inner and all(c in ok for c in inner):
-                    out.append(("(" + inner + ")").translate(table))
+                    out.append(inner.translate(table))
                 else:
                     out.append(ch + "(" + inner + ")")
                 i = k + 1
@@ -1107,7 +1223,7 @@ def latex_to_unicode(t: str) -> str:
                 a, i = m_d.group(0), i + 1 + len(m_d.group(0))
             else:
                 a, i = _read_group(t, i + 1)
-            a = latex_to_unicode(a).strip()
+            a = latex_to_unicode(a).strip().translate(_DASHES)
             ok, table = (_SUP_OK, _SUP) if ch == "^" else (_SUB_OK, _SUB)
             if a and all(c in ok for c in a):
                 out.append(a.translate(table))
@@ -1120,19 +1236,35 @@ def latex_to_unicode(t: str) -> str:
     if res.count("{") != res.count("}") or re.search(r"[√π∫Σ=^]", res):
         res = res.replace("{", "(").replace("}", ")") if res.count("{") == res.count("}") else res.replace("{", "").replace("}", "")
     res = re.sub(r"\(\(([^()]*)\)\)", r"(\1)", res)
-    return res
+    return res.replace("\x00", "\n")
+
+
+def _single_group(x: str) -> bool:
+    if not (x.startswith("(") and x.endswith(")")):
+        return False
+    depth = 0
+    for k, ch in enumerate(x):
+        depth += 1 if ch == "(" else (-1 if ch == ")" else 0)
+        if depth == 0 and k < len(x) - 1:
+            return False
+    return True
+
+
+_DISPLAY_MATH = re.compile(r"\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\begin\{(\w+\*?)\}[\s\S]*?\\end\{\1\}")
 
 
 def _latex_line_filter(seg: str) -> str:
     """Apply LaTeX conversion only to lines that look like math, leaving prose, JSON-ish text and inline code untouched."""
+    seg = _DISPLAY_MATH.sub(lambda m: "\n".join(tidy_unicode_math(l.strip()) for l in latex_to_unicode(re.sub(r"\s*\n\s*", " ", m.group(0))).split("\n") if l.strip()), seg)
     lines = []
     for line in seg.split("\n"):
-        line = re.sub(r"\bboxed\(([^()]*)\)", r"\1", line)
-        if re.search(r"\\[A-Za-z]+|\\[\(\)\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]|[\w\)\]]\^[\w\(\-]", line):
+        line = re.sub(r"\bboxed\(([^()]*)\)", r"[ \1 ]", line)
+        if re.search(r"(?<![\w$])\$[A-Za-z][^$\n]{0,40}?\$|\\[A-Za-z]+|\\[\(\)\[\]!,;\\]|\^\{|_\{|\$[^$\n]*[\\^_]|[\w\)\]∫Σ∑∏₀-₉ₙ]\^[\w\(\-‑−∞π{]|&=", line):
             parts = re.split(r"(`[^`\n]+`)", line)
-            line = "".join(p if p.startswith("`") else latex_to_unicode(p) for p in parts)
+            line = "".join(p if p.startswith("`") else tidy_unicode_math(latex_to_unicode(p)) for p in parts)
         lines.append(line)
-    return "\n".join(lines)
+    out = "\n".join(lines)
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", out)
 
 
 def clean_markdown_and_math(text: str) -> str:
@@ -1324,6 +1456,16 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     return history
 
 
+_LIVE_WORDS = re.compile(r"\b(?:news|latest|today|tonight|this week|right now|current(?:ly)?|live|price|prices|stock|yield|weather|forecast|launch(?:es)?|score|202\d|who is|who was|when did|where is|history of|apollo|mission|company|ceo)\b", re.IGNORECASE)
+_MATH_WORDS = re.compile(r"\b(?:compute|calculate|evaluate|prove|derive|solve|find all|find the|sum over|series|integral|eigenvalues?|matrix|polynomial|mod(?:ulo)?|≡|fourier|parseval|probability|which is larger|how many|sig(?:nificant)? figs?)\b|[∫Σ∑≡]|\d\s*[\^*/+=-]\s*\d", re.IGNORECASE)
+
+
+def is_self_contained_problem(text: str) -> bool:
+    """Pure math/logic prompts are answered from first principles (and the math sandbox), not from web search."""
+    t = text or ""
+    return bool(_MATH_WORDS.search(t)) and bool(re.search(r"\d|[∫Σ∑≡π]", t)) and not _LIVE_WORDS.search(t) and not extract_urls(t)
+
+
 def is_stem_or_coding_query(text: str) -> bool:
     lower = text.lower()
     if "```" in text:
@@ -1351,7 +1493,7 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
 PY_TEST_ALLOWED_IMPORTS = {
     "math", "cmath", "fractions", "decimal", "itertools", "functools", "collections", "heapq", "bisect", "re", "string",
     "statistics", "random", "typing", "dataclasses", "unittest", "json", "operator", "copy", "enum", "abc", "numbers",
-    "array", "textwrap", "time", "datetime", "__future__",
+    "array", "textwrap", "time", "datetime", "__future__", "struct", "binascii", "sys", "timeit",
 }
 PY_TEST_BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "globals", "locals", "vars", "getattr", "setattr", "delattr", "memoryview"}
 
@@ -1396,6 +1538,47 @@ def drop_local_module_imports(code: str) -> str:
 
 
 _OUTPUT_LABEL = re.compile(r"(?:actual|real|expected|sample|example|test|console|program|script|runner)?\s*(?:output|result|results|run|running|prints?|log)\b|tests? (?:pass|passed)|you should see|will (?:print|output|show)", re.IGNORECASE)
+_CLAIM_WORDS = re.compile(r"\b(?:actual|real|printed|program|console|sample|example|expected)\s+(?:printed\s+)?(?:output|result|results|run)\b|\b(?:running|executing)\s+(?:it|this|the code|the script)\s+(?:prints|outputs|gives|produces|shows)\b", re.IGNORECASE)
+
+
+class _ClaimHeader:
+    @staticmethod
+    def match(line: str) -> bool:
+        core = line.strip().strip("*#>•- ").rstrip("* ")
+        return len(core) < 110 and core.endswith(":") and bool(_CLAIM_WORDS.search(core))
+
+
+_CLAIM_HEADER = _ClaimHeader()
+_CLAIM_INLINE = re.compile(
+    r"^\s*(?:[•\-\*]\s*)?\**\s*(?:actual|real|printed|console|program)\s+(?:output|result)s?\b[^:\n]{0,40}:\**\s*\S.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def strip_claim_sections(text: str) -> Tuple[str, int]:
+    """Drop 'Actual output when executed:' style headers together with the short lines that follow them."""
+    lines, out, i, removed = text.split("\n"), [], 0, 0
+    while i < len(lines):
+        if _CLAIM_HEADER.match(lines[i]):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            k = j
+            if k < len(lines) and re.match(r"^\s*```", lines[k]):
+                k += 1
+                while k < len(lines) and not re.match(r"^\s*```\s*$", lines[k]):
+                    k += 1
+                k += 1
+            else:
+                while k < len(lines) and lines[k].strip() and len(lines[k]) < 200 and not re.match(r"^\s*(?:#{1,6}\s|\*\*Server execution)", lines[k]):
+                    k += 1
+            removed += 1
+            i = k
+            continue
+        out.append(lines[i])
+        i += 1
+    text, n = _CLAIM_INLINE.subn("", "\n".join(out))
+    return text, removed + n
 _OUTPUT_LANGS = {"", "text", "txt", "console", "output", "bash", "sh", "shell", "plaintext", "log", "terminal", "none"}
 
 
@@ -1403,9 +1586,11 @@ def strip_model_claimed_outputs(text: str, server_ran: bool) -> str:
     """Remove model-written 'output' blocks so the only execution output a reply can show is the server's own run."""
     if not text:
         return text
+    has_code = bool(re.search(r"```(?:python|py)\b", text, flags=re.IGNORECASE))
+    text, removed = strip_claim_sections(text)
     lines = text.split("\n")
     out: List[str] = []
-    i, removed = 0, 0
+    i = 0
     while i < len(lines):
         line = lines[i]
         m = re.match(r"^\s*```\s*([\w+-]*)", line)
@@ -1447,49 +1632,88 @@ def strip_model_claimed_outputs(text: str, server_ran: bool) -> str:
             "", cleaned, flags=re.MULTILINE | re.IGNORECASE,
         )
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    if removed and not server_ran:
-        cleaned = cleaned.rstrip() + "\n\n_Model-written output was removed because the server did not execute this code._"
+    if removed and not server_ran and has_code:
+        cleaned = cleaned.rstrip() + "\n\nNote: model-written output was removed because the server did not execute this code."
     return cleaned
+
+
+SANDBOX_TIMEOUT_S = 18
+RUN_REQUEST = re.compile(r"\b(?:run (?:it|this|that|the (?:code|script|program|suite|tests?))|actually run|execute (?:it|this|the code)|show (?:me )?the (?:real|actual) (?:printed )?output|real printed|what does (?:this|it) (?:print|output))\b", re.IGNORECASE)
+_PY_BUILTINS = set(dir(__builtins__)) if not isinstance(__builtins__, dict) else set(__builtins__)
+
+
+def _undefined_names(code: str) -> set:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    defined = set(_PY_BUILTINS)
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(n.name)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            defined.add(n.id)
+        elif isinstance(n, ast.arg):
+            defined.add(n.arg)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            defined.update((a.asname or a.name).split(".")[0] for a in n.names)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            defined.add(n.name)
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - defined
 
 
 def _limit_child_resources() -> None:
     import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (4, 4))
+    resource.setrlimit(resource.RLIMIT_CPU, (SANDBOX_TIMEOUT_S, SANDBOX_TIMEOUT_S + 1))
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 
 
-def execute_python_tests_in_sandbox(response_text: str) -> Optional[Tuple[Optional[bool], str]]:
-    """Execute the last self-contained Python block that contains asserts/tests in an isolated, resource-limited
-    subprocess (stdlib allowlist, no file/network/process access). Returns (passed, output) or None if nothing ran."""
+def execute_python_tests_in_sandbox(response_text: str, user_text: str = "") -> Optional[Tuple[Optional[bool], str]]:
+    """Execute the last self-contained Python block that contains asserts/tests (or any Python block when the user asked
+    to run it) in an isolated, resource-limited subprocess (stdlib allowlist, no file/network/process access).
+    Returns (passed, output) or None if nothing ran; passed is None when it could not run. A timeout output starts with 'Timed out'."""
     text = response_text or ""
     if text.count("```") % 2 == 1:
         text += "\n```"
-    blocks = re.findall(r"```(?:python|py)\s*\n([\s\S]*?)```", text, flags=re.IGNORECASE)
+    fence = r"```(?:python|py|python3)\s*\n([\s\S]*?)```"
+    blocks = re.findall(fence, text, flags=re.IGNORECASE)
+    wants_run = bool(RUN_REQUEST.search(user_text or ""))
+    if wants_run and not blocks:
+        blocks = re.findall(fence, user_text or "", flags=re.IGNORECASE) or re.findall(r"```\s*\n([\s\S]*?)```", user_text or "")
     candidates = [b for b in blocks if re.search(r"\bassert\b|unittest|def test_|__main__", b) and len(b) < 20000]
+    if not candidates and wants_run:
+        candidates = [b for b in blocks if re.search(r"\bprint\s*\(", b) and len(b) < 20000]
     if not candidates or os.name != "posix":
         return None
     code = drop_local_module_imports(candidates[-1])
     if len(blocks) > 1:
         idx = max(i for i, b in enumerate(blocks) if b is candidates[-1])
         combined = drop_local_module_imports("\n\n".join(blocks[: idx + 1]))
-        if python_block_is_safe_to_run(combined):
+        if _undefined_names(code) and python_block_is_safe_to_run(combined) and len(_undefined_names(combined)) < len(_undefined_names(code)):
             code = combined
+        elif python_block_is_safe_to_run(combined) and not _undefined_names(combined):
+            code = combined
+    missing = _undefined_names(code)
+    if missing:
+        return None, "Not executed: the code block references " + ", ".join(sorted(missing)[:4]) + " without defining it, so it is not self-contained."
     if not python_block_is_safe_to_run(code):
         return None, "Not executed: the code uses modules or builtins outside the server sandbox allowlist. Run the tests locally to confirm."
     with tempfile.TemporaryDirectory() as td:
         try:
             proc = subprocess.run(
                 [sys.executable, "-I", "-S", "-c", code], cwd=td, env={"PYTHONHASHSEED": "0"},
-                capture_output=True, text=True, timeout=6, preexec_fn=_limit_child_resources,
+                capture_output=True, text=True, timeout=SANDBOX_TIMEOUT_S, preexec_fn=_limit_child_resources,
             )
             out = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
             if proc.returncode < 0:
-                out = (out + "\n" if out else "") + "Killed by sandbox limits (CPU time or memory exceeded, possible infinite loop)."
+                if proc.returncode == -24:
+                    return False, (f"Timed out after {SANDBOX_TIMEOUT_S}s of CPU time (no complete output).\n" + out)[-1500:]
+                out = (out + "\n" if out else "") + "Killed by sandbox limits (memory exceeded or crashed)."
             return proc.returncode == 0, out[-1500:] or "(no output)"
         except subprocess.TimeoutExpired:
-            return False, "Timed out after 6s (possible infinite loop)."
+            return False, f"Timed out after {SANDBOX_TIMEOUT_S}s (the code did not finish within the server time limit)."
         except Exception as e:
             return False, f"Sandbox error: {type(e).__name__}"
 
@@ -1715,6 +1939,18 @@ def generate_smart_search_queries(messages: List[dict], user_text: str, user_pla
     return queries[:(3 if user_plan == "premium" else 2)]
 
 
+def format_usd(amount: float) -> str:
+    """Two decimals for prices >= $1, otherwise at least 4 significant digits (e.g. DOGE $0.07962)."""
+    if amount >= 1:
+        return f"${amount:,.2f}"
+    decimals = max(4, 3 - int(math.floor(math.log10(amount)))) if amount > 0 else 4
+    return f"${amount:.{decimals}f}"
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
     cached = cache_get(f"crypto:{symbol}", 25.0)
     if cached:
@@ -1725,7 +1961,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
         if r.status_code == 200:
             amt = float(r.json().get("data", {}).get("amount", 0))
             if amt > 0:
-                res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: ${amt:,.2f} USD — [Coinbase Live Spot API](https://www.coinbase.com/price/{label.lower()})"
+                res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: {format_usd(amt)} USD (fetched {utc_stamp()}) — [Coinbase Live Spot API](https://www.coinbase.com/price/{label.lower()})"
                 cache_set(f"crypto:{symbol}", res)
                 return res
     except Exception:
@@ -1738,7 +1974,7 @@ async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
             if res_d:
                 last_t = float(res_d[next(iter(res_d))]["c"][0])
                 if last_t > 0:
-                    res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: ${last_t:,.2f} USD — [Kraken Live Ticker API](https://www.kraken.com/prices/{label.lower()})"
+                    res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: {format_usd(last_t)} USD (fetched {utc_stamp()}) — [Kraken Live Ticker API](https://www.kraken.com/prices/{label.lower()})"
                     cache_set(f"crypto:{symbol}", res)
                     return res
     except Exception:
@@ -1757,7 +1993,14 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
             meta = r.json().get("chart", {}).get("result", [{}])[0].get("meta", {})
             price = meta.get("regularMarketPrice")
             if price is not None:
-                res = f"• VERIFIED LIVE MARKET QUOTE — {label} ({ticker}): ${price:,.2f} USD — [Yahoo Finance Live](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
+                now_ts = time.time()
+                reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+                is_open = bool(reg) and reg.get("start", 0) <= now_ts < reg.get("end", 0)
+                mt = meta.get("regularMarketTime")
+                when = datetime.fromtimestamp(mt, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if mt else utc_stamp()
+                kind = f"live price as of {when}" if is_open else f"last close (market closed; regular session ended, quote time {when})"
+                value = f"{price:.3f}% yield" if ticker == "^TNX" else f"${price:,.2f} USD"
+                res = f"• VERIFIED MARKET QUOTE — {label} ({ticker}): {value}, {kind} — [Yahoo Finance](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
                 cache_set(f"stock:{ticker}", res)
                 return res
     except Exception:
@@ -1780,7 +2023,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
         if telemetry_lines:
             trace_log.append(f"Live Crypto Spot ({', '.join(s for s, _ in matched_assets)})")
 
-    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "sp500", "spy"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ"), (["gold price", "xau"], "GC=F", "Gold Futures"), (["crude oil", "wti oil"], "CL=F", "WTI Crude Oil")]
+    stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "sp500", "spy"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ"), (["gold price", "xau"], "GC=F", "Gold Futures"), (["crude oil", "wti oil"], "CL=F", "WTI Crude Oil"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
     matched_stocks = [(tkr, lbl) for kws, tkr, lbl in stock_catalog if any(kw in lower for kw in kws)]
     if matched_stocks:
         srs = await asyncio.gather(*(fetch_yahoo_finance_quote(t, l) for t, l in matched_stocks), return_exceptions=True)
@@ -1816,20 +2059,38 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             pass
 
     if any(w in lower for w in ["spacex", "starship", "falcon", "nasa", "launch", "rocket", "artemis", "starbase"]):
-        sq = "Starship" if "starship" in lower else ("SpaceX" if "spacex" in lower else "NASA")
+        past = bool(re.search(r"\b(?:last|previous|recent|latest|past)\b", lower)) and not re.search(r"\b(?:next|upcoming|scheduled)\b", lower)
+        search = next((q for k, q in (("starship", "Starship"), ("spacex", "SpaceX"), ("falcon", "Falcon"), ("artemis", "Artemis"), ("rocket lab", "Rocket Lab"), ("electron", "Electron"), ("blue origin", "Blue Origin"), ("new glenn", "New Glenn"), ("ula", "ULA")) if re.search(rf"\b{k}\b", lower)), "")
+        url = f"https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/?limit=6&mode=normal" + (f"&search={urllib.parse.quote(search)}" if search else "")
         try:
-            r = await http.get(f"https://ll.thespacedevs.com/2.2.0/launch/?search={urllib.parse.quote(sq)}&ordering=-net&limit=4", timeout=4.0)
-            if r.status_code == 200:
-                for item in r.json().get("results", [])[:4]:
-                    net = item.get("net", "")[:16].replace("T", " ") + " UTC"
-                    status = (item.get("status") or {}).get("name", "Scheduled")
-                    pad = (item.get("pad") or {}).get("name", "")
-                    telemetry_lines.append(f"• OFFICIAL LAUNCH LIBRARY 2 TELEMETRY — **{item.get('name')}** | NET: `{net}` | Status: **{status}** | Pad: {pad} — [Launch Library 2](https://nextspaceflight.com/launches/)")
+            items = cache_get(f"ll2:{url}", 600.0)
+            if items is None:
+                r = await http.get(url, timeout=5.0)
+                items = r.json().get("results", []) if r.status_code == 200 else []
+                if items:
+                    cache_set(f"ll2:{url}", items)
+            rows = []
+            for item in items[:6]:
+                net = (item.get("net") or "")[:16].replace("T", " ") + " UTC"
+                status = (item.get("status") or {}).get("name", "Scheduled")
+                pad = item.get("pad") or {}
+                rocket = ((item.get("rocket") or {}).get("configuration") or {}).get("full_name") or ((item.get("rocket") or {}).get("configuration") or {}).get("name", "")
+                provider = (item.get("launch_service_provider") or {}).get("name", "")
+                mission = item.get("mission") or {}
+                orbit = (mission.get("orbit") or {}).get("abbrev", "")
+                rows.append(
+                    f"{len(rows) + 1}. Mission: {mission.get('name') or item.get('name')} | Rocket: {rocket} | Provider: {provider} | "
+                    f"Site: {pad.get('name', '')}, {(pad.get('location') or {}).get('name', '')} | NET: {net} | Status: {status}" + (f" | Orbit: {orbit}" if orbit else "")
+                )
+            if rows:
+                telemetry_lines.append(
+                    f"• LAUNCH LIBRARY 2 {'RECENT' if past else 'UPCOMING'} LAUNCHES (fetched {utc_stamp()}, ordered by date; this IS live data, answer from it) — source: [Launch Library 2](https://ll.thespacedevs.com/2.2.0/launch/{'previous' if past else 'upcoming'}/)\n" + "\n".join(rows)
+                )
                 trace_log.append("Launch Library 2 Telemetry")
         except Exception:
             pass
 
-    return ("VERIFIED LIVE TELEMETRY (FETCHED THIS SECOND — MANDATORY EXACT VALUES):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
+    return ("VERIFIED LIVE TELEMETRY (fetched this second by the server; it is the live data you have, so use these exact values and never say live data is missing for items listed here):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
 
 
 async def universal_web_and_entity_search(queries: List[str], max_total: int = 8) -> List[Dict[str, Any]]:
@@ -2135,7 +2396,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         user_plan = (user.plan or "free").lower()
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
-        stem_mode = is_stem_or_coding_query(user_text) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
+        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
         active_model = route_model_for_task(user_plan, model, complexity)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
@@ -2145,7 +2406,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
-        should_run_rag = complexity != "trivial" and not is_personal_or_account_query(user_text) and not pure_build_request and (
+        self_contained = is_self_contained_problem(user_text)
+        should_run_rag = complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
             not stem_mode
             or bool(allowed_urls)
             or any(w in lowered_text for w in [
@@ -2234,22 +2496,27 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
             if stem_mode:
-                test_run = await asyncio.to_thread(execute_python_tests_in_sandbox, raw)
-                if test_run and test_run[0] is False:
+                test_run = await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
+                timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
+                if test_run and test_run[0] is False and not timed_out:
                     healed = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, f"Executed the Python tests and they FAILED:\n{test_run[1][-800:]}", "")
                     if healed is not raw:
-                        retest = await asyncio.to_thread(execute_python_tests_in_sandbox, healed)
+                        retest = await asyncio.to_thread(execute_python_tests_in_sandbox, healed, user_text)
                         if retest is None or retest[0] is not False:
                             raw, test_run = healed, retest
                             trace_log.append("Auto-Heal Compiler Pass")
-                server_ran = bool(test_run) and test_run[0] is not None
-                raw = strip_model_claimed_outputs(raw, server_ran)
+                timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
+                server_ran = bool(test_run) and test_run[0] is not None and not timed_out
+                raw = strip_model_claimed_outputs(raw, server_ran or timed_out)
                 if test_run is None and re.search(r"\b(?:all tests pass(?:ed)?|tests? (?:pass|passed)|PASS(?:ED)?)\b", raw):
                     trace_log.append("Python Tests Not Executed")
                     raw = raw.rstrip() + "\n\n**Server execution check (NOT RUN):** no runnable test block was found, so any test claims above are unverified."
                 if test_run and test_run[0] is None:
                     trace_log.append("Python Tests Not Executed")
                     raw = raw.rstrip() + f"\n\n**Server execution check (NOT RUN):** {test_run[1]}"
+                elif timed_out:
+                    trace_log.append("Python Run Timed Out")
+                    raw = raw.rstrip() + f"\n\n**Server execution check (TIMED OUT, no verified output):**\n```text\n{test_run[1]}\n```"
                 elif test_run:
                     trace_log.append("Python Tests Executed" if test_run[0] else "Python Tests Failed")
                     verdict = "PASSED" if test_run[0] else "FAILED"
@@ -2257,7 +2524,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
-        if stem_mode and not server_ran and "```" in raw and "Server execution check" not in raw:
+        if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
