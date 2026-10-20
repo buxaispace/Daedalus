@@ -903,6 +903,8 @@ window.previewHtmlArtifact = function(btn) {
         rawHtml = rawHtml.replace(/https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/mrdoob\/three\.js\/(?:raw\/)?(?:master|dev|r\d+)\/examples\//g, "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/");
         const safetyJs = 'var T=THREE;if(T&&!window.__daedSafe){window.__daedSafe=1;var white=document.createElement("canvas");white.width=white.height=2;var g=white.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,2,2);' +
           'var glow=document.createElement("canvas");glow.width=glow.height=128;var gg=glow.getContext("2d"),rg=gg.createRadialGradient(64,64,0,64,64,64);rg.addColorStop(0,"rgba(255,255,255,1)");rg.addColorStop(0.25,"rgba(255,230,160,0.8)");rg.addColorStop(1,"rgba(255,200,80,0)");gg.fillStyle=rg;gg.fillRect(0,0,128,128);' +
+          'var fixU=function(u){u=String(u);u=u.replace(/^https?:\\/\\/(?:www\\.)?threejs\\.org\\/examples\\//,"https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/");if(/^(?:textures|examples\\/textures)\\//.test(u))u="https://cdn.jsdelivr.net/gh/mrdoob/three.js@r150/examples/"+u.replace(/^examples\\//,"");return u.replace(/(\\/examples\\/textures\\/)(?:planets\\/)?((?:earth_(?:atmos|normal|specular|lights|clouds)_\\d+|moon_1024)\\.(?:jpg|png))/,"$1planets/$2");};' +
+          'var IL=T.ImageLoader&&T.ImageLoader.prototype,oi=IL&&IL.load;if(oi){IL.load=function(u,a,b,c){var full=fixU((this.path||"")+u),sp=this.path;this.path="";try{return oi.call(this,full,a,b,c);}finally{this.path=sp;}};}' +
           'var L=T.TextureLoader&&T.TextureLoader.prototype,ol=L&&L.load;if(ol){L.load=function(u,onL,onP,onE){var tex;tex=ol.call(this,u,onL,onP,function(e){try{tex.image=/sprite|glow|flare|spark|particle|halo|corona/i.test(String(u))?glow:white;tex.needsUpdate=true;}catch(x){}if(onE)onE(e);});return tex;};}' +
           'var SP=T.Scene&&T.Scene.prototype,ob=SP&&SP.onBeforeRender;if(SP){SP.onBeforeRender=function(){if(!this.__daedLit){this.__daedLit=1;var has=false;this.traverse(function(o){if(o.isAmbientLight||o.isHemisphereLight)has=true;});if(!has)this.add(new T.AmbientLight(0xffffff,0.28));}if(ob)return ob.apply(this,arguments);};}}';
         if (usesModules) {
@@ -914,6 +916,13 @@ window.previewHtmlArtifact = function(btn) {
             '<script>if (window.THREE && window.THREE.OrbitControls) window.OrbitControls = window.THREE.OrbitControls;var THREE=window.THREE;' + safetyJs + '<\/script>';
         }
         harness += '<style>canvas{display:block}<\/style>';
+      }
+      if (!isThree) {
+        rawHtml = rawHtml.replace(/<script([^>]*)\stype=["']module["']([^>]*)>([\s\S]*?)<\/script>/gi, function(m, a, b, body, off) {
+          const bodyAt = rawHtml.search(/<body[\s>]/i);
+          if (bodyAt === -1 || off < bodyAt) return m;
+          return /^\s*(?:import|export)\s|\bimport\s*\(|\bimport\.meta\b/m.test(body) ? m : "<script" + a + b + ">" + body + "<\/script>";
+        });
       }
       const headMatch = rawHtml.match(/<head[^>]*>/i);
       document.getElementById("artifact-iframe").srcdoc = headMatch
@@ -1022,7 +1031,11 @@ window.previewHtmlArtifact = function(btn) {
             if (t[i] === "[") { const k = t.indexOf("]", i); if (k !== -1) { deg = t.slice(i + 1, k).trim(); i = k + 1; } }
             let a; [a, i] = texGroup(t, i);
             out += (deg === "3" ? "∛" : deg === "4" ? "∜" : "√") + texWrap(latexToUnicode(a));
-          } else if (/^(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|mathcal|boldsymbol|mathsf|unit|boxed|fbox|mathbb|vec|hat|bar|dot|ddot|overline|tilde)$/.test(cmd)) {
+          } else if (cmd === "boxed" || cmd === "fbox") {
+            let a; [a, i] = texGroup(t, i); out += "**[ " + latexToUnicode(a).trim() + " ]**";
+          } else if (cmd === "overset" || cmd === "stackrel" || cmd === "underset") {
+            let a, b; [a, i] = texGroup(t, i); [b, i] = texGroup(t, i); out += latexToUnicode(b).trim() + " (" + latexToUnicode(a).trim() + ")";
+          } else if (/^(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|mathcal|boldsymbol|mathsf|unit|mathbb|vec|hat|bar|dot|ddot|overline|tilde)$/.test(cmd)) {
             let a; [a, i] = texGroup(t, i); out += latexToUnicode(a);
           } else {
             const sym = LATEX_SYM[cmd] !== undefined ? LATEX_SYM[cmd] : cmd;
@@ -1058,7 +1071,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!str) return "";
       str = str.replace(/^\s*(?:(?:Hello|Hi|Hey|Greetings)[!,\.]?\s*)?(?:I am|I'm|I’m)\s+Daedalus,\s*developed by AstroVectAI,\s*not ChatGPT[\.\!]?\s*(?:How can I help you[^\n\?\!]*[\?\!]?\s*)?(?:---\s*)?/i, "");
       return str.split("\n").map(function(line) {
-        line = line.replace(/\bboxed\(([^()]*)\)/g, "$1");
+        line = line.replace(/\bboxed\(([^()]*)\)/g, "**[ $1 ]**").replace(/【\s*([^【】\n]+?)\s*】/g, "**[ $1 ]**");
         if (!/\\[A-Za-z]+|\\[()\[\]!,;]|\^\{|_\{|\$[^$\n]*[\\^_]|[\w)\]]\^[\w(\-]/.test(line)) return line;
         return line.split(/(`[^`\n]+`)/).map(p => p.startsWith("`") ? p : latexToUnicode(p)).join("");
       }).join("\n").trim();
@@ -1067,7 +1080,8 @@ window.previewHtmlArtifact = function(btn) {
     function formatLinksAndMarkdown(text, isUser) {
       if (!text) return "";
       if (isUser) {
-        return escapeHtml(text.trim()).replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2</a>');
+        return escapeHtml(text.trim()).replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2</a>')
+          .replace(/```[\s\S]*?(?:```|$)/g, function(m) { return '<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;letter-spacing:0">' + m + '</span>'; });
       }
       let t = text.trim();
       const fc = (t.match(/```/g) || []).length;
