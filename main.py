@@ -307,8 +307,15 @@ STEM_DIRECTIVE = (
     "7. Sliders use physically sensible ranges and the unit label the value actually uses (e.g. planet mass in Earth masses 0.1-10, or kg written 1e23-1e26 kg; never a 'kg' label on a unitless scale).\n"
     "8. Three.js: use `import * as THREE from 'three'` in <script type=\"module\"> (an import map is provided), add lights and a camera that looks at visible objects. "
     "Use procedural colors/materials (MeshStandardMaterial with color/emissive), never external texture or sprite URLs.\n"
-    "8b. Never put pointer-events:none on a container that holds buttons or inputs.\n"
+    "8b. Never put pointer-events:none on a container that holds buttons or inputs. Reset restores every parameter and slider to its default.\n"
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
+)
+
+DOUBLE_PENDULUM_NOTE = (
+    "Double pendulum: state (θ1, ω1, θ2, ω2), Δ = θ1 − θ2, D = 2m1 + m2 − m2·cos(2Δ). "
+    "α1 = (−g(2m1+m2)sinθ1 − m2·g·sin(θ1−2θ2) − 2·sinΔ·m2·(ω2²L2 + ω1²L1·cosΔ)) / (L1·D); "
+    "α2 = (2·sinΔ·(ω1²L1(m1+m2) + g(m1+m2)cosθ1 + ω2²L2·m2·cosΔ)) / (L2·D). Integrate all four with classic RK4 at a fixed dt ≤ 0.005 s (several substeps per frame). "
+    "Energy E = ½(m1+m2)L1²ω1² + ½m2L2²ω2² + m2L1L2ω1ω2·cosΔ − (m1+m2)g·L1·cosθ1 − m2·g·L2·cosθ2 (y up, θ from the downward vertical); it must stay nearly constant."
 )
 
 HARD_TASK_CHECK = (
@@ -793,7 +800,8 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                     "(NO `import` statements; `math`, `sqrt`, `sin`, `cos`, `acos`, `asin`, `atan2`, `pi`, `degrees`, `radians`, "
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
                     "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
-                    "Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
+                    "Use every value stated in the question exactly as given (v = 0.995c means v = 0.995*c; never round a speed to c or drop a factor; every distance travelled = v*t uses that v, never c, including the naive/non-relativistic distance). "
+                    "Simplify radicals fully with sym_sqrt (sqrt(396) = 6*sqrt(11)). Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
                     "When exact values are asked (eigenvalues, roots, closed forms, sums), ALSO compute them exactly with the preloaded sympy helpers "
                     "`Matrix, symbols, Rational, solve, roots, nsimplify, summation, limit, factor, simplify, oo, sym_sqrt, sym_pi, sym_integrate, sym_exp` "
                     "(e.g. `Matrix([[2,1],[1,2]]).eigenvals()`; never pass strings to them), and print both exact and decimal values. "
@@ -819,7 +827,8 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
         return (
             "DETERMINISTIC PYTHON SANDBOX RESULT (authoritative and final: every number in your answer must match these values, "
             "rounded to the precision the user asked for, default 4 significant figures; when exact forms are listed and the user asks for exact values, "
-            "state the exact forms (e.g. 2 ± √2) as well as decimals; never redo or adjust this arithmetic yourself):\n" + out
+            "state the exact forms (e.g. 2 ± √2, radicals in simplest form) as well as decimals; never redo or adjust this arithmetic yourself; "
+            "if the user asked to derive or show steps, still write the full derivation):\n" + out
         ) if out else None
     except Exception:
         return None
@@ -1337,6 +1346,11 @@ def _latex_line_filter(seg: str) -> str:
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", out)
 
 
+def bold_boxed_lines(text: str) -> str:
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    return "".join(p if p.startswith("```") else re.sub(r"(?<!\*)\[ ([^\[\]\n]{1,160}) \](?!\*|\()", r"**[ \1 ]**", p) for p in parts)
+
+
 def clean_markdown_and_math(text: str) -> str:
     if not text:
         return ""
@@ -1412,7 +1426,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
             "", cleaned, flags=re.IGNORECASE,
         ).strip()
     cleaned = ensure_code_fences(cleaned)
-    cleaned = clean_markdown_and_math(cleaned)
+    cleaned = bold_boxed_lines(clean_markdown_and_math(cleaned))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
 
@@ -2083,7 +2097,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
                 mt = meta.get("regularMarketTime")
                 when = datetime.fromtimestamp(mt, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if mt else utc_stamp()
                 kind = f"live price as of {when}" if is_open else f"last close (market closed; regular session ended, quote time {when})"
-                value = f"{price:.3f}% yield" if ticker == "^TNX" else f"${price:,.2f} USD"
+                value = f"{price:.3f}% yield" if ticker == "^TNX" else (f"{price:,.2f} index points (an index level, not a dollar price)" if ticker.startswith("^") else f"${price:,.2f} USD")
                 res = f"• VERIFIED MARKET QUOTE — {label} ({ticker}): {value}, {kind} — [Yahoo Finance](https://finance.yahoo.com/quote/{urllib.parse.quote(ticker)})"
                 cache_set(f"stock:{ticker}", res)
                 return res
@@ -2530,11 +2544,26 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             trace_log.append("Senior Architect Protocol")
 
         if live_telemetry:
-            messages.append({"role": "system", "content": live_telemetry})
+            messages.append({"role": "system", "content": live_telemetry + "\nCite each source as a markdown link exactly as given above."})
+            allowed_urls.extend(re.findall(r"\]\((https?://[^\s)]+)\)", live_telemetry))
+        if re.search(r"\bdouble pendulum\b", lowered_text):
+            messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
+        if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
+            messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
+        wants_run = bool(RUN_REQUEST.search(user_text))
+        user_code_run = None
+        if wants_run and re.search(r"```", user_text):
+            user_code_run = await asyncio.to_thread(execute_python_tests_in_sandbox, "", user_text)
+            if user_code_run and user_code_run[0] is not None:
+                messages.append({"role": "system", "content": "SERVER EXECUTION RESULT of the user's code (real output, already run by the server; describe this output, never say you cannot run code):\n" + user_code_run[1][-1200:]})
+        elif wants_run:
+            messages.append({"role": "system", "content": "The user wants the code run: include the complete runnable Python program in one ```python block. The server executes it and appends the real output; never write output, results or timing numbers yourself."})
 
         if complexity == "hard":
             messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
+        if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
+            should_run_rag = False
         if should_run_rag:
             for u in allowed_urls[:2]:
                 page = await fetch_webpage_content(u, max_chars=2000)
@@ -2590,9 +2619,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
             if stem_mode:
-                test_run = await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
+                has_reply_code = bool(re.search(r"```(?:python|py|python3)\b", raw, flags=re.IGNORECASE))
+                test_run = user_code_run if (user_code_run is not None and not has_reply_code) else await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
                 timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
-                if test_run and test_run[0] is False and not timed_out:
+                keep_failure = wants_run and (user_code_run is not None or "deliberate" in lowered_text or "on purpose" in lowered_text)
+                if test_run and test_run[0] is False and not timed_out and not keep_failure:
                     healed = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, f"Executed the Python tests and they FAILED:\n{test_run[1][-800:]}", "")
                     if healed is not raw:
                         retest = await asyncio.to_thread(execute_python_tests_in_sandbox, healed, user_text)
@@ -2615,21 +2646,31 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     out_txt = test_run[1]
                     tests_failed = bool(re.search(r"^FAILED \(|AssertionError|^FAIL: |Traceback \(most recent call last\)", out_txt, flags=re.MULTILINE))
                     had_tests = bool(re.search(r"^Ran \d+ tests?|AssertionError|\bassert", out_txt + "\n" + raw, flags=re.MULTILINE))
+                    had_tests = bool(re.search(r"^Ran \d+ tests?|unittest|\bassert\b|def test_", out_txt + "\n" + raw, flags=re.MULTILINE))
                     if not test_run[0]:
-                        verdict = "code ran; tests FAILED" if had_tests else "code ran; exited with an error"
+                        verdict = "code ran; tests FAILED" if had_tests and tests_failed else "code ran; exited with an error"
                     elif tests_failed:
                         verdict = "code ran; tests FAILED"
                     else:
                         verdict = "code ran; tests PASSED" if had_tests else "code ran successfully"
-                    trace_log.append("Python Tests Failed" if "FAILED" in verdict or "error" in verdict else "Python Tests Executed")
+                    trace_log.append("Python Tests Failed" if "FAILED" in verdict else ("Python Run Errored" if "error" in verdict else ("Python Tests Executed" if had_tests else "Python Run Executed")))
                     raw = apply_measured_runtime(raw, out_txt)
+                    raw = re.sub(r"^[^\n]*\b(?:I(?:'m| am)? (?:unable|not able) to|I can(?:no|')t|I do not have the ability to)\s+(?:execute|run)\b[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
+                    if "FAILED" in verdict and not re.search(r"\bfail", raw.split("**Server execution check")[0], flags=re.IGNORECASE):
+                        raw = raw.rstrip() + "\n\nResult: the tests did not all pass. The server output below shows the failing test."
+                    elif "error" in verdict and not re.search(r"\berror|exception|traceback", raw, flags=re.IGNORECASE):
+                        raw = raw.rstrip() + "\n\nResult: the program raised an error. The server output below shows it."
                     raw = raw.rstrip() + f"\n\n**Server execution check ({verdict}, real output):**\n```text\n{out_txt}\n```"
 
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
+        if "Server execution check" not in raw:
+            raw = re.sub(r"^[^\n]*\b(?:measured|actual|real) (?:runtime|run ?time|time|elapsed)\b[^\n]*\d[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         raw = strip_unverified_links(raw, allowed_urls)
+        for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
+            raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=("who are you" in lowered_text))
         if cache_key and cached is None and final and not is_false_refusal(final):
             response_cache_set(cache_key, raw)
