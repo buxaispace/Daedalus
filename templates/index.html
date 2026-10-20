@@ -636,6 +636,7 @@
           <button type="button" class="artifact-close-btn" id="artifact-close" title="Close (Esc)">Close Preview ×</button>
         </div>
       </div>
+      <div id="artifact-error" style="display:none;padding:6px 12px;font:12px/1.4 ui-monospace,monospace;color:#fca5a5;background:#2a0f12;border-bottom:1px solid #4c1d1d;white-space:pre-wrap"></div>
       <iframe id="artifact-iframe" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" allow="fullscreen; autoplay; gamepad; xr-spatial-tracking"></iframe>
     </div>
   </div>
@@ -756,7 +757,7 @@ window.previewHtmlArtifact = function(btn) {
         canvas:active { cursor: grabbing; }
         :is([id*=hud i],[class*=hud i],[id*=panel i],[class*=panel i],[id*=plot i],[class*=plot i],[id*=chart i],[class*=chart i],[id*=hist i],[class*=hist i],[id*=graph i],[class*=graph i],[id*=controls i],[class*=controls i]) canvas:not(:first-of-type:is([id*=sim i],[id*=main i],[id*=scene i],[id*=world i],[id*=stage i],[id*=game i])):not([id*=sim i]):not([id*=main i]):not([id*=scene i]):not([id*=world i]):not([id*=stage i]):not([id*=game i]),
         canvas:is([id*=plot i],[class*=plot i],[id*=chart i],[class*=chart i],[id*=hist i],[class*=hist i],[id*=graph i],[class*=graph i],[id*=scope i],[id*=trace i],[id*=energy i]) {
-          width: auto !important; height: auto !important; min-width: 260px; min-height: 130px; max-width: 100%; display: block !important; cursor: default;
+          width: auto !important; height: auto !important; min-width: 360px; min-height: 200px; max-width: 100%; display: block !important; cursor: default;
         }
         #__daed_cam_hud {
           display: none !important;
@@ -892,7 +893,10 @@ window.previewHtmlArtifact = function(btn) {
           });
         })();
       <\/script>`;
-      let rawHtml = codeEl.textContent;
+      let rawHtml = codeEl.__fixedHtml || codeEl.textContent;
+      window.__artifactCode = codeEl;
+      const errBox = document.getElementById("artifact-error");
+      if (errBox) { errBox.style.display = "none"; errBox.textContent = ""; }
       if (!/<[a-z!][^>]*>/i.test(rawHtml) && /&lt;[a-z!]/i.test(rawHtml)) {
         const ta = document.createElement("textarea"); ta.innerHTML = rawHtml; rawHtml = ta.value;
       }
@@ -951,12 +955,38 @@ window.previewHtmlArtifact = function(btn) {
           return /^\s*(?:import|export)\s|\bimport\s*\(|\bimport\.meta\b/m.test(body) ? m : "<script" + a + b + ">" + body + "<\/script>";
         });
       }
+      harness = '<script>(function(){var sent=0;function rep(m){if(sent++>2)return;try{parent.postMessage({daedPreviewError:String(m).slice(0,600)},"*");}catch(e){}}window.addEventListener("error",function(e){if(e&&e.message)rep(e.message+(e.lineno?" (line "+e.lineno+")":""));},true);window.addEventListener("unhandledrejection",function(e){rep("Unhandled promise rejection: "+((e.reason&&(e.reason.stack||e.reason.message))||e.reason));});})();<\/script>' + harness;
       const headMatch = rawHtml.match(/<head[^>]*>/i);
       document.getElementById("artifact-iframe").srcdoc = headMatch
         ? rawHtml.replace(headMatch[0], headMatch[0] + harness)
         : harness + rawHtml;
       document.getElementById("artifact-modal").classList.add("open");
     };
+
+    window.addEventListener("message", async function(ev) {
+      const fr = document.getElementById("artifact-iframe");
+      if (!ev.data || !ev.data.daedPreviewError || !fr || ev.source !== fr.contentWindow) return;
+      const codeEl = window.__artifactCode, errBox = document.getElementById("artifact-error");
+      if (!codeEl || !errBox) return;
+      const msg = ev.data.daedPreviewError;
+      errBox.style.display = "block";
+      if (codeEl.__fixTried) { errBox.textContent = "Preview error: " + msg; return; }
+      codeEl.__fixTried = true;
+      errBox.textContent = "Preview error: " + msg + "\nAsking Daedalus to fix it...";
+      try {
+        const r = await fetch("/fix_preview", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify({ code: codeEl.textContent, error: msg }) });
+        const j = await r.json();
+        if (!r.ok || !j.code) throw new Error(j.error || "no fix returned");
+        codeEl.__fixedHtml = j.code;
+        codeEl.textContent = j.code;
+        const btn = codeEl.closest(".code-block-wrap") && codeEl.closest(".code-block-wrap").querySelector("button");
+        window.previewHtmlArtifact(btn || codeEl);
+        const eb = document.getElementById("artifact-error");
+        eb.style.display = "block"; eb.textContent = "Fixed automatically after: " + msg;
+      } catch (e) {
+        errBox.textContent = "Preview error: " + msg + "\nAuto-fix failed: " + (e.message || e);
+      }
+    });
 
     function closeArtifactModal() {
       if (document.fullscreenElement) { document.exitFullscreen().catch(function() {}); }
@@ -1164,6 +1194,8 @@ window.previewHtmlArtifact = function(btn) {
             return '<span class="mover"><span class="mover-t">' + lab.replace(/[ᴬ-ᵂⱽ]/g, function(c) { return back[c] || c; }) + '</span><span>' + op + '</span></span>';
           })
           .replace(/([Σ∑∏])([₀₁₂₃₄₅₆₇₈₉ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼ₊₋₌₍₎]+)(\^∞|[⁰¹²³⁴⁵⁶⁷⁸⁹ⁱⁿᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻ⁺⁻⁼⁽⁾∞]*)/g, function(_, op, lo, hi) { return '<span class="mop"><span class="mop-l">' + hi.replace("^", "") + '</span><span class="mop-s">' + op + '</span><span class="mop-l">' + lo + '</span></span>'; })
+          .replace(/([∫∮Σ∑∏])\(([^()→\s<]{0,16})→([^()\s<]{1,16})\)/g, function(_, op, lo, hi) { return '<span class="mop"><span class="mop-l">' + hi + '</span><span class="mop-s">' + op + '</span><span class="mop-l">' + lo + '</span></span>'; })
+          .replace(/\blim\(([^()\s<]{1,12}→[^()\s<]{1,12})\)/g, function(_, lo) { return '<span class="mop"><span class="mop-l"></span><span>lim</span><span class="mop-l">' + lo + '</span></span>'; })
           .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2}|[A-Za-z\u0370-\u03ff][\u2080-\u209c])_\(([^()\s<]{1,12})\)/g, '$1$2<sub>$3</sub>')
           .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2})_([A-Za-z0-9]{1,3})(?![\w])/g, '$1$2<sub>$3</sub>');
       }).join("");
