@@ -379,6 +379,31 @@ SIM_CONTROLS_NOTE = (
     "Write valid JavaScript only: no TypeScript types, no unclosed template literals, no stray markdown, every brace and parenthesis balanced; declare each variable once. "
     "Pause toggles between Pause and Resume. Size any plot canvas to at least 360x200 CSS px with labelled axes (time in s, energy in J) and a legend."
 )
+OSCILLATOR_REFERENCE = """
+Driven damped oscillator rules and reference structure (adapt, keep it complete and valid JavaScript):
+- Defaults must stay bounded: k = 10 N/m, m = 1 kg (natural frequency w0 = sqrt(k/m) = 3.16 rad/s), default damping c = 0.5 kg/s (never 0 by default),
+  default drive frequency 2.0 rad/s (off resonance), default drive amplitude F0 = 2 N; slider ranges: drive frequency 0.1 to 6 rad/s, damping 0 to 3, amplitude 0 to 10.
+- Equation: x'' = (F0*cos(wd*t) - c*v - k*x) / m, integrated with RK4 at dt = 1/240 s, several substeps per frame.
+- Keep the mass in view: pixels per metre = (canvas width * 0.35) / xMax, where xMax = max(0.2, 1.2 * max |x| seen so far), and clamp the drawn position to the canvas.
+- Plot canvas at least 520x260 CSS px, placed so no control panel covers it. Horizontal axis = time, labelled "t (s)" under the horizontal axis; vertical axis = displacement,
+  labelled "x (m)" beside the vertical axis (never swap them). Auto-scale the y range each frame to +-1.1 * max |x| in the visible window (minimum +-0.05 m)
+  so the curve never leaves the box, and clip drawing to the plot rectangle (ctx.save(); ctx.beginPath(); ctx.rect(...); ctx.clip(); ... ctx.restore()).
+let k = 10, m = 1, c = 0.5, wd = 2.0, F0 = 2, x = 0, v = 0, t = 0, paused = false, hist = [];
+function acc(x, v, t) { return (F0 * Math.cos(wd * t) - c * v - k * x) / m; }
+function rk4(dt) {
+  const a1 = acc(x, v, t), v1 = v;
+  const v2 = v + dt / 2 * a1, a2 = acc(x + dt / 2 * v1, v2, t + dt / 2);
+  const v3 = v + dt / 2 * a2, a3 = acc(x + dt / 2 * v2, v3, t + dt / 2);
+  const v4 = v + dt * a3, a4 = acc(x + dt * v3, v4, t + dt);
+  x += dt / 6 * (v1 + 2 * v2 + 2 * v3 + v4); v += dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4); t += dt;
+}
+function frame() {
+  if (!paused) { for (let i = 0; i < 4; i++) rk4(1 / 240); hist.push([t, x]); while (hist.length && hist[0][0] < t - 10) hist.shift(); }
+  // draw spring and mass with the scale above; draw the plot: horizontal axis t (s) over the last 10 s, vertical axis x (m) auto-scaled
+  requestAnimationFrame(frame);
+}
+Reset: restore every slider and its label to the defaults, x = 0, v = 0, t = 0, hist = [], paused = false.
+"""
 PENDULUM_REFERENCE = """
 Reference structure (adapt, keep it complete and valid JavaScript):
 let L = 1.5, g = 9.81, b = 0, theta0 = 120 * Math.PI / 180, theta = theta0, omega = 0, t = 0, paused = false;
@@ -3454,7 +3479,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
             messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "")})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         wants_run = bool(RUN_REQUEST.search(user_text))
