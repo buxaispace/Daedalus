@@ -4202,6 +4202,32 @@ _HF_GENERIC = set("hugging face huggingface model models good best recommend rec
 _ML_CONTEXT = re.compile(r"\b(?:ml|machine[- ]learning|ai|llms?|language models?|pretrained|pre-trained|transformers?|nlp|embeddings?|fine[- ]?tun\w*|inference|neural|diffusion|vision models?|speech|tts|asr|classifier|open[- ]source models?|open[- ]weights?)\b", re.IGNORECASE)
 
 
+def named_hub_repo_ids(text: str) -> List[str]:
+    """owner/name tokens in a prompt that look like Hub repo IDs. Paths, URLs, file names, dates, fractions and word pairs such as
+    and/or are skipped; existence is still checked live before anything is cited."""
+    t = re.sub(r"(?<=[A-Za-z0-9_.])[\u2010-\u2015\u2212\ufe63\uff0d](?=[A-Za-z0-9_.])", "-", text or "")
+    t = re.sub(r"```[\s\S]*?```|\bhttps?://(?!(?:www\.)?huggingface\.co/)\S+|\bwww\.\S+", " ", t)
+    t = re.sub(r"\bhttps?://(?:www\.)?huggingface\.co/(?:models/)?", " ", t)
+    out: List[str] = []
+    for m in _HF_ID.finditer(t):
+        rid = m.group(1).rstrip(".,;:")
+        owner, name = rid.split("/", 1)
+        before = t[max(0, m.start() - 2): m.start()]
+        if "/" in name or before.endswith(("~", "./", ":/")) or t[m.end(): m.end() + 1] == "/":
+            continue
+        if re.search(r"\.(?:com|org|io|net|py|js|ts|html|md|txt|json|ya?ml|csv|png|jpe?g|pdf|sh|c|h|cpp|rs|go|java|toml|lock)$", rid, re.I):
+            continue
+        if re.fullmatch(r"[\d.]+", owner) or re.fullmatch(r"[\d.]+", name) or owner.lower() in ("and", "or", "w", "src", "lib", "usr", "home", "etc", "var", "tmp", "bin", "app", "static", "templates", "docs", "tests", "test")\
+                or (owner.isalpha() and name.isalpha() and owner.islower() and name.islower() and len(owner) < 4 and len(name) < 4):
+            continue
+        if rid.lower() not in [x.lower() for x in out]:
+            out.append(rid)
+    plain = [r for r in out if re.fullmatch(r"[a-z]+/[a-z]+", r)]
+    if plain and len(plain) == len(out) and not re.search(r"hugging\s?face|\bhf\b|\b(?:models?|repos?|checkpoints?|weights|datasets?|llms?)\b", t, re.IGNORECASE):
+        return []  # only plain word pairs like input/output and no Hub context: not repo IDs
+    return out[:8]
+
+
 def is_resource_question(text: str) -> bool:
     """A request to name real models, repos, datasets or packages. Generic words like "model" only count with machine-learning context,
     so a physics or math "model" never triggers registry lookups."""
@@ -4254,11 +4280,7 @@ async def hf_catalog(text: str) -> str:
 async def hub_repo_sources(user_text: str, hf_block: str, limit: int = 8) -> List[Dict[str, Any]]:
     """Verified Hub repos as citable sources: repo IDs named in the question first, then the live catalog rows. Each source carries the
     repo's own details (task, downloads, likes, license, parameters, library) fetched from huggingface.co/api/models/<id>."""
-    ids: List[str] = []
-    for m in _HF_ID.finditer(re.sub(r"(?<=[A-Za-z0-9_.])[\u2010-\u2015\u2212\ufe63\uff0d](?=[A-Za-z0-9_.])", "-", user_text or "")):
-        rid = m.group(1).rstrip(".")
-        if not re.search(r"\.(?:com|org|io|net|py|js|html|md|txt|json)$", rid, re.I) and rid.lower() not in [i.lower() for i in ids]:
-            ids.append(rid)
+    ids: List[str] = named_hub_repo_ids(user_text)
     for rid in re.findall(r"(?m)^- ([^\s(]+/[^\s(]+) \(task:", hf_block or ""):
         if rid.lower() not in [i.lower() for i in ids]:
             ids.append(rid)
@@ -6317,7 +6339,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return None
 
         t_pre = time.monotonic()
-        resource_q = is_resource_question(user_text) and complexity != "trivial"
+        named_repos = named_hub_repo_ids(user_text)
+        resource_q = (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log),
@@ -6428,7 +6451,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             should_run_rag = False
         cited_sources: List[Dict[str, Any]] = []
         hub_src: List[Dict[str, Any]] = []
-        if hf_block or (resource_q and _HF_ID.search(user_text)):
+        if hf_block or named_repos:
             try:
                 hub_src = await asyncio.wait_for(hub_repo_sources(user_text, hf_block), timeout=6.0)
             except asyncio.TimeoutError:
@@ -6756,6 +6779,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
+        if version == "1.2" and served_models:
+            trace_log.append("Provider: OpenRouter" if served_models[0].startswith("openrouter:") else "Provider: Groq")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
