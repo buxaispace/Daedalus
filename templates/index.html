@@ -701,7 +701,7 @@
       <div class="ld-wrap">
         <h2>FAQ</h2>
         <div class="ld-faq">
-          <details><summary>What is the difference between Daedalus 1.0 and 1.2?</summary><p>1.0 is the fast model, and every account gets it. 1.2 is the stronger reasoning model on Plus and Premium, and it replaces 1.1. It checks its answers against what you asked, test-renders the simulations and games it builds and repairs them when they fail. Premium uses 1.2 for every task except simple greetings.</p></details>
+          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>1.0 is the fast model, and every account gets it. 1.1 is the previous reasoning model on Plus and Premium, still available as its own choice. 1.2 is the newest and default reasoning model on Plus and Premium. It checks its answers against what you asked, test-renders the simulations and games it builds and repairs them when they fail. Premium uses 1.2 for every task except simple greetings.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
@@ -765,7 +765,8 @@
             <button type="button" id="plan-badge">free</button>
             <div id="model-tabs-wrap">
               <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
-              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2" title="Daedalus 1.2 replaces 1.1. Chats and settings saved with 1.1 open in 1.2."></button>
+              <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1"></button>
+              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2"></button>
             </div>
           </div>
           <div class="header-right">
@@ -1582,10 +1583,10 @@ window.previewHtmlArtifact = function(btn) {
     const cashappTagLabel = document.getElementById("cashapp-tag-label"), cashappCodePill = document.getElementById("cashapp-code-pill");
     const cashappPayLink = document.getElementById("cashapp-pay-link"), cashappVerifyBtn = document.getElementById("cashapp-verify-btn");
     const cashappStatusMsg = document.getElementById("cashapp-status-msg");
-    const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1");
+    const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1"), tab11v = document.getElementById("tab-1-1v");
 
     let isRegister = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
-    let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0").replace("daedalus-1.1", "daedalus-1.2"), currentPaymentCode = "", cashappPollTimer = null;
+    let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0"), currentPaymentCode = "", cashappPollTimer = null;
     let activeAbortCtrl = null;
 
     function getToken() { return localStorage.getItem("nebula_token"); }
@@ -1649,8 +1650,12 @@ window.previewHtmlArtifact = function(btn) {
       if (canUploads) {
         tab11.classList.remove("locked");
         tab11.innerHTML = "Daedalus 1.2";
+        tab11v.classList.remove("locked");
+        tab11v.innerHTML = "Daedalus 1.1";
         if (localStorage.getItem("daedalus_manual_choice") === "1.0") {
           selectedModel = "daedalus-1.0";
+        } else if (localStorage.getItem("daedalus_manual_choice") === "1.1") {
+          selectedModel = "daedalus-1.1";
         } else {
           selectedModel = "daedalus-1.2";
         }
@@ -1658,10 +1663,14 @@ window.previewHtmlArtifact = function(btn) {
         selectedModel = "daedalus-1.0";
         tab11.classList.add("locked");
         tab11.innerHTML = "Daedalus 1.2 " + SVG_LOCK;
+        tab11v.classList.add("locked");
+        tab11v.innerHTML = "Daedalus 1.1 " + SVG_LOCK;
       }
 
-      tab11.classList.toggle("active", selectedModel === "daedalus-1.2" && canUploads);
-      tab10.classList.toggle("active", !(selectedModel === "daedalus-1.2" && canUploads));
+      const paidPick = canUploads && (selectedModel === "daedalus-1.2" || selectedModel === "daedalus-1.1");
+      tab11.classList.toggle("active", paidPick && selectedModel === "daedalus-1.2");
+      tab11v.classList.toggle("active", paidPick && selectedModel === "daedalus-1.1");
+      tab10.classList.toggle("active", !paidPick);
 
       const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
       if (userPlan === "premium") {
@@ -1694,6 +1703,16 @@ window.previewHtmlArtifact = function(btn) {
       }
       selectedModel = "daedalus-1.2";
       localStorage.setItem("daedalus_manual_choice", "1.2");
+      applyPlanUI();
+    });
+
+    tab11v.addEventListener("click", () => {
+      if (!canUploads) {
+        openPlansWithUpsell("Unlock Daedalus 1.1, 1.2 & Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
+        return;
+      }
+      selectedModel = "daedalus-1.1";
+      localStorage.setItem("daedalus_manual_choice", "1.1");
       applyPlanUI();
     });
 
@@ -2259,7 +2278,7 @@ window.previewHtmlArtifact = function(btn) {
       var UPDATES_VERSION = "2026-10-v1.2";
       var UPDATES_DATE = "Oct 2026";
       var UPDATES = [
-        ["Daedalus 1.2", "The new reasoning model on Plus and Premium replaces 1.1. It builds a checklist of everything you asked, test-renders the simulations, games and pages it writes and repairs them if they break, and checks that every part of your question is answered."],
+        ["Daedalus 1.2", "The new default reasoning model on Plus and Premium; 1.1 stays available in the picker. It builds a checklist of everything you asked, test-renders the simulations, games and pages it writes and repairs them if they break, and checks that every part of your question is answered."],
         ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium is unlimited."],
         ["Policies and support", "New Terms, Privacy, Refund Policy and Contact pages, linked from the footer and the upgrade screen."],
         ["Polished chat", "A cleaner reading column, composer and code blocks, plus a better layout on phones."],
