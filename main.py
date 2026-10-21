@@ -19,6 +19,7 @@ from email.header import decode_header
 from email.utils import parsedate_to_datetime
 import asyncio
 import subprocess
+import shutil
 import sys
 import tempfile
 import threading
@@ -377,9 +378,11 @@ SIM_CONTROLS_NOTE = (
     "A parameter slider for an initial condition (initial angle, initial position, launch speed) restarts the motion from the current slider values when moved; a slider's input handler only reads its own value into the parameter and updates its label, and never calls the Reset function or writes any slider's value (only the Reset button restores defaults). "
     "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
     "Each slider's value label shows only that slider's own input value (update it in the slider's input handler only, never from the simulation state). "
-    "Write valid JavaScript only: no TypeScript types, no unclosed template literals, no stray markdown, every brace and parenthesis balanced; declare each variable once. "
+    "Write valid JavaScript only: no TypeScript types, no unclosed template literals, no stray markdown, every brace and parenthesis balanced; declare each variable once per scope (never reuse a placeholder name such as _ twice in one destructuring pattern; skip items with holes: const [a, , b] = s). "
     "Pause toggles between Pause and Resume. Plot rules: put each plot in its own panel at least 440 px wide (never inside a narrow control panel), e.g. <canvas id=\"plot\" width=\"440\" height=\"240\" style=\"width:440px;height:240px\">; give each plot canvas width and height attributes of at least 360 and 200 (and the same CSS width and height, with flex-shrink: 0 and no max-width below that), so it really renders at least 360x200 px; "
-    "label both axes with quantity and unit, with at most 6 evenly spaced time ticks so the time axis is never cramped; draw the legend outside the plot rectangle (above it or to its right, inside the canvas margin) so it never overlaps a curve; "
+    "label both axes with quantity and unit, with at most 6 evenly spaced time ticks so the time axis is never cramped; draw the legend outside the plot rectangle (above it or to its right, inside the canvas margin) so it never overlaps a curve, each entry a 14 px swatch with its text starting 6 px after the swatch's right edge (textAlign = 'left', never centred on the swatch); "
+    "fit the main view to the free area: the drawn motion or trajectory must stay inside the region not covered by the control panel or a plot panel (scale to the width left of the plot panel and the height above it), so no path runs under a panel; "
+    "readouts of a result that is only final at the end of a run (range, maximum height, flight time) show the predicted value from launch (integrate the same equations ahead once when the run starts or a slider moves) and switch to the measured value at landing; never show 0 during flight; "
     "for a signed quantity (displacement, velocity, angle) use a symmetric y range [-yMax, yMax] around 0 and draw a zero line, never clip off the negative half."
 )
 OSCILLATOR_REFERENCE = """
@@ -477,16 +480,25 @@ THREE_SCENE_NOTE = (
 SIM_SCENE_NOTE = (
     "2D canvas simulation rules: model the physics in SI units (metres, kilograms, seconds; lengths around 1 m, never pixel values like 200 used as metres with g = 9.81) "
     "and convert to pixels only when drawing, with one separate scale: ppm = 0.45 * Math.min(W, H) / (full reach of the system in metres), the system's centre or pivot placed so the full reach fits on the canvas; "
-    "draw every body (filled circles of radius 8 px or more for bobs and masses, lines for rods); start from a nonzero displaced state (e.g. angles of 2 rad, never all at rest at equilibrium) so motion is visible at once; "
+    "draw every body (filled circles of radius 8 px or more for bobs and masses, lines for rods); start from a nonzero displaced state (e.g. a 2 rad angle for a pendulum, a nonzero displacement or velocity otherwise; never all at rest at equilibrium) so motion is visible at once; "
     "integrate with classic RK4 at a fixed dt of about 0.002 to 0.005 s (several substeps per frame); "
     "keep visible trails for moving bodies: push one trail point per body per animation frame (never per integration substep, so the trail spans about a minute), at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
-    "show a small HUD with SI units (time in s and the main state variables with units) and a conserved-quantity readout such as total energy in J with its relative drift from the start, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); "
-    "start running on load and declare every variable before first use."
+    "show a small HUD, updated every frame, that always has all of: time in s, each main state variable with its unit (for example every angle in degrees, positions in m, speeds in m/s), the conserved quantity (such as total energy in J) and its relative drift from the start in %, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); never drop the state variables or the drift readout; "
+    "start running on load and declare every variable before first use; declare each name once per scope and, in destructuring, skip unused items with holes (const [a, , b] = s) instead of reusing a placeholder such as _ twice."
 )
 SIM_LAYOUT_NOTE = (
     " Layout: the main canvas fills the window (canvas.width = innerWidth, canvas.height = innerHeight, set on load and on resize, and W, H, the pivot and the scale recomputed from them each frame); "
     "never a fixed-size canvas or wrapper such as 800x600 and never a centered fixed box. All sliders, buttons and readouts go in one panel, position: fixed; top: 12px; left: 12px; max-width: 300px; "
     "each plot canvas goes position: fixed; right: 12px; bottom: 12px (never top/left rules that pull it under the panel). Fit the drawing scale to the canvas so the motion or trajectory spans about 80% of the free width and height (scale each axis to its own data range, not a fixed fraction of the smaller side)."
+)
+SIM_LAYOUT_FIXED_NOTE = (
+    " Layout: the user gave a canvas size, so use exactly that size (canvas width and height attributes and the same CSS size), centred in the page, and keep the HUD, caption and controls inside or directly under it; "
+    "fit the drawing scale to that canvas so the motion spans about 80% of it."
+)
+SIM_CHOICE_NOTE = (
+    " Choosing the system: simulate exactly what the user named (a pendulum means one simple pendulum; chaos does not by itself mean a double pendulum). "
+    "When the choice is left open, pick from the full range of mechanics (for example a damped driven oscillator, coupled springs, a projectile with drag, a two-body orbit, elastic collisions of several balls, a simple pendulum) "
+    "rather than defaulting to a double pendulum, choose the one you can model and verify most convincingly, and name it in a visible caption with its governing law."
 )
 DOUBLE_PENDULUM_NOTE = (
     " Double pendulum (standard Lagrangian equations; angles from the downward vertical, y up; use exactly this): "
@@ -496,7 +508,7 @@ DOUBLE_PENDULUM_NOTE = (
     "const a2 = (2 * Math.sin(d) * (w1 * w1 * L1 * (m1 + m2) + g * (m1 + m2) * Math.cos(t1) + w2 * w2 * L2 * m2 * Math.cos(d))) / (L2 * D); return [w1, a1, w2, a2]; } "
     "function rk4(s, h) { const k1 = deriv(s), k2 = deriv(s.map((v, i) => v + h / 2 * k1[i])), k3 = deriv(s.map((v, i) => v + h / 2 * k2[i])), k4 = deriv(s.map((v, i) => v + h * k3[i])); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); } "
     "function energy(s) { const [t1, w1, t2, w2] = s; return 0.5 * (m1 + m2) * L1 * L1 * w1 * w1 + 0.5 * m2 * L2 * L2 * w2 * w2 + m2 * L1 * L2 * w1 * w2 * Math.cos(t1 - t2) - (m1 + m2) * g * L1 * Math.cos(t1) - m2 * g * L2 * Math.cos(t2); } "
-    "Start e.g. at [2.0, 0, 2.0, 0] (and [2.001, 0, 2.0, 0] for a second copy), step with rk4 at h = 0.002 s several times per frame; "
+    "To read only the angles write const [t1, , t2] = s (never const [t1, _, t2, _] = s, a duplicate-name SyntaxError). Start e.g. at [2.0, 0, 2.0, 0] (and [2.001, 0, 2.0, 0] for a second copy), step with rk4 at h = 0.002 s several times per frame; "
     "draw with ppm = 0.45 * Math.min(W, H) / (L1 + L2), pivot at (W / 2, H / 2): x1 = px + L1 * ppm * Math.sin(t1), y1 = py + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2."
 )
 
@@ -1326,6 +1338,12 @@ def validate_html_code_blocks(response_text: str) -> Tuple[bool, Optional[str]]:
         missing = [jid for jid in js_ids if jid not in html_ids]
         if missing:
             return False, f"HTML Block #{idx} JS calls getElementById for IDs missing in HTML: {', '.join(missing[:6])}"
+        for sm in re.finditer(r"<script\b([^>]*)>([\s\S]*?)</script>", block, flags=re.I):
+            if re.search(r"\bsrc\s*=|type\s*=\s*[\"']?(?:module|importmap|text/(?!javascript))", sm.group(1), flags=re.I):
+                continue
+            ln, msg = js_syntax_error(sm.group(2))
+            if msg:
+                return False, f"HTML Block #{idx} script has a JavaScript SyntaxError: {msg[:160]} (script line {ln}: {sm.group(2).split(chr(10))[ln - 1].strip()[:120] if ln else ''})."
     return True, None
 
 
@@ -2128,11 +2146,23 @@ def enforce_stated_identity(final: str, user_text: str) -> str:
 
 def dedupe_derived_lines(text: str) -> str:
     """Drop a later line that only restates a boxed result already given (same boxed value), and exact repeated result lines."""
-    seen_box, seen_line, out = set(), set(), []
+    seen_box, seen_line, out, seen_part = set(), set(), [], set()
     for line in text.split("\n"):
+        if re.match(PART_LABEL_SPLIT, line + "\n"):
+            seen_box = set()
         boxes = [re.sub(r"\s+", " ", b).strip() for b in re.findall(r"\*\*\[\s*(.*?)\s*\]\*\*|\\boxed\{([^\n]*?)\}", line) for b in b if b]
+        if re.match(PART_LABEL_SPLIT, line + "\n"):
+            lab = re.search(r"\(?([a-h1-9])\)", line).group(1)
+            if boxes and all((lab, b) in seen_part for b in boxes):
+                continue
+            seen_part.update((lab, b) for b in boxes)
+            seen_box.update(boxes)
+            out.append(line)
+            continue
         key = re.sub(r"[\s*•\-–]+", " ", line).strip().lower()
-        if boxes and all(b in seen_box for b in boxes) or (key and len(key) > 12 and key in seen_line and re.search(r"[=≈→]|\*\*\[", line)):
+        box_only = bool(boxes) and bool(re.fullmatch(r"\s*(?:[•\-*]\s+)?(?:\$\$)?\s*(?:\*\*\[[^\n]*?\]\*\*|\\boxed\{[^\n]*\})\s*(?:\$\$)?\s*", line))
+        in_list = box_only and bool(out) and bool(re.fullmatch(r"\s*(?:[•\-*]\s+)?(?:\$\$)?\s*(?:\*\*\[[^\n]*?\]\*\*|\\boxed\{[^\n]*\})\s*(?:\$\$)?\s*", out[-1]))
+        if boxes and not in_list and all(b in seen_box for b in boxes) or (key and len(key) > 12 and key in seen_line and re.search(r"[=≈→]|\*\*\[", line)):
             continue
         seen_box.update(boxes)
         if key:
@@ -2186,6 +2216,34 @@ def fix_live_stamps(text: str, telemetry: str) -> str:
     return re.sub(pat, sub, text)
 
 
+PART_LABEL_SPLIT = r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:#+[ \t]*)?(?:\*\*)?(?:Part[ \t]+)?\(?(?:[a-h]|[1-9])\)(?:\*\*)?[ \t:.])"
+
+
+def requested_parts(user_text: str) -> List[Tuple[str, str]]:
+    """Labelled parts the user asked for, as (label, its text): (a) ... (b) ... or 1) ... 2) ..., in order; [] when fewer than two."""
+    t = user_text or ""
+    for pat in (r"(?<![\w(])\(([a-h])\)\s", r"(?<![\w(])\(([1-9])\)\s", r"(?m)^\s*([1-9])[.)]\s"):
+        ms = list(re.finditer(pat, t))
+        labels = [m.group(1) for m in ms]
+        if len(ms) >= 2 and labels == sorted(set(labels), key=labels.index) and labels[0] in ("a", "1"):
+            out = []
+            for i, m in enumerate(ms):
+                end = ms[i + 1].start() if i + 1 < len(ms) else len(t)
+                out.append((m.group(1), t[m.end():end].strip()[:300]))
+            return out
+    return []
+
+
+def missing_parts(user_text: str, reply: str) -> List[Tuple[str, str]]:
+    """Requested parts whose label never appears in the reply (as (e), e), **(e)** or Part e), outside code blocks."""
+    parts = requested_parts(user_text)
+    if not parts:
+        return []
+    prose = re.sub(r"```[\s\S]*?```", "", reply or "")
+    found = lambda lab: re.search(r"(?<![\w(])\(" + lab + r"\)|^[ \t]*(?:[-•*][ \t]+)?(?:#+[ \t]*)?(?:\*\*)?(?:Part[ \t]+)?" + lab + r"[).:](?:\*\*)?\s", prose, flags=re.I | re.M)
+    return [p for p in parts if not found(p[0])]
+
+
 def polish_math(text: str) -> str:
     """Outside code: drop a stray '=' after an implication arrow, write a unit after its expression (12.00(1 - e^{-t/RC}) V),
     and keep only the last \\boxed{} of an identity that is boxed more than once."""
@@ -2198,11 +2256,14 @@ def polish_math(text: str) -> str:
         unit = r"(k?V|m?A|mJ|J|C|μ?F|Ω|W|N|m/s|s|m)"
         seg = re.sub(r"(\d+(?:\.\d+)?)\s*\\?(?:,|\s)?\s*(?:\\(?:mathrm|text)\{)?" + unit + r"\}?\s*\\?(?:left)?\(\s*1\s*[-−]\s*(?:\\?exp\s*\\?(?:left)?\(\s*([^()]*?)\s*\\?(?:right)?\)|e\^\{([^{}]*)\})\s*\\?(?:right)?\)",
                      lambda m: f"{m.group(1)}(1 - e^{{{(m.group(3) or m.group(4)).strip()}}}) {m.group(2)}", seg)
-        boxes = re.findall(r"\\boxed\{([^\n]*?)\}(?=[^}]*$)", seg, flags=re.M)
-        for b in {b for b in boxes if boxes.count(b) > 1}:
-            key = "\\boxed{" + b + "}"
-            for _ in range(boxes.count(b) - 1):
-                seg = seg.replace(key, b, 1)
+        def unbox_repeats(chunk: str) -> str:
+            boxes = re.findall(r"\\boxed\{([^\n]*?)\}(?=[^}]*$)", chunk, flags=re.M)
+            for b in {b for b in boxes if boxes.count(b) > 1 and ("=" in b or len(re.sub(r"\s+", "", b)) > 12)}:
+                key = "\\boxed{" + b + "}"
+                for _ in range(boxes.count(b) - 1):
+                    chunk = chunk.replace(key, b, 1)
+            return chunk
+        seg = "".join(unbox_repeats(c) for c in re.split(PART_LABEL_SPLIT, seg))
         if re.search(r"\binduction\b", seg, flags=re.I):
             bx = list(re.finditer(r"\\boxed\{([^\n]*?)\}(?=[^}]*$)", seg, flags=re.M))
             if len(bx) > 1:
@@ -2226,16 +2287,148 @@ _JS_DECL_LINE = re.compile(r"(?m)^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]
 _JS_DECL_BARE = re.compile(r"((?:^|,)[ \t]*[A-Za-z_$][\w$]*)[ \t]*(\[\]|\{\})(?=[ \t]*(?:,|$))")
 
 
+def _js_bracket_end(code: str, i: int) -> int:
+    """Index of the bracket closing code[i] ('[' or '{'), skipping strings; -1 if not found within 600 chars."""
+    pairs, depth, q, esc = {"[": "]", "{": "}", "(": ")"}, [], None, False
+    for j in range(i, min(len(code), i + 600)):
+        c = code[j]
+        if esc:
+            esc = False
+        elif q:
+            if c == "\\":
+                esc = True
+            elif c == q:
+                q = None
+        elif c in "'\"`":
+            q = c
+        elif c in pairs:
+            depth.append(pairs[c])
+        elif depth and c == depth[-1]:
+            depth.pop()
+            if not depth:
+                return j
+    return -1
+
+
+def _js_pattern_names(pat: str) -> List[Tuple[int, int, str]]:
+    """Binding identifiers in a destructuring pattern (keys before ':' and default values after '=' are not bindings)."""
+    out = []
+    for m in re.finditer(r"(?<![\w$])(?:(?<=\.\.\.)|(?<!\.))[A-Za-z_$][\w$]*", pat):
+        before = pat[:m.start()].rstrip()
+        if pat[m.end():].lstrip().startswith(":") or re.search(r"=[^,\[\]{}]*$", before):
+            continue
+        out.append((m.start(), m.end(), m.group(0)))
+    return out
+
+
+def dedupe_js_destructuring(code: str) -> str:
+    """const [t1, _, t2, _] = s is a SyntaxError (duplicate identifier '_'): later repeats get unique names (_1, _2 / x_2)."""
+    out, pos = [], 0
+    for m in re.finditer(r"\b(?:const|let|var)\s*(?=[\[{])", code or ""):
+        start = m.end()
+        if start < pos:
+            continue
+        end = _js_bracket_end(code, start)
+        if end < 0 or not re.match(r"\s*=(?!=)", code[end + 1:end + 4]):
+            continue
+        pat = code[start:end + 1]
+        seen, edits = {}, []
+        for a, b, name in _js_pattern_names(pat):
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                k = seen[name] - 1
+                new = (name + str(k)) if name.strip("_") == "" else f"{name}_{k + 1}"
+                while re.search(r"(?<![\w$])" + re.escape(new) + r"(?![\w$])", code) or new in (e[2] for e in edits):
+                    k += 1
+                    new = (name + str(k)) if name.strip("_") == "" else f"{name}_{k + 1}"
+                edits.append((a, b, new))
+        if edits:
+            for a, b, new in reversed(edits):
+                pat = pat[:a] + new + pat[b:]
+            out.append(code[pos:start] + pat)
+            pos = end + 1
+    out.append((code or "")[pos:])
+    return "".join(out)
+
+
+_NODE_BIN = shutil.which("node")
+_NODE_SYNTAX_JS = (
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{new (require('vm').Script)(s,{filename:'c.js'});}"
+    "catch(e){const m=/c\\.js:(\\d+)/.exec(e.stack||'');process.stdout.write((m?m[1]:'0')+'\\t'+e.message);}});"
+)
+
+
+def js_syntax_error(code: str) -> Tuple[int, str]:
+    """(line, message) of the first JavaScript SyntaxError, via node when it is installed; (0, '') otherwise or when the code parses."""
+    if not _NODE_BIN or not code.strip():
+        return 0, ""
+    try:
+        r = subprocess.run([_NODE_BIN, "-e", _NODE_SYNTAX_JS], input=code, capture_output=True, text=True, timeout=3)
+        if "\t" not in r.stdout:
+            return 0, ""
+        ln, msg = r.stdout.split("\t", 1)
+        return int(ln or 0), msg
+    except Exception:
+        return 0, ""
+
+
+def fix_js_error_line(code: str, line: int, msg: str) -> str:
+    """Line-level fix for the common declaration SyntaxErrors a parser reports; returns the code unchanged if none applies."""
+    lines = code.split("\n")
+    if not (1 <= line <= len(lines)):
+        return code
+    s = lines[line - 1]
+    dup = re.match(r"Identifier '([\w$]+)' has already been declared", msg)
+    if dup:
+        name = dup.group(1)
+        fixed = dedupe_js_destructuring(s)
+        if fixed == s:
+            fixed = re.sub(r"^(\s*)(?:let|const|var)\s+(" + re.escape(name) + r"\s*=(?!=))", r"\1\2", s, count=1)
+            if fixed != s:
+                for k in range(line - 2, -1, -1):
+                    prev = re.sub(r"^(\s*)const(\s+" + re.escape(name) + r"\s*=)", r"\1let\2", lines[k], count=1)
+                    if prev != lines[k]:
+                        lines[k] = prev
+                        break
+            else:
+                fixed = re.sub(r"^(\s*)(?:function\s+)(" + re.escape(name) + r")\b", lambda m: m.group(1) + "function " + name + "_2", s, count=1)
+        lines[line - 1] = fixed
+    elif "Missing initializer in const declaration" in msg:
+        lines[line - 1] = re.sub(r"\bconst\b", "let", s, count=1) if not re.search(r"\bconst\s*[\[{]", s) else s
+    elif "Missing initializer in destructuring declaration" in msg:
+        lines[line - 1] = re.sub(r"\b(?:const|let|var)\s+([\[{][^=;]*[\]}])\s*;", r"let \1 = [];", s, count=1)
+    return "\n".join(lines)
+
+
 def repair_js_declarations(code: str) -> str:
-    """Repairs a declaration list item written without its '=' (const a = [], b[]; -> b = []), a model typo
-    that is a SyntaxError ("Missing initializer") and would stop the whole script before the preview runs."""
+    """Repairs declaration typos that are SyntaxErrors and would stop the whole script before the preview runs:
+    a list item without its '=' (const a = [], b[]; -> b = []), duplicate names in a destructuring pattern
+    (const [a, _, b, _] = s -> _1), and, when node is available, any parser-reported redeclaration or missing initializer."""
     def fix(m):
         return m.group(1) + _JS_DECL_BARE.sub(lambda k: k.group(1) + " = " + k.group(2), m.group(2))
-    return _JS_DECL_LINE.sub(fix, code or "")
+    code = dedupe_js_destructuring(_JS_DECL_LINE.sub(fix, code or ""))
+    return code
+
+
+def repair_js_in_html(block: str) -> str:
+    """Applies repair_js_declarations to each inline script of an HTML block, then up to 4 parser-guided line fixes per script."""
+    def one(m):
+        body = repair_js_declarations(m.group(2))
+        if not re.search(r"\bsrc\s*=|type\s*=\s*[\"']?(?:module|importmap|text/(?!javascript))", m.group(1), flags=re.I):
+            for _ in range(4):
+                ln, msg = js_syntax_error(body)
+                if not msg:
+                    break
+                new = fix_js_error_line(body, ln, msg)
+                if new == body:
+                    break
+                body = new
+        return m.group(1) + body + m.group(3)
+    return re.sub(r"(<script\b[^>]*>)([\s\S]*?)(</script>)", one, block, flags=re.I)
 
 
 def repair_html_code_blocks(text: str) -> str:
-    return re.sub(r"(```html[^\n]*\n)([\s\S]*?)(```)", lambda m: m.group(1) + repair_js_declarations(m.group(2)) + m.group(3), text or "", flags=re.IGNORECASE)
+    return re.sub(r"(```html[^\n]*\n)([\s\S]*?)(```)", lambda m: m.group(1) + repair_js_in_html(m.group(2)) + m.group(3), text or "", flags=re.IGNORECASE)
 
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
@@ -2281,6 +2474,8 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     def drop_repeat_boxes(x: str) -> str:
         seen_b, keep_b = set(), []
         for l in x.split("\n"):
+            if re.match(PART_LABEL_SPLIT, l + "\n") and not re.fullmatch(r"\s*(?:[•\-*]\s+)?\*\*\[[^\n]*", l):
+                seen_b = set()
             m = re.findall(r"\*\*\[ ([^\[\]\n]{1,120}) \]\*\*", l)
             key = tuple(re.sub(r"\s+", "", v) for v in m)
             if m and re.fullmatch(r"\s*(?:[•\-*]\s+)?(?:\*\*[^*\n]{0,60}\*\*:?\s*)?(?:\*\*\[[^\n]*?\]\*\*[\s,;]*)+", l):
@@ -2804,8 +2999,55 @@ def execute_python_tests_in_sandbox(response_text: str, user_text: str = "") -> 
             return False, f"Sandbox error: {type(e).__name__}"
 
 
+def apply_search_replace(draft: str, patch: str) -> Optional[str]:
+    """Applies <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks; None when there are none or any SEARCH text is not found exactly once."""
+    blocks = re.findall(r"<{5,}\s*SEARCH[ \t]*\n([\s\S]*?)\n={5,}[ \t]*\n([\s\S]*?)\n?>{5,}\s*REPLACE", patch or "")
+    if not blocks:
+        return None
+    out = draft
+    for old, new in blocks:
+        if not old.strip():
+            return None
+        if out.count(old) != 1:
+            stripped = "\n".join(l.rstrip() for l in old.split("\n"))
+            if "\n".join(l.rstrip() for l in out.split("\n")).count(stripped) != 1:
+                return None
+            out = "\n".join(l.rstrip() for l in out.split("\n"))
+            old = stripped
+        out = out.replace(old, new, 1)
+    return out
+
+
+def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str) -> Optional[str]:
+    """Fast heal for a code reply: the model returns only search/replace edits for the reported problem instead of rewriting
+    the whole file (a fraction of the output tokens and time). None when the patch does not apply or the problem remains."""
+    try:
+        msgs = [
+            {"role": "system", "content": (
+                f"You repair a code reply with minimal edits. Problem found by the server's checks: {audit_reason}\n"
+                "Fix that problem (and any line that would stop the script from running) and keep everything else unchanged. "
+                "Output only edit blocks, each exactly:\n<<<<<<< SEARCH\n(one or more complete lines copied exactly from the draft, unique in it)\n=======\n(replacement lines)\n>>>>>>> REPLACE\n"
+                "No other text.")},
+            {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nDraft:\n{draft_reply[:24000]}"},
+        ]
+        patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
+        healed = apply_search_replace(draft_reply, patch)
+        if not healed or healed == draft_reply:
+            return None
+        healed = repair_html_code_blocks(healed)
+        return None if needs_self_audit(healed, True)[0] else healed
+    except Exception:
+        return None
+
+
 def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason: str, telemetry_context: str = "") -> str:
-    """Auto-heal pass on the strongest model at medium effort; the failover cascade drops to qwen/20b if 120B is saturated."""
+    """Auto-heal pass on the strongest model at medium effort; the failover cascade drops to qwen/20b if 120B is saturated.
+    A complete HTML reply with a localized problem is first healed with a small search/replace patch; the full rewrite runs only if that fails."""
+    if re.search(r"```html[\s\S]*</html>\s*```", draft_reply or "", flags=re.I) and not audit_reason.startswith(("Unclosed code fence", "HTML Block")) or re.match(r"HTML Block #\d+ (?:JS calls getElementById|script has a JavaScript SyntaxError)", audit_reason or ""):
+        patched = run_patch_heal_pass(user_text, draft_reply, audit_reason)
+        if patched:
+            print("[heal] patch pass applied", flush=True)
+            return patched
     try:
         msgs = [
             {
@@ -2817,7 +3059,7 @@ def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason:
                     "replace all TODO placeholders with complete code, and output the complete working response."
                 ),
             },
-            {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nBroken Draft:\n{draft_reply[:10000]}"},
+            {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nBroken Draft:\n{draft_reply[:24000]}"},
         ]
         audited = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.14, max_tokens=16384, reasoning_effort="medium")
         return audited if audited and len(audited) >= len(draft_reply) * 0.65 else draft_reply
@@ -4650,7 +4892,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
             messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + SIM_LAYOUT_NOTE + ("" if re.search(r"\bdouble pendulum\b", lowered_text) else " If you choose a double pendulum:" + DOUBLE_PENDULUM_NOTE)})
+            layout = SIM_LAYOUT_FIXED_NOTE if re.search(r"\b\d{3,4}\s*[x×]\s*\d{3,4}\b", lowered_text) else SIM_LAYOUT_NOTE
+            if re.search(r"\bdouble pendulum\b", lowered_text):
+                choice = ""
+            elif re.search(r"\bpendulum|\bchao", lowered_text):
+                choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
+            else:
+                choice = SIM_CHOICE_NOTE
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
             messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -4768,7 +5017,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             )
             stage_times["main"] = round(time.monotonic() - t_main, 2)
             prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
-            if re.search(r"\b(?:derive|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
+            if re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
                 try:
                     redo = await asyncio.wait_for(asyncio.to_thread(
                         call_llm_with_failover, MODEL_PAID,
@@ -4797,6 +5046,22 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 if cont and cont.strip() and not redundant and head not in re.sub(r"\s+", " ", raw):
                     raw = raw.rstrip() + "\n" + cont.lstrip()
 
+            except Exception:
+                pass
+
+        gaps = missing_parts(user_text, raw) if cached is None and "```" not in raw else []
+        if gaps and time.monotonic() - t_start < 20.0:
+            try:
+                t_gap = time.monotonic()
+                ask = "Your answer skipped these requested parts: " + "; ".join(f"({l}) {q}" for l, q in gaps) + ". Answer only these parts now, in the same format as the others (label each with its letter or number, derive it if asked, box its result if boxing was asked). No preamble, no repetition of other parts."
+                more = await asyncio.wait_for(asyncio.to_thread(
+                    call_llm_with_failover, MODEL_PAID, messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
+                    temperature, min(max_out, 2048), False, "low",
+                ), timeout=max(3.0, 26.0 - (time.monotonic() - t_start)))
+                if more and more.strip() and len(missing_parts(user_text, raw + "\n" + more)) < len(gaps):
+                    raw = raw.rstrip() + "\n\n" + more.strip()
+                    trace_log.append("Missing Part Pass")
+                stage_times["parts"] = round(time.monotonic() - t_gap, 2)
             except Exception:
                 pass
 

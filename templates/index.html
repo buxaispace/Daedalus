@@ -1097,11 +1097,82 @@ window.previewHtmlArtifact = function(btn) {
       if (syntaxErr) handlePreviewError(syntaxErr);
     };
 
+    function jsBracketEnd(code, i) {
+      const pairs = {"[": "]", "{": "}", "(": ")"}, depth = []; let q = null, esc = false;
+      for (let j = i; j < Math.min(code.length, i + 600); j++) {
+        const c = code[j];
+        if (esc) esc = false;
+        else if (q) { if (c === "\\") esc = true; else if (c === q) q = null; }
+        else if (c === "'" || c === '"' || c === "`") q = c;
+        else if (pairs[c]) depth.push(pairs[c]);
+        else if (depth.length && c === depth[depth.length - 1]) { depth.pop(); if (!depth.length) return j; }
+      }
+      return -1;
+    }
+    function dedupeDestructuring(code) {
+      let out = "", pos = 0; const re = /\b(?:const|let|var)\s*(?=[\[{])/g; let m;
+      while ((m = re.exec(code))) {
+        const start = m.index + m[0].length;
+        if (start < pos) continue;
+        const end = jsBracketEnd(code, start);
+        if (end < 0 || !/^\s*=(?!=)/.test(code.slice(end + 1, end + 4))) continue;
+        let pat = code.slice(start, end + 1); const seen = {}, edits = [], nre = /(?<![\w$])(?:(?<=\.\.\.)|(?<!\.))[A-Za-z_$][\w$]*/g; let n;
+        while ((n = nre.exec(pat))) {
+          const before = pat.slice(0, n.index).trimEnd();
+          if (/^\s*:/.test(pat.slice(n.index + n[0].length)) || /=[^,\[\]{}]*$/.test(before)) continue;
+          const name = n[0]; seen[name] = (seen[name] || 0) + 1;
+          if (seen[name] > 1) {
+            let k = seen[name] - 1, nm = () => (/^_+$/.test(name) ? name + k : name + "_" + (k + 1)), nw = nm();
+            while (new RegExp("(?<![\\w$])" + nw.replace(/\$/g, "\\$") + "(?![\\w$])").test(code) || edits.some(e => e[2] === nw)) { k++; nw = nm(); }
+            edits.push([n.index, n.index + name.length, nw]);
+          }
+        }
+        if (edits.length) {
+          for (let e = edits.length - 1; e >= 0; e--) pat = pat.slice(0, edits[e][0]) + edits[e][2] + pat.slice(edits[e][1]);
+          out += code.slice(pos, start) + pat; pos = end + 1;
+        }
+      }
+      return out + code.slice(pos);
+    }
+    function scriptSyntaxError(body) {
+      try { new Function(body); return null; }
+      catch (e) {
+        if (!(e instanceof SyntaxError)) return null;
+        const lines = body.split("\n");
+        for (let i = 1; i <= lines.length; i++) { try { new Function(lines.slice(0, i).join("\n")); } catch (x) { if (x.message === e.message) return {line: i, message: e.message}; } }
+        return {line: 0, message: e.message};
+      }
+    }
+    function fixScriptErrorLine(body, err) {
+      const lines = body.split("\n"), i = err.line - 1;
+      if (i < 0 || i >= lines.length) return body;
+      const s = lines[i], dup = /Identifier '([\w$]+)' has already been declared/.exec(err.message);
+      if (dup) {
+        const name = dup[1].replace(/\$/g, "\\$");
+        let f = dedupeDestructuring(s);
+        if (f === s) {
+          f = s.replace(new RegExp("^(\\s*)(?:let|const|var)\\s+(" + name + "\\s*=(?!=))"), "$1$2");
+          if (f !== s) {
+            for (let k = i - 1; k >= 0; k--) { const p = lines[k].replace(new RegExp("^(\\s*)const(\\s+" + name + "\\s*=)"), "$1let$2"); if (p !== lines[k]) { lines[k] = p; break; } }
+          } else f = s.replace(new RegExp("^(\\s*)function\\s+(" + name + ")\\b"), "$1function $2_2");
+        }
+        lines[i] = f;
+      } else if (/Missing initializer in const declaration/.test(err.message) && !/\bconst\s*[\[{]/.test(s)) {
+        lines[i] = s.replace(/\bconst\b/, "let");
+      }
+      return lines.join("\n");
+    }
     function repairPreviewScripts(html) {
       return html.replace(/(<script\b(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi, function(m, open, body, close) {
-        const fixed = body.replace(/^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([^\n;]*)/gm, function(d, kw, list) {
+        let fixed = dedupeDestructuring(body.replace(/^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([^\n;]*)/gm, function(d, kw, list) {
           return kw + list.replace(/((?:^|,)[ \t]*[A-Za-z_$][\w$]*)[ \t]*(\[\]|\{\})(?=[ \t]*(?:,|$))/g, "$1 = $2");
-        });
+        }));
+        if (!/type=["']?(?:module|importmap)/i.test(open) && !/^\s*(?:import|export)\s|\bimport\s*\(|\bimport\.meta\b/m.test(fixed)) {
+          for (let t = 0; t < 4; t++) {
+            const err = scriptSyntaxError(fixed); if (!err || !err.line) break;
+            const nx = fixScriptErrorLine(fixed, err); if (nx === fixed) break; fixed = nx;
+          }
+        }
         return open + fixed + close;
       });
     }
