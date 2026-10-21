@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import hashlib
+import hmac
 from collections import OrderedDict
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -1342,6 +1343,7 @@ class User(Base):
     email_verified = Column(Boolean, default=False)
     verify_token = Column(String(100), nullable=True)
     stripe_customer_id = Column(String(100), nullable=True)
+    stripe_subscription_id = Column(String(100), nullable=True)
     memory = Column(Text, nullable=True)
     payment_code = Column(String(100), nullable=True)
     pending_plan = Column(String(50), nullable=True)
@@ -1383,6 +1385,7 @@ def on_startup():
                 ("users", "payment_code", "VARCHAR(100)"),
                 ("users", "pending_plan", "VARCHAR(50)"),
                 ("users", "plan_expires_at", "TIMESTAMP"),
+                ("users", "stripe_subscription_id", "VARCHAR(100)"),
                 ("conversations", "chat_memory", "TEXT"),
             ]
             for tbl, col, ctype in migrations:
@@ -2847,6 +2850,8 @@ def user_public(user: User) -> dict:
         "upgrade_to_premium_price": 4 if is_active_plus else 8,
         "email_verified": bool(user.email_verified),
         "can_images": can_use_uploads(plan),
+        "mcp_enabled": mcp_allowed(user),
+        "stripe_enabled": stripe_enabled(),
         "default_model": public_model_slug(resolve_model_for_user(plan)),
         "can_switch_models": plan in ("plus", "premium"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
@@ -3506,6 +3511,790 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     return unique[:max_sources]
 
 
+# ---------------------------------------------------------------------------
+# MCP (Model Context Protocol) client: Connect Apps
+# Remote servers over Streamable HTTP with legacy HTTP+SSE fallback, OAuth 2.1
+# (PKCE, RFC 9728 / RFC 8414 discovery, RFC 7591 dynamic registration) or a
+# pasted API key. Premium tier only, behind MCP_ENABLED.
+# ---------------------------------------------------------------------------
+MCP_ENABLED = os.getenv("MCP_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+MCP_TIERS = {t.strip().lower() for t in os.getenv("MCP_TIERS", "premium").split(",") if t.strip()}
+MCP_PROTOCOL_VERSION = "2025-06-18"
+MCP_MAX_TOOL_ROUNDS = 3
+MCP_MAX_TOOLS_PER_MESSAGE = 4
+MCP_DESC_CAP = 160
+MCP_PARAM_DESC_CAP = 60
+MCP_RESULT_CAP = 1800
+MCP_TIMEOUT = 20.0
+MCP_DESTRUCTIVE_VERBS = {
+    "send", "delete", "remove", "create", "pay", "post", "write", "update", "insert", "put", "publish", "transfer",
+    "purchase", "buy", "charge", "drop", "edit", "modify", "submit", "upload", "invite", "commit", "merge", "push",
+    "deploy", "cancel", "refund", "archive", "move", "rename", "set", "add", "assign", "close", "reply", "comment",
+    "email", "message", "tweet", "share", "revoke", "destroy", "trash", "approve", "execute", "run",
+    "advance", "manage", "capture", "void", "finalize", "pause", "resume", "attach", "detach", "payout",
+}
+MCP_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "what", "which", "when", "where", "how", "who", "are", "was",
+    "were", "you", "your", "can", "could", "would", "should", "please", "about", "into", "over", "use", "using",
+    "tell", "give", "show", "get", "make", "all", "any", "some", "one", "two", "has", "have", "had", "not", "but",
+    "its", "our", "out", "via", "per", "let", "me", "my", "is", "it", "of", "to", "in", "on", "a", "an", "or", "be",
+    "do", "does", "did", "i", "we", "us", "list", "find",
+}
+
+# Catalog of hosted remote MCP servers. Each endpoint was probed on 2026-10-20:
+# OAuth ones answered 401 with RFC 9728 metadata; "none" ones answered initialize without auth.
+MCP_CATALOG: List[Dict[str, Any]] = [
+    {"slug": "github", "name": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "auth": "key", "color": "#24292f",
+     "desc": "Repositories, issues, pull requests and code search.",
+     "key_help": "GitHub's OAuth server has no dynamic client registration, so paste a fine-grained personal access token."},
+    {"slug": "notion", "name": "Notion", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "color": "#111111",
+     "desc": "Search and read pages and databases in your workspace."},
+    {"slug": "linear", "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "color": "#5e6ad2",
+     "desc": "Issues, projects and cycles from Linear."},
+    {"slug": "sentry", "name": "Sentry", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "color": "#362d59",
+     "desc": "Errors, issues and releases from Sentry."},
+    {"slug": "atlassian", "name": "Atlassian", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "color": "#0052cc",
+     "desc": "Jira issues and Confluence pages."},
+    {"slug": "stripe", "name": "Stripe", "url": "https://mcp.stripe.com", "auth": "oauth", "color": "#635bff",
+     "desc": "Customers, payments and invoices (restricted key recommended).",
+     "key_help": "You can also paste a Stripe restricted API key (rk_...)."},
+    {"slug": "huggingface", "name": "Hugging Face", "url": "https://huggingface.co/mcp", "auth": "none", "color": "#ff9d00",
+     "desc": "Search models, datasets, Spaces and papers."},
+    {"slug": "deepwiki", "name": "DeepWiki", "url": "https://mcp.deepwiki.com/mcp", "auth": "none", "color": "#111318",
+     "desc": "Ask questions about any public GitHub repository."},
+    {"slug": "context7", "name": "Context7", "url": "https://mcp.context7.com/mcp", "auth": "none", "color": "#16a34a",
+     "desc": "Up-to-date library and framework documentation."},
+]
+MCP_CATALOG_BY_SLUG = {c["slug"]: c for c in MCP_CATALOG}
+
+
+class McpConnection(Base):
+    __tablename__ = "mcp_connections"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    slug = Column(String(64), nullable=False)
+    name = Column(String(120), nullable=False)
+    url = Column(String(500), nullable=False)
+    transport = Column(String(16), nullable=False, default="auto")
+    auth_type = Column(String(16), nullable=False, default="none")
+    header_name = Column(String(100), nullable=True)
+    secret_enc = Column(Text, nullable=True)
+    disabled_tools = Column(Text, nullable=True)
+    tools_cache = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def mcp_allowed(user: "User") -> bool:
+    return MCP_ENABLED and (user.plan or "free").lower() in MCP_TIERS
+
+
+def _mcp_require(user: "User") -> None:
+    if not mcp_allowed(user):
+        raise HTTPException(status_code=403, detail="Connect Apps is available on the Premium plan.")
+
+
+def _mcp_fernet():
+    from cryptography.fernet import Fernet
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256((SECRET_KEY + "|mcp-secrets").encode()).digest()))
+
+
+def mcp_encrypt(obj: Dict[str, Any]) -> str:
+    return _mcp_fernet().encrypt(json.dumps(obj).encode()).decode()
+
+
+def mcp_decrypt(blob: Optional[str]) -> Dict[str, Any]:
+    if not blob:
+        return {}
+    try:
+        return json.loads(_mcp_fernet().decrypt(blob.encode()).decode())
+    except Exception:
+        return {}
+
+
+class McpError(Exception):
+    def __init__(self, msg: str, status: int = 0, www_auth: str = ""):
+        super().__init__(msg)
+        self.status = status
+        self.www_auth = www_auth
+
+
+def _mcp_validate_url(url: str) -> str:
+    u = (url or "").strip()
+    p = urllib.parse.urlparse(u)
+    if p.scheme not in ("https", "http") or not p.netloc:
+        raise HTTPException(status_code=400, detail="Enter a full https:// MCP server URL.")
+    host = (p.hostname or "").lower()
+    local = host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host.startswith("10.") or host.startswith("192.168.") or host.startswith("169.254.")
+    if local and os.getenv("MCP_ALLOW_LOCAL", "0") != "1":
+        raise HTTPException(status_code=400, detail="Local and private network addresses are not allowed.")
+    if p.scheme == "http" and not local:
+        raise HTTPException(status_code=400, detail="Remote MCP servers must use https://.")
+    return u
+
+
+def _sse_events(text_body: str) -> List[Tuple[str, str]]:
+    events, ev, data = [], "message", []
+    for line in text_body.splitlines() + [""]:
+        if line == "":
+            if data:
+                events.append((ev, "\n".join(data)))
+            ev, data = "message", []
+        elif line.startswith("event:"):
+            ev = line[6:].strip()
+        elif line.startswith("data:"):
+            data.append(line[5:].lstrip())
+    return events
+
+
+class McpClient:
+    """Minimal MCP JSON-RPC client: initialize, tools/list, tools/call."""
+
+    def __init__(self, url: str, headers: Dict[str, str], transport: str = "auto"):
+        self.url, self.auth_headers, self.transport = url, headers, transport
+        self.session_id: Optional[str] = None
+        self._id = 0
+
+    def _next(self) -> int:
+        self._id += 1
+        return self._id
+
+    async def _post_http(self, http: httpx.AsyncClient, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": MCP_PROTOCOL_VERSION, **self.auth_headers}
+        if self.session_id:
+            h["Mcp-Session-Id"] = self.session_id
+        r = await http.post(self.url, json=payload, headers=h)
+        if r.headers.get("mcp-session-id"):
+            self.session_id = r.headers["mcp-session-id"]
+        if r.status_code >= 400:
+            raise McpError(f"HTTP {r.status_code}", r.status_code, r.headers.get("www-authenticate", ""))
+        if "id" not in payload:
+            return None
+        ctype = r.headers.get("content-type", "")
+        if "text/event-stream" in ctype:
+            for _, data in _sse_events(r.text):
+                try:
+                    msg = json.loads(data)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == payload["id"]:
+                    return msg
+            raise McpError("No response in event stream")
+        return r.json()
+
+    async def _run_http(self, calls: List[Tuple[str, Dict[str, Any]]]) -> List[Any]:
+        async with httpx.AsyncClient(timeout=MCP_TIMEOUT, follow_redirects=True) as http:
+            init = await self._post_http(http, {"jsonrpc": "2.0", "id": self._next(), "method": "initialize", "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}}})
+            if not init or "error" in init:
+                raise McpError("initialize failed")
+            await self._post_http(http, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+            out = []
+            for method, params in calls:
+                resp = await self._post_http(http, {"jsonrpc": "2.0", "id": self._next(), "method": method, "params": params})
+                if resp is None or "error" in resp:
+                    raise McpError(str((resp or {}).get("error", {}).get("message", "request failed"))[:200])
+                out.append(resp.get("result"))
+            return out
+
+    async def _run_sse(self, calls: List[Tuple[str, Dict[str, Any]]]) -> List[Any]:
+        """Legacy HTTP+SSE transport (protocol 2024-11-05): GET opens the stream, the server sends an
+        'endpoint' event, requests are POSTed there and responses arrive on the stream."""
+        h = {"Accept": "text/event-stream", **self.auth_headers}
+        async with httpx.AsyncClient(timeout=httpx.Timeout(MCP_TIMEOUT, read=MCP_TIMEOUT), follow_redirects=True) as http:
+            async with http.stream("GET", self.url, headers=h) as stream:
+                if stream.status_code >= 400:
+                    raise McpError(f"HTTP {stream.status_code}", stream.status_code, stream.headers.get("www-authenticate", ""))
+                lines = stream.aiter_lines()
+                ev, data = "message", []
+
+                async def next_event() -> Tuple[str, str]:
+                    nonlocal ev, data
+                    async for line in lines:
+                        if line == "":
+                            if data:
+                                res = (ev, "\n".join(data))
+                                ev, data = "message", []
+                                return res
+                            ev = "message"
+                        elif line.startswith("event:"):
+                            ev = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data.append(line[5:].lstrip())
+                    raise McpError("SSE stream closed")
+
+                endpoint = None
+                while endpoint is None:
+                    e, d = await asyncio.wait_for(next_event(), MCP_TIMEOUT)
+                    if e == "endpoint":
+                        endpoint = urllib.parse.urljoin(self.url, d.strip())
+                ph = {"Content-Type": "application/json", **self.auth_headers}
+
+                async def rpc(method: str, params: Dict[str, Any], notify: bool = False) -> Any:
+                    payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
+                    if not notify:
+                        payload["id"] = self._next()
+                    r = await http.post(endpoint, json=payload, headers=ph)
+                    if r.status_code >= 400:
+                        raise McpError(f"HTTP {r.status_code}", r.status_code)
+                    if notify:
+                        return None
+                    while True:
+                        _, d2 = await asyncio.wait_for(next_event(), MCP_TIMEOUT)
+                        try:
+                            msg = json.loads(d2)
+                        except ValueError:
+                            continue
+                        if isinstance(msg, dict) and msg.get("id") == payload["id"]:
+                            if "error" in msg:
+                                raise McpError(str(msg["error"].get("message", "request failed"))[:200])
+                            return msg.get("result")
+
+                await rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}})
+                await rpc("notifications/initialized", {}, notify=True)
+                return [await rpc(m, p) for m, p in calls]
+
+    async def run(self, calls: List[Tuple[str, Dict[str, Any]]]) -> List[Any]:
+        if self.transport == "sse":
+            return await self._run_sse(calls)
+        try:
+            res = await self._run_http(calls)
+            self.transport = "http"
+            return res
+        except McpError as e:
+            if self.transport == "http" or e.status in (401, 403):
+                raise
+            if e.status in (400, 404, 405) or e.status == 0:
+                res = await self._run_sse(calls)
+                self.transport = "sse"
+                return res
+            raise
+        except (httpx.HTTPError, ValueError):
+            if self.transport == "http":
+                raise
+            res = await self._run_sse(calls)
+            self.transport = "sse"
+            return res
+
+    async def list_tools(self) -> List[Dict[str, Any]]:
+        tools: List[Dict[str, Any]] = []
+        cursor = None
+        for _ in range(5):
+            (res,) = await self.run([("tools/list", {"cursor": cursor} if cursor else {})])
+            tools.extend((res or {}).get("tools") or [])
+            cursor = (res or {}).get("nextCursor")
+            if not cursor:
+                break
+        return tools
+
+    async def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        (res,) = await self.run([("tools/call", {"name": name, "arguments": args})])
+        return res or {}
+
+
+# ---------------- OAuth 2.1 (MCP authorization spec) ----------------
+MCP_OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
+MCP_DCR_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _origin(u: str) -> str:
+    p = urllib.parse.urlparse(u)
+    return f"{p.scheme}://{p.netloc}"
+
+
+async def mcp_discover_oauth(url: str, www_auth: str = "") -> Dict[str, Any]:
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as http:
+        if not www_auth:
+            try:
+                r = await http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}}},
+                                    headers={"Accept": "application/json, text/event-stream"})
+                www_auth = r.headers.get("www-authenticate", "")
+            except httpx.HTTPError:
+                www_auth = ""
+        m = re.search(r'resource_metadata="([^"]+)"', www_auth)
+        scope_m = re.search(r'scope="([^"]*)"', www_auth)
+        path = urllib.parse.urlparse(url).path.rstrip("/")
+        prm_urls = ([m.group(1)] if m else []) + [_origin(url) + "/.well-known/oauth-protected-resource" + path, _origin(url) + "/.well-known/oauth-protected-resource"]
+        prm: Dict[str, Any] = {}
+        for pu in prm_urls:
+            try:
+                r = await http.get(pu)
+                if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+                    prm = r.json()
+                    break
+            except (httpx.HTTPError, ValueError):
+                continue
+        issuer = ((prm.get("authorization_servers") or [None])[0] or _origin(url)).rstrip("/")
+        ip = urllib.parse.urlparse(issuer).path.rstrip("/")
+        io = _origin(issuer)
+        as_urls = [io + "/.well-known/oauth-authorization-server" + ip, io + "/.well-known/openid-configuration" + ip, issuer + "/.well-known/openid-configuration"]
+        if ip:
+            as_urls.append(io + "/.well-known/oauth-authorization-server")
+        meta: Dict[str, Any] = {}
+        for au in as_urls:
+            try:
+                r = await http.get(au)
+                if r.status_code == 200:
+                    d = r.json()
+                    if d.get("authorization_endpoint") and d.get("token_endpoint"):
+                        meta = d
+                        break
+            except (httpx.HTTPError, ValueError):
+                continue
+        scope = scope_m.group(1) if scope_m else ""
+        if not scope and prm.get("scopes_supported"):
+            scope = " ".join(prm["scopes_supported"])
+        return {"resource": prm.get("resource") or url, "issuer": issuer, "meta": meta, "scope": scope}
+
+
+def mcp_redirect_uri(request: Request) -> str:
+    base = APP_URL or str(request.base_url).rstrip("/")
+    return base + "/mcp/oauth/callback"
+
+
+async def mcp_register_client(meta: Dict[str, Any], redirect_uri: str) -> Optional[Dict[str, Any]]:
+    reg = meta.get("registration_endpoint")
+    if not reg:
+        return None
+    ck = reg + "|" + redirect_uri
+    if ck in MCP_DCR_CACHE:
+        return MCP_DCR_CACHE[ck]
+    async with httpx.AsyncClient(timeout=12.0) as http:
+        r = await http.post(reg, json={"client_name": "Daedalus by AstroVectAI", "redirect_uris": [redirect_uri],
+                                       "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                                       "token_endpoint_auth_method": "none"})
+    if r.status_code >= 300:
+        return None
+    d = r.json()
+    if not d.get("client_id"):
+        return None
+    MCP_DCR_CACHE[ck] = {"client_id": d["client_id"], "client_secret": d.get("client_secret")}
+    return MCP_DCR_CACHE[ck]
+
+
+async def mcp_token_request(secret: Dict[str, Any], form: Dict[str, str]) -> Dict[str, Any]:
+    form = dict(form, client_id=secret["client_id"])
+    if secret.get("client_secret"):
+        form["client_secret"] = secret["client_secret"]
+    if secret.get("resource"):
+        form["resource"] = secret["resource"]
+    async with httpx.AsyncClient(timeout=15.0) as http:
+        r = await http.post(secret["token_endpoint"], data=form, headers={"Accept": "application/json"})
+    if r.status_code >= 300:
+        raise McpError(f"token endpoint HTTP {r.status_code}", r.status_code)
+    d = r.json()
+    if not d.get("access_token"):
+        raise McpError("no access_token in token response")
+    out = dict(secret, access_token=d["access_token"])
+    if d.get("refresh_token"):
+        out["refresh_token"] = d["refresh_token"]
+    out["expires_at"] = time.time() + float(d["expires_in"]) if d.get("expires_in") else None
+    return out
+
+
+async def mcp_refresh_if_needed(conn: McpConnection, db: Session, force: bool = False) -> Dict[str, Any]:
+    secret = mcp_decrypt(conn.secret_enc)
+    if conn.auth_type != "oauth" or not secret.get("refresh_token"):
+        return secret
+    exp = secret.get("expires_at")
+    if force or (exp and exp < time.time() + 60):
+        secret = await mcp_token_request(secret, {"grant_type": "refresh_token", "refresh_token": secret["refresh_token"]})
+        conn.secret_enc = mcp_encrypt(secret)
+        db.commit()
+    return secret
+
+
+def mcp_auth_headers(conn: McpConnection, secret: Dict[str, Any]) -> Dict[str, str]:
+    if conn.auth_type == "oauth" and secret.get("access_token"):
+        return {"Authorization": "Bearer " + secret["access_token"]}
+    if conn.auth_type == "bearer" and secret.get("token"):
+        return {"Authorization": "Bearer " + secret["token"]}
+    if conn.auth_type == "header" and secret.get("token") and conn.header_name:
+        return {conn.header_name: secret["token"]}
+    return {}
+
+
+async def mcp_with_conn(conn: McpConnection, db: Session, op):
+    secret = await mcp_refresh_if_needed(conn, db)
+    client = McpClient(conn.url, mcp_auth_headers(conn, secret), conn.transport or "auto")
+    try:
+        res = await op(client)
+    except McpError as e:
+        if e.status != 401 or conn.auth_type != "oauth" or not secret.get("refresh_token"):
+            raise
+        secret = await mcp_refresh_if_needed(conn, db, force=True)
+        client = McpClient(conn.url, mcp_auth_headers(conn, secret), conn.transport or "auto")
+        res = await op(client)
+    if client.transport in ("http", "sse") and client.transport != conn.transport:
+        conn.transport = client.transport
+        db.commit()
+    return res
+
+
+def _cap(s: Any, n: int) -> str:
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def mcp_slim_schema(schema: Any, depth: int = 0) -> Any:
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    out: Dict[str, Any] = {}
+    for k in ("type", "enum", "required", "items", "properties", "description", "default", "anyOf", "oneOf"):
+        if k not in schema:
+            continue
+        v = schema[k]
+        if k == "description":
+            if depth > 0:
+                out[k] = _cap(v, MCP_PARAM_DESC_CAP)
+        elif k == "properties" and isinstance(v, dict):
+            out[k] = {pk: mcp_slim_schema(pv, depth + 1) for pk, pv in list(v.items())[:16]}
+        elif k == "items":
+            out[k] = mcp_slim_schema(v, depth + 1) if depth < 4 else {}
+        elif k in ("anyOf", "oneOf") and isinstance(v, list):
+            out[k] = [mcp_slim_schema(x, depth + 1) for x in v[:4]]
+        elif k == "enum" and isinstance(v, list):
+            out[k] = v[:20]
+        else:
+            out[k] = v
+    if depth == 0:
+        out.setdefault("type", "object")
+        out.setdefault("properties", {})
+    return out
+
+
+MCP_ACTION_PARAM_NAMES = {"action", "intent", "operation", "op", "method", "mode", "command"}
+
+
+def _mcp_words(name: str) -> List[str]:
+    return re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", name or "").lower())
+
+
+def mcp_tool_is_destructive(tool: Dict[str, Any]) -> bool:
+    """Needs user approval when the server marks it destructive, its name has a write verb, or an action-style
+    enum parameter (action, intent, ...) offers a write verb. A readOnlyHint never overrides a write-verb name."""
+    ann = tool.get("annotations") or {}
+    if ann.get("destructiveHint") is True:
+        return True
+    if any(w in MCP_DESTRUCTIVE_VERBS for w in _mcp_words(tool.get("name", ""))):
+        return True
+    props = ((tool.get("inputSchema") or {}).get("properties") or {})
+    for pname, pdef in props.items():
+        if pname.lower() in MCP_ACTION_PARAM_NAMES and isinstance(pdef, dict):
+            for v in pdef.get("enum") or []:
+                if any(w in MCP_DESTRUCTIVE_VERBS - {"execute", "run"} for w in _mcp_words(str(v))):
+                    return True
+    if ann.get("readOnlyHint") is True:
+        return False
+    return False
+
+
+def _mcp_terms(text_in: str) -> List[str]:
+    t = re.sub(r"([a-z])([A-Z])", r"\1 \2", text_in or "").lower()
+    out = []
+    for w in re.findall(r"[a-z0-9]+", t):
+        if len(w) < 3 or w in MCP_STOPWORDS:
+            continue
+        out.append(w[:-1] if len(w) > 4 and w.endswith("s") else w)
+    return out
+
+
+def mcp_select_tools(user_text: str, conns: List[McpConnection]) -> List[Dict[str, Any]]:
+    """Cheap lexical relevance filter: only tools whose name, server or description overlap the message."""
+    q = set(_mcp_terms(user_text))
+    lowered = (user_text or "").lower()
+    if not q:
+        return []
+    scored = []
+    for conn in conns:
+        try:
+            tools = json.loads(conn.tools_cache or "[]")
+            disabled = set(json.loads(conn.disabled_tools or "[]"))
+        except ValueError:
+            continue
+        server_hit = conn.name.lower() in lowered or conn.slug.lower() in lowered
+        for t in tools:
+            if t.get("name") in disabled:
+                continue
+            name_terms = set(_mcp_terms(t.get("name", "")))
+            desc_terms = set(_mcp_terms((t.get("description") or "")[:300]))
+            score = 3 * len(q & name_terms) + len(q & desc_terms) + (3 if server_hit else 0)
+            if score >= 3:
+                scored.append((score, conn, t))
+    scored.sort(key=lambda x: -x[0])
+    picked = []
+    for i, (score, conn, t) in enumerate(scored[:MCP_MAX_TOOLS_PER_MESSAGE]):
+        fname = re.sub(r"[^A-Za-z0-9_-]", "_", f"c{conn.id}__{t['name']}")[:64]
+        picked.append({"fname": fname, "conn_id": conn.id, "server": conn.name, "tool": t["name"],
+                       "destructive": mcp_tool_is_destructive(t),
+                       "spec": {"type": "function", "function": {"name": fname, "description": _cap(f"[{conn.name}] " + (t.get("description") or t["name"]), MCP_DESC_CAP),
+                                                                  "parameters": mcp_slim_schema(t.get("inputSchema") or {})}}})
+    return picked
+
+
+def mcp_result_text(res: Dict[str, Any]) -> str:
+    parts = []
+    for c in res.get("content") or []:
+        if c.get("type") == "text":
+            parts.append(c.get("text", ""))
+        elif c.get("type") == "resource":
+            parts.append(str((c.get("resource") or {}).get("text", ""))[:600])
+        else:
+            parts.append(f"[{c.get('type')} content omitted]")
+    if not parts and res.get("structuredContent") is not None:
+        parts.append(json.dumps(res["structuredContent"])[:MCP_RESULT_CAP])
+    txt = "\n".join(parts).strip() or "(empty result)"
+    if res.get("isError"):
+        txt = "TOOL ERROR: " + txt
+    return txt if len(txt) <= MCP_RESULT_CAP else txt[:MCP_RESULT_CAP] + f"\n[truncated {len(txt) - MCP_RESULT_CAP} chars]"
+
+
+MCP_PENDING: Dict[str, Dict[str, Any]] = {}
+MCP_PENDING_TTL = 600.0
+
+
+def mcp_llm_step(model: str, messages: List[dict], tools: List[dict]) -> Dict[str, Any]:
+    """One tool-calling round on Groq (OpenAI-style). Returns {'content': str, 'tool_calls': [{'id','name','arguments'}]}."""
+    last: Optional[Exception] = None
+    for idx in _next_key_order(model):
+        try:
+            comp = groq_clients[idx].with_options(max_retries=0, timeout=25.0).chat.completions.create(model=model, messages=messages, tools=tools, tool_choice="auto",
+                                                             temperature=0.1, max_tokens=700, **_model_kwargs(model, "low"))
+            msg = comp.choices[0].message
+            calls = [{"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments or "{}"} for tc in (msg.tool_calls or [])]
+            return {"content": msg.content or "", "tool_calls": calls}
+        except Exception as e:
+            last = e
+            if _is_rate_limit(e):
+                _mark_rate_limited(idx, model, e)
+                continue
+            raise
+    raise RuntimeError(f"All Groq keys failed for tool step: {type(last).__name__ if last else 'none'}")
+
+
+async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], trace_log: List[str]) -> Dict[str, Any]:
+    """Runs up to MCP_MAX_TOOL_ROUNDS tool rounds. Returns {'done': True, 'results': [...]} or
+    {'done': False, 'pending': {...}} when a destructive call needs the user's confirmation."""
+    picked = {p["fname"]: p for p in state["picked"]}
+    specs = [p["spec"] for p in state["picked"]]
+    convo = state["convo"]
+    while state["round"] < MCP_MAX_TOOL_ROUNDS:
+        if not state.get("queued"):
+            step = await asyncio.to_thread(mcp_llm_step, state["model"], convo, specs)
+            if not step["tool_calls"]:
+                break
+            state["round"] += 1
+            convo.append({"role": "assistant", "content": step["content"] or "", "tool_calls": [
+                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in step["tool_calls"]]})
+            state["queued"] = step["tool_calls"]
+        while state["queued"]:
+            c = state["queued"][0]
+            p = picked.get(c["name"])
+            try:
+                args = json.loads(c["arguments"] or "{}")
+            except ValueError:
+                args = {}
+            if p is None:
+                out = "Unknown tool."
+            elif p["destructive"] and state.get("approved") != c["id"]:
+                if state.get("denied") == c["id"]:
+                    out = "The user declined this action. Do not retry it."
+                    trace_log.append(f"MCP: {p['server']} · {p['tool']} declined")
+                    state["results"].append({"server": p["server"], "tool": p["tool"], "args": args, "out": "NOT PERFORMED: the user declined this action."})
+                else:
+                    pid = secrets.token_urlsafe(16)
+                    MCP_PENDING[pid] = dict(state, user_id=user.id, created=time.time(), call=c)
+                    return {"done": False, "pending": {"id": pid, "server": p["server"], "tool": p["tool"], "args": args}}
+            else:
+                conn = db.query(McpConnection).filter(McpConnection.id == p["conn_id"], McpConnection.user_id == user.id).first()
+                if conn is None:
+                    out = "Connection removed."
+                else:
+                    try:
+                        res = await mcp_with_conn(conn, db, lambda cl: cl.call_tool(p["tool"], args))
+                        out = mcp_result_text(res)
+                        trace_log.append(f"MCP: {p['server']} · {p['tool']}")
+                    except Exception as e:
+                        out = f"TOOL ERROR: {type(e).__name__}: {_cap(e, 160)}"
+                        trace_log.append(f"MCP: {p['server']} · {p['tool']} failed")
+                state["results"].append({"server": p["server"], "tool": p["tool"], "args": args, "out": out})
+            convo.append({"role": "tool", "tool_call_id": c["id"], "content": out})
+            state["queued"].pop(0)
+    return {"done": True, "results": state["results"]}
+
+
+def mcp_results_system_message(results: List[Dict[str, Any]]) -> str:
+    blocks = [f"[{r['server']} · {r['tool']}({_cap(json.dumps(r['args']), 200)})]\n{r['out']}" for r in results]
+    return ("CONNECTED APP RESULTS (fetched live through the user's connected apps just now; use them to answer, name the app "
+            "they came from, and never invent data they do not contain; if an action was declined, say it was not performed):\n" + "\n\n".join(blocks))
+
+
+def mcp_connection_public(conn: McpConnection) -> Dict[str, Any]:
+    try:
+        tools = json.loads(conn.tools_cache or "[]")
+        disabled = set(json.loads(conn.disabled_tools or "[]"))
+    except ValueError:
+        tools, disabled = [], set()
+    secret = mcp_decrypt(conn.secret_enc)
+    return {"id": conn.id, "slug": conn.slug, "name": conn.name, "url": conn.url, "auth_type": conn.auth_type,
+            "transport": conn.transport, "has_secret": bool(secret.get("access_token") or secret.get("token")),
+            "tools": [{"name": t.get("name"), "description": _cap(t.get("description"), 140), "enabled": t.get("name") not in disabled,
+                       "needs_confirmation": mcp_tool_is_destructive(t)} for t in tools]}
+
+
+async def mcp_save_connection(db: Session, user: "User", slug: str, name: str, url: str, auth_type: str,
+                              secret: Dict[str, Any], header_name: Optional[str] = None) -> McpConnection:
+    conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.url == url).first()
+    if conn is None:
+        conn = McpConnection(user_id=user.id, slug=slug, name=name, url=url)
+        db.add(conn)
+    conn.slug, conn.name, conn.auth_type, conn.header_name = slug, name, auth_type, header_name
+    conn.secret_enc = mcp_encrypt(secret) if secret else None
+    conn.transport = "auto"
+    db.commit()
+    tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
+    conn.tools_cache = json.dumps([{"name": t.get("name"), "description": (t.get("description") or "")[:600],
+                                    "inputSchema": t.get("inputSchema") or {}, "annotations": t.get("annotations") or {}} for t in tools if t.get("name")][:80])
+    db.commit()
+    return conn
+
+
+@app.get("/mcp/catalog")
+async def mcp_catalog(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _mcp_require(user)
+    conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).order_by(McpConnection.id).all()
+    by_url = {c.url: c for c in conns}
+    catalog = [dict({k: v for k, v in c.items()}, connected=c["url"] in by_url, connection_id=by_url[c["url"]].id if c["url"] in by_url else None) for c in MCP_CATALOG]
+    return JSONResponse({"catalog": catalog, "connections": [mcp_connection_public(c) for c in conns]})
+
+
+@app.post("/mcp/connect")
+async def mcp_connect(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Body: {slug} for a catalog app or {url, name} for a custom server; optional {token, header_name} to use an API key.
+    Returns {connected: true}, {authorize_url} for OAuth, or {needs_key: true, reason} when OAuth is not possible."""
+    _mcp_require(user)
+    body = await request.json()
+    cat = MCP_CATALOG_BY_SLUG.get(str(body.get("slug") or ""))
+    url = cat["url"] if cat else _mcp_validate_url(str(body.get("url") or ""))
+    name = cat["name"] if cat else (_cap(body.get("name"), 60) or urllib.parse.urlparse(url).netloc)
+    slug = cat["slug"] if cat else "custom"
+    token = str(body.get("token") or "").strip()
+    header_name = str(body.get("header_name") or "").strip()[:100]
+    try:
+        if token:
+            if header_name and not re.fullmatch(r"[A-Za-z0-9-]{1,100}", header_name):
+                return JSONResponse({"error": "Invalid header name."}, status_code=400)
+            conn = await mcp_save_connection(db, user, slug, name, url, "header" if header_name and header_name.lower() != "authorization" else "bearer", {"token": token}, header_name or None)
+            return JSONResponse({"connected": True, "connection": mcp_connection_public(conn)})
+        if not cat or cat["auth"] == "none":
+            try:
+                conn = await mcp_save_connection(db, user, slug, name, url, "none", {})
+                return JSONResponse({"connected": True, "connection": mcp_connection_public(conn)})
+            except McpError as e:
+                if e.status not in (401, 403):
+                    raise
+                db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.url == url).delete()
+                db.commit()
+                www = e.www_auth
+        else:
+            www = ""
+        if cat and cat["auth"] == "key":
+            return JSONResponse({"needs_key": True, "reason": cat.get("key_help", "This app needs an API key.")})
+        disc = await mcp_discover_oauth(url, www)
+        meta = disc["meta"]
+        if not meta or "S256" not in (meta.get("code_challenge_methods_supported") or ["S256"]):
+            return JSONResponse({"needs_key": True, "reason": "This server does not publish OAuth metadata Daedalus can use. Paste an API key instead."})
+        redirect_uri = mcp_redirect_uri(request)
+        client = await mcp_register_client(meta, redirect_uri)
+        if not client:
+            return JSONResponse({"needs_key": True, "reason": "This server does not support dynamic client registration. Paste an API key or access token instead."})
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        state = secrets.token_urlsafe(24)
+        now = time.time()
+        for k in [k for k, v in MCP_OAUTH_STATES.items() if now - v["created"] > 900]:
+            MCP_OAUTH_STATES.pop(k, None)
+        MCP_OAUTH_STATES[state] = {"user_id": user.id, "created": now, "verifier": verifier, "redirect_uri": redirect_uri,
+                                   "slug": slug, "name": name, "url": url,
+                                   "secret": {"client_id": client["client_id"], "client_secret": client.get("client_secret"),
+                                              "token_endpoint": meta["token_endpoint"], "resource": disc["resource"]}}
+        q = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect_uri, "code_challenge": challenge,
+             "code_challenge_method": "S256", "state": state, "resource": disc["resource"]}
+        if disc["scope"]:
+            q["scope"] = disc["scope"]
+        return JSONResponse({"authorize_url": meta["authorization_endpoint"] + ("&" if "?" in meta["authorization_endpoint"] else "?") + urllib.parse.urlencode(q)})
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[mcp] connect failed for {urllib.parse.urlparse(url).netloc}: {type(e).__name__}")
+        return JSONResponse({"error": f"Could not connect to {name}: {_cap(e, 120)}"}, status_code=502)
+
+
+@app.get("/mcp/oauth/callback", response_class=HTMLResponse)
+async def mcp_oauth_callback(state: str = "", code: str = "", error: str = "", db: Session = Depends(get_db)):
+    st = MCP_OAUTH_STATES.pop(state, None)
+
+    def page(ok: bool, msg: str) -> HTMLResponse:
+        payload = json.dumps({"type": "daedalus-mcp", "ok": ok, "message": msg})
+        return HTMLResponse("<!doctype html><meta charset='utf-8'><title>Daedalus</title><body style='font-family:system-ui;background:#0b0b0f;color:#eee;padding:24px'>"
+                            f"<p>{html.escape(msg)}</p><script>try{{window.opener&&window.opener.postMessage({payload},location.origin)}}catch(e){{}}setTimeout(function(){{window.close()}},800)</script></body>")
+
+    if not st or time.time() - st["created"] > 900:
+        return page(False, "This sign-in link expired. Try connecting again.")
+    if error or not code:
+        return page(False, f"Authorization was not completed ({_cap(error or 'no code', 60)}).")
+    user = db.query(User).filter(User.id == st["user_id"]).first()
+    if not user or not mcp_allowed(user):
+        return page(False, "Connect Apps is not available for this account.")
+    try:
+        secret = await mcp_token_request(st["secret"], {"grant_type": "authorization_code", "code": code, "redirect_uri": st["redirect_uri"], "code_verifier": st["verifier"]})
+        await mcp_save_connection(db, user, st["slug"], st["name"], st["url"], "oauth", secret)
+        return page(True, f"{st['name']} is connected. You can close this window.")
+    except Exception as e:
+        print(f"[mcp] oauth callback failed for {urllib.parse.urlparse(st['url']).netloc}: {type(e).__name__}")
+        return page(False, f"Could not finish connecting {st['name']}.")
+
+
+@app.post("/mcp/connections/{conn_id}/tools")
+async def mcp_set_tools(conn_id: int, request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _mcp_require(user)
+    conn = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Not found")
+    body = await request.json()
+    names = {t.get("name") for t in json.loads(conn.tools_cache or "[]")}
+    disabled = set(json.loads(conn.disabled_tools or "[]"))
+    for name, on in (body.get("tools") or {}).items():
+        if name in names:
+            (disabled.discard if on else disabled.add)(name)
+    conn.disabled_tools = json.dumps(sorted(disabled))
+    db.commit()
+    return JSONResponse({"connection": mcp_connection_public(conn)})
+
+
+@app.post("/mcp/connections/{conn_id}/refresh")
+async def mcp_refresh_tools(conn_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _mcp_require(user)
+    conn = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
+    except Exception as e:
+        return JSONResponse({"error": f"Could not reach {conn.name}: {_cap(e, 100)}"}, status_code=502)
+    conn.tools_cache = json.dumps([{"name": t.get("name"), "description": (t.get("description") or "")[:600], "inputSchema": t.get("inputSchema") or {},
+                                    "annotations": t.get("annotations") or {}} for t in tools if t.get("name")][:80])
+    db.commit()
+    return JSONResponse({"connection": mcp_connection_public(conn)})
+
+
+@app.delete("/mcp/connections/{conn_id}")
+async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _mcp_require(user)
+    n = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).delete()
+    db.commit()
+    return JSONResponse({"deleted": bool(n)})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -3513,7 +4302,7 @@ async def health():
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID})
+    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "stripe_enabled": stripe_enabled()})
 
 
 @app.post("/register")
@@ -3655,8 +4444,19 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
+    mcp_resume: Optional[Dict[str, Any]] = None
+    if mcp_decision:
+        pid, _, verdict = mcp_decision.partition(":")
+        mcp_resume = MCP_PENDING.pop(pid, None)
+        if not mcp_resume or mcp_resume.get("user_id") != user.id or mcp_resume.get("conv_id") != conversation_id or time.time() - mcp_resume["created"] > MCP_PENDING_TTL or not mcp_allowed(user):
+            return JSONResponse({"error": "That confirmation expired. Send your message again."}, status_code=400)
+        if verdict == "approve":
+            mcp_resume["approved"] = mcp_resume["call"]["id"]
+        else:
+            mcp_resume["denied"] = mcp_resume["call"]["id"]
+        message = mcp_resume["user_text"]
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
@@ -3671,10 +4471,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.title = make_conversation_title(user_text)
             title_task = asyncio.create_task(asyncio.to_thread(summarize_title, user_text))
 
-        db.add(Message(conversation_id=conv.id, role="user", content=user_text))
-        conv.updated_at = datetime.now(timezone.utc); db.commit()
+        if mcp_resume is None:
+            db.add(Message(conversation_id=conv.id, role="user", content=user_text))
+            conv.updated_at = datetime.now(timezone.utc); db.commit()
 
-        u_note, c_note = extract_memory_notes_fast(user_text)
+        u_note, c_note = extract_memory_notes_fast(user_text) if mcp_resume is None else (None, None)
         if u_note and u_note not in (user.memory or ""):
             user.memory = (((user.memory or "") + " | " + u_note).strip(" |"))[:3500]; db.commit()
         if c_note and c_note not in (conv.chat_memory or ""):
@@ -3756,6 +4557,37 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
+        mcp_used = False
+        if mcp_allowed(user):
+            mcp_out = None
+            mcp_state: Optional[Dict[str, Any]] = mcp_resume
+            t_mcp = time.monotonic()
+            try:
+                if mcp_resume is not None:
+                    mcp_out = await mcp_run_tool_loop(db, user, mcp_resume, trace_log)
+                else:
+                    mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
+                    mcp_picked = mcp_select_tools(user_text, mcp_conns) if mcp_conns else []
+                    if mcp_picked:
+                        mcp_state = {"picked": mcp_picked, "model": MODEL_PAID, "round": 0, "results": [], "queued": [], "user_text": user_text, "conv_id": conv.id,
+                                     "convo": [{"role": "system", "content": "You can call the user's connected app tools. Call a tool only when it is needed to answer; otherwise reply with no tool call. Use the fewest calls possible."},
+                                               {"role": "user", "content": user_text[:4000]}]}
+                        mcp_out = await mcp_run_tool_loop(db, user, mcp_state, trace_log)
+            except Exception as e:
+                print(f"[mcp] tool loop failed: {type(e).__name__}: {_cap(e, 160)}")
+                if mcp_state and mcp_state.get("results"):
+                    mcp_out = {"done": True, "results": mcp_state["results"]}
+                else:
+                    trace_log.append("Connected Apps Unavailable")
+            if mcp_out and not mcp_out["done"]:
+                pend = mcp_out["pending"]
+                return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
+                                     "mcp_confirm": pend, "title": conv.title, "trace": trace_log})
+            if mcp_out and mcp_out["results"]:
+                messages.append({"role": "system", "content": mcp_results_system_message(mcp_out["results"])})
+                mcp_used = True
+                should_run_rag = should_run_rag and bool(re.search(r"\b(?:news|latest|search the web|sources?|cite)\b", lowered_text))
+            stage_times["mcp"] = round(time.monotonic() - t_mcp, 2)
         wants_run = bool(RUN_REQUEST.search(user_text))
         user_code_run = None
         if wants_run and re.search(r"```", user_text):
@@ -3823,7 +4655,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
-        cacheable = is_first_turn and not live_telemetry and not sandbox_math and not allowed_urls and not any(
+        cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
         ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
         cache_key = response_cache_key(user_plan, active_model, user_text) if cacheable else None
@@ -4198,6 +5030,207 @@ async def reset(conversation_id: int = Form(...), user: User = Depends(get_curre
     db.query(Message).filter(Message.conversation_id == conv.id).delete()
     conv.title = "New chat"; conv.chat_memory = None; conv.updated_at = datetime.now(timezone.utc); db.commit()
     return JSONResponse({"status": "ok"})
+
+
+# ---------------------------------------------------------------------------
+# Stripe Checkout (card payments). Runs alongside the Cash App flow; same tiers and prices.
+# Plus $4/mo and Premium $8/mo as monthly subscriptions using inline price_data.
+# ---------------------------------------------------------------------------
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
+STRIPE_API_BASE = os.getenv("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/")
+STRIPE_WEBHOOK_TOLERANCE = 300
+STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800}
+STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium"}
+
+
+class StripeEvent(Base):
+    __tablename__ = "stripe_events"
+    id = Column(String(255), primary_key=True)
+    type = Column(String(100), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def stripe_enabled() -> bool:
+    return bool(STRIPE_SECRET_KEY)
+
+
+async def stripe_request(method: str, path: str, data: Optional[List[Tuple[str, str]]] = None) -> Dict[str, Any]:
+    async with httpx.AsyncClient(timeout=20.0) as http:
+        r = await http.request(method, STRIPE_API_BASE + path, content=urllib.parse.urlencode(data or []), auth=(STRIPE_SECRET_KEY, ""),
+                               headers={"Stripe-Version": "2024-06-20", "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code >= 300:
+        msg = (body.get("error") or {}).get("message") or f"HTTP {r.status_code}"
+        raise HTTPException(status_code=502, detail=f"Stripe error: {_cap(msg, 160)}")
+    return body
+
+
+def stripe_verify_signature(payload: bytes, sig_header: str, secret: str, tolerance: int = STRIPE_WEBHOOK_TOLERANCE, now: Optional[float] = None) -> bool:
+    """Stripe-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.payload">[,v1=...]. Rejects stale timestamps."""
+    if not secret or not sig_header:
+        return False
+    ts, sigs = None, []
+    for part in sig_header.split(","):
+        k, _, v = part.strip().partition("=")
+        if k == "t":
+            ts = v
+        elif k == "v1":
+            sigs.append(v)
+    if not ts or not sigs or not ts.isdigit():
+        return False
+    if abs((now if now is not None else time.time()) - int(ts)) > tolerance:
+        return False
+    expected = hmac.new(secret.encode(), ts.encode() + b"." + payload, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, s) for s in sigs)
+
+
+@app.post("/stripe/create-checkout-session")
+async def stripe_create_checkout_session(request: Request, plan: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    if not stripe_enabled():
+        return JSONResponse({"error": "Card payments are not configured."}, status_code=400)
+    check_and_enforce_plan_expiration(db, user)
+    target = plan.strip().lower()
+    if target not in STRIPE_PLAN_PRICES_CENTS:
+        return JSONResponse({"error": "Invalid plan"}, status_code=400)
+    if (user.plan or "free").lower() == target and user.stripe_subscription_id:
+        return JSONResponse({"error": f"You already have {target.title()} through Stripe."}, status_code=400)
+    if target == "premium" and (user.plan or "free").lower() == "plus" and user.stripe_subscription_id:
+        return await stripe_prorated_upgrade(db, user, target)
+    base = APP_URL or str(request.base_url).rstrip("/")
+    form: List[Tuple[str, str]] = [
+        ("mode", "subscription"),
+        ("success_url", base + "/?stripe=success&session_id={CHECKOUT_SESSION_ID}"),
+        ("cancel_url", base + "/?stripe=cancel"),
+        ("client_reference_id", str(user.id)),
+        ("line_items[0][quantity]", "1"),
+        ("line_items[0][price_data][currency]", "usd"),
+        ("line_items[0][price_data][unit_amount]", str(STRIPE_PLAN_PRICES_CENTS[target])),
+        ("line_items[0][price_data][recurring][interval]", "month"),
+        ("line_items[0][price_data][product_data][name]", STRIPE_PLAN_NAMES[target]),
+        ("metadata[plan]", target),
+        ("metadata[user_id]", str(user.id)),
+        ("subscription_data[metadata][plan]", target),
+        ("subscription_data[metadata][user_id]", str(user.id)),
+        ("allow_promotion_codes", "true"),
+    ]
+    if user.stripe_customer_id:
+        form.append(("customer", user.stripe_customer_id))
+    else:
+        form.append(("customer_email", user.email))
+    session = await stripe_request("POST", "/v1/checkout/sessions", form)
+    return JSONResponse({"url": session.get("url"), "id": session.get("id")})
+
+
+async def stripe_prorated_upgrade(db: Session, user: User, target: str) -> JSONResponse:
+    """Plus to Premium on an existing card subscription: swap the subscription's price and bill only the prorated
+    difference now. With pending_if_incomplete the change applies only once that invoice is paid."""
+    sub = await stripe_request("GET", f"/v1/subscriptions/{user.stripe_subscription_id}")
+    items = ((sub.get("items") or {}).get("data") or [])
+    if sub.get("status") not in ("active", "trialing") or not items:
+        return JSONResponse({"error": "Your card subscription is not active, so it cannot be upgraded. Please contact support."}, status_code=400)
+    price = await stripe_request("POST", "/v1/prices", [
+        ("currency", "usd"),
+        ("unit_amount", str(STRIPE_PLAN_PRICES_CENTS[target])),
+        ("recurring[interval]", "month"),
+        ("product_data[name]", STRIPE_PLAN_NAMES[target]),
+    ])
+    updated = await stripe_request("POST", f"/v1/subscriptions/{user.stripe_subscription_id}", [
+        ("items[0][id]", items[0]["id"]),
+        ("items[0][price]", price["id"]),
+        ("proration_behavior", "always_invoice"),
+        ("payment_behavior", "pending_if_incomplete"),
+    ])
+    if updated.get("pending_update"):
+        return JSONResponse({"error": "Your card was declined for the upgrade charge, so you are still on Plus. Update your card or use Cash App."}, status_code=402)
+    user.plan = target
+    user.plan_expires_at = None
+    user.pending_plan = None
+    db.commit()
+    return JSONResponse({"upgraded": True, "plan": target})
+
+
+def _stripe_user_for(db: Session, obj: Dict[str, Any]) -> Optional["User"]:
+    sub_id = obj.get("subscription") or ((obj.get("parent") or {}).get("subscription_details") or {}).get("subscription")
+    if obj.get("object") == "subscription":
+        sub_id = obj.get("id")
+    if sub_id:
+        u = db.query(User).filter(User.stripe_subscription_id == sub_id).first()
+        if u:
+            return u
+        return None
+    cust = obj.get("customer")
+    return db.query(User).filter(User.stripe_customer_id == cust).first() if cust else None
+
+
+async def _stripe_apply_event(db: Session, event: Dict[str, Any]) -> str:
+    etype = event.get("type", "")
+    obj = (event.get("data") or {}).get("object") or {}
+    if etype == "checkout.session.completed":
+        if obj.get("mode") != "subscription" or obj.get("payment_status") not in ("paid", "no_payment_required"):
+            return "ignored: unpaid session"
+        uid = obj.get("client_reference_id") or (obj.get("metadata") or {}).get("user_id")
+        plan = (obj.get("metadata") or {}).get("plan")
+        user = db.query(User).filter(User.id == int(uid)).first() if uid and str(uid).isdigit() else None
+        if not user or plan not in STRIPE_PLAN_PRICES_CENTS:
+            return "ignored: unknown user or plan"
+        old_sub = user.stripe_subscription_id
+        user.plan = plan
+        user.plan_expires_at = None
+        user.pending_plan = None
+        user.payment_code = None
+        if obj.get("customer"):
+            user.stripe_customer_id = obj["customer"]
+        user.stripe_subscription_id = obj.get("subscription")
+        if old_sub and old_sub != user.stripe_subscription_id:
+            try:
+                await stripe_request("DELETE", f"/v1/subscriptions/{old_sub}")
+            except HTTPException:
+                print("[stripe] could not cancel the previous subscription after a plan change")
+        return f"upgraded to {plan}"
+    if etype == "invoice.payment_failed":
+        user = _stripe_user_for(db, obj)
+        if not user:
+            return "ignored: no matching user"
+        return "payment failed: plan kept while Stripe retries; it ends on customer.subscription.deleted"
+    if etype == "customer.subscription.deleted":
+        user = _stripe_user_for(db, obj)
+        if not user:
+            return "ignored: no matching user"
+        user.plan = "free"
+        user.plan_expires_at = None
+        user.stripe_subscription_id = None
+        return "downgraded to free"
+    return "ignored: unhandled type"
+
+
+@app.post("/stripe/webhook")
+async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
+    payload = await request.body()
+    if not stripe_verify_signature(payload, request.headers.get("stripe-signature", ""), STRIPE_WEBHOOK_SECRET):
+        return JSONResponse({"error": "invalid signature"}, status_code=400)
+    try:
+        event = json.loads(payload)
+    except ValueError:
+        return JSONResponse({"error": "invalid payload"}, status_code=400)
+    eid = str(event.get("id") or "")
+    if not eid:
+        return JSONResponse({"error": "missing event id"}, status_code=400)
+    if db.query(StripeEvent).filter(StripeEvent.id == eid).first():
+        return JSONResponse({"received": True, "duplicate": True})
+    result = await _stripe_apply_event(db, event)
+    db.add(StripeEvent(id=eid, type=str(event.get("type", ""))[:100]))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        return JSONResponse({"received": True, "duplicate": True})
+    print(f"[stripe] {event.get('type')} {eid}: {result}")
+    return JSONResponse({"received": True, "result": result})
 
 
 @app.post("/create-checkout")
