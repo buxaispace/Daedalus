@@ -322,9 +322,10 @@ DAEDALUS_LATEST_SLUG = "daedalus-1.2"
 # Public model slugs accepted from clients. Retired slugs map onto the current model so old chats and saved settings keep working.
 MODEL_SLUG_ALIASES = {
     "daedalus-1.2": "daedalus-1.2", "1.2": "daedalus-1.2",
-    "daedalus-1.1": "daedalus-1.2", "1.1": "daedalus-1.2",
+    "daedalus-1.1": "daedalus-1.1", "1.1": "daedalus-1.1",
     "daedalus-1.0": "daedalus-1.0", "1.0": "daedalus-1.0",
 }
+PUBLIC_MODEL_SLUGS = ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2")
 
 
 def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
@@ -336,7 +337,9 @@ def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
         return MODEL_SLUG_ALIASES[req]
     if "20b" in req or req.endswith("1.0"):
         return "daedalus-1.0"
-    if "120b" in req or req.endswith("1.1") or req.endswith("1.2"):
+    if req.endswith("1.1"):
+        return "daedalus-1.1"
+    if "120b" in req or req.endswith("1.2"):
         return DAEDALUS_LATEST_SLUG
     return None
 
@@ -345,12 +348,24 @@ def public_model_label(internal_model: str) -> str:
     return f"Daedalus {DAEDALUS_VERSION}" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "Daedalus 1.0"
 
 
+def request_model_label(plan: str, requested_model: Optional[str], internal_model: str) -> str:
+    """Badge for a reply: 1.0 when the 20B model answered, 1.1 when 1.1 was chosen on a paid plan, otherwise 1.2."""
+    if public_model_label(internal_model) == "Daedalus 1.0":
+        return "Daedalus 1.0"
+    return "Daedalus 1.1" if normalize_model_slug(requested_model) == "daedalus-1.1" else f"Daedalus {DAEDALUS_VERSION}"
+
+
+def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
+    """1.1 is the pre-1.2 120B route: same model, without the 1.2 checklist, render repair and self-review passes."""
+    return (plan or "free").lower() in ("plus", "premium") and normalize_model_slug(requested_model) == "daedalus-1.1"
+
+
 def public_model_slug(internal_model: str) -> str:
     return DAEDALUS_LATEST_SLUG if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "daedalus-1.0"
 
 
 BASE_SYSTEM_PROMPT = (
-    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.2, Vision). "
+    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.1, 1.2, Vision). "
     "Never call yourself GPT, OpenAI, Qwen, Llama, Groq, Apex or any tier or mode name, and never name an underlying model or provider; state 'I am Daedalus, developed by AstroVectAI.' only when asked who you are.\n"
     "Rules:\n"
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
@@ -1744,6 +1759,8 @@ def route_model_for_task(plan: str, requested_model: Optional[str], complexity: 
         return MODEL_FREE
     if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
+    if p == "plus" and normalize_model_slug(requested_model) == "daedalus-1.1":
+        return MODEL_PAID
     return resolve_model_for_user(p, requested_model)
 
 
@@ -2894,9 +2911,19 @@ def box_missing_items(text: str) -> str:
     for p in parts:
         if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)(?:\*\*)?(?:[ \t\n]|$)", p) and "**[" not in p and "\\boxed" not in p and "```" not in p:
             lines = p.rstrip("\n").split("\n")
-            k = max(i for i, l in enumerate(lines) if l.strip())
-            m = re.search(r"(=\s*|\s)([-−]?[\w√π⁄./^⁰¹²³⁴⁵⁶⁷⁸⁹()+\-]{1,24})[ \t]*$", lines[k].rstrip())
-            if m and k > 0 and re.search(r"[\d√π]", m.group(2)):
+            nonblank = [i for i, l in enumerate(lines) if l.strip()]
+            # The last part's section can run on into a closing summary or note: walk back to the last line that states a result.
+            k, m = nonblank[-1], None
+            for i in reversed(nonblank[1:]):
+                if re.match(r"\s*(?:-{3,}|\*{3,}|_{3,}|#{1,4}\s)", lines[i]):
+                    continue
+                cand = re.search(r"(=\s*|\s)([-−]?[\w√π⁄./^⁰¹²³⁴⁵⁶⁷⁸⁹()+\-]{1,24})[ \t]*\.?[ \t]*$", lines[i].rstrip())
+                if cand and re.search(r"[\d√π]", cand.group(2)) and (cand.group(1).startswith("=") or i == nonblank[-1]):
+                    k, m = i, cand
+                    break
+                if nonblank[-1] - i >= 6:
+                    break
+            if m and k > 0:
                 val = m.group(2).rstrip(".") if re.search(r"\d\.$", m.group(2)) else m.group(2)
                 lines[k] = lines[k].rstrip()[:m.start(2)] + f"**[ {val} ]**"
                 p = "\n".join(lines) + p[len(p.rstrip()):]
@@ -3831,7 +3858,7 @@ def user_public(user: User) -> dict:
         "mcp_enabled": mcp_allowed(user),
         "stripe_enabled": stripe_enabled(),
         "default_model": public_model_slug(resolve_model_for_user(plan)),
-        "model_aliases": {"daedalus-1.1": DAEDALUS_LATEST_SLUG},
+        "models": list(PUBLIC_MODEL_SLUGS),
         "can_switch_models": plan in ("plus", "premium"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
         "free_daily_limit": FREE_DAILY_LIMIT,
@@ -5960,6 +5987,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         review_pol = review_policy(user_plan, is_owner(user))
+        if is_legacy_11(user_plan, model):
+            review_pol["enabled"] = False
+            for m_ in messages:
+                if m_.get("role") == "system" and isinstance(m_.get("content"), str):
+                    m_["content"] = m_["content"].replace("Mode: Daedalus 1.2", "Mode: Daedalus 1.1")
         review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
         checklist: List[str] = []
         if review_pol["enabled"] and review_task:
@@ -6195,7 +6227,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     conv.title = nice
             except Exception:
                 pass
-        brand_label = public_model_label(route_model_for_task(user_plan, model, "standard"))
+        brand_label = request_model_label(user_plan, model, route_model_for_task(user_plan, model, "standard"))
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
@@ -6383,7 +6415,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
-        brand_label = public_model_label(active_model)
+        brand_label = request_model_label(user_plan, model, active_model)
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
