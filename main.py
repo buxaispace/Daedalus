@@ -93,6 +93,21 @@ templates = Jinja2Templates(directory="templates")
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon_ico():
+    path = os.path.join("static", "favicon-32.png")
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            return Response(content=fh.read(), media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0b0b12"/><path d="M9 24V8h6a8 8 0 0 1 0 16z" fill="none" stroke="#c7c7ff" stroke-width="3"/></svg>'
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.get("/landing", include_in_schema=False)
+async def landing_redirect():
+    return Response(status_code=307, headers={"Location": "/"})
+
 API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
 API_KEY_3 = os.getenv("GROQ_API_KEY_3", "").strip()
@@ -540,6 +555,9 @@ PENDULUM_PERIOD_NOTE = (
     "Integrate theta'' = -(g/L) sin(theta) - b*theta' with RK4 at a fixed dt of 1/240 s (several substeps per frame), with theta in radians."
 )
 THREE_SCENE_NOTE = (
+    "Always load Three.js as an ES module with an importmap in <head>, before any module script: "
+    "<script type=\"importmap\">{\"imports\": {\"three\": \"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js\", \"three/addons/\": \"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/\"}}</script>, "
+    "then import * as THREE from 'three' and addons from 'three/addons/...'; keep all code inline in the one HTML file. "
     "Three.js scene rules: create one separate THREE.Mesh per requested body and add each to the scene (never merge bodies into one mesh or skip any); "
     "keep a data array like {mesh, orbitRadius, angularSpeed, angle}; in the animation loop do angle += angularSpeed * speedSlider.value * dt and set mesh.position.x = orbitRadius*cos(angle), mesh.position.z = orbitRadius*sin(angle); "
     "attach a ring (RingGeometry, side: DoubleSide, rotated to lie flat) as a child of the planet's mesh (saturn.add(ring)) so it moves with it; draw each orbit as a THREE.LineLoop built with new THREE.BufferGeometry().setFromPoints(points) (never geometry.vertices, removed in r125); "
@@ -557,6 +575,19 @@ SIM_SCENE_NOTE = (
     "keep visible trails for moving bodies: push one trail point per body per animation frame (never per integration substep, so the trail spans about a minute), at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
     "show a small HUD, updated every frame, that always has all of: time in s, each main state variable with its unit (for example every angle in degrees, positions in m, speeds in m/s), the conserved quantity (such as total energy in J) and its relative drift from the start in %, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); never drop the state variables or the drift readout; "
     "start running on load and declare every variable before first use; declare each name once per scope and, in destructuring, skip unused items with holes (const [a, , b] = s) instead of reusing a placeholder such as _ twice."
+)
+PHYSICS_SANITY_NOTE = (
+    " Physics sanity rules (every simulation, 2D or 3D): "
+    "Reference frames: state every distance, position and velocity relative to a named body or origin, and compute it from that body explicitly; "
+    "when a point sits between or around two bodies (Lagrange points, barycentre, transfer orbits), compute its position in one shared frame, then report the distance from each body separately and label which body it is measured from "
+    "(for example for the Earth-Moon system, L1 lies between them about 0.85 of the way from Earth, so its distance from Earth is the separation minus its distance from the Moon); place the drawn objects at those same computed positions. "
+    "Boundaries: in a bounded scene (walls, floor, rim, container, station hull, track ends) test every moving object against each boundary every substep; on contact either reflect the velocity component normal to the wall (with a restitution factor) or stop the object at the wall, "
+    "clamp the position back onto the boundary so it never passes through, and draw a visible impact marker (a ring or flash that fades over about a second) and log the impact time and speed in the HUD. "
+    "Controls: every button and slider has a working handler wired with addEventListener after its element exists; an action button (drop, launch, add, fire) must create or change a visible object at once, and the readouts it affects change in the next frame. "
+    "Readouts: every HUD value is recomputed from the live state inside the animation loop each frame, never set once at load. "
+    "Camera and framing: compute the bounding radius of everything that should be visible (all bodies, orbits, points of interest) and fit the view to it on load and on resize (2D: scale = 0.8 * min(W, H) / (2 * radius); 3D: camera distance = radius / Math.tan(fov / 2) * 1.2, looking at the centre), with zoom and pan starting from that fit. "
+    "Geometry follows parameters: every drawn shape reflects its parameters (an orbit with eccentricity e is an ellipse with semi-major axis a, semi-minor axis a*sqrt(1 - e*e) and the central body at a focus, never a circle unless e = 0; sizes, angles and lengths follow their sliders). "
+    "Variables: declare every variable used in the animation loop and in event handlers (dt, t, scale) at the top of the script before any function that reads it."
 )
 SIM_LAYOUT_NOTE = (
     " Layout: the main canvas fills the window (canvas.width = innerWidth, canvas.height = innerHeight, set on load and on resize, and W, H, the pivot and the scale recomputed from them each frame); "
@@ -1397,6 +1428,7 @@ def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
 
 async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
     """Uses MODEL_PAID (120B, low effort; cascades to qwen/20B when saturated) to write the Python math script; the 20B pool produced wrong trig and rate logic."""
+    HOLD_PRIMARY.set(False)  # the prepass runs inside its own task: never wait out a 120B cooldown here, the cascade answers at once
     try:
         prompt = [
             {
@@ -3414,16 +3446,18 @@ DEEP_ENGINE_NOTES = {
 }
 
 
-def deep_verify_and_repair(user_text: str, draft: str, temperature: float, max_out: int, trace_log: List[str], engine: str = "math", sources: str = "") -> Tuple[str, Dict[str, Any]]:
+def deep_verify_and_repair(user_text: str, draft: str, temperature: float, max_out: int, trace_log: List[str], engine: str = "math", sources: str = "", verified_numbers: str = "") -> Tuple[str, Dict[str, Any]]:
     """Daedalus 1.2 hard-prompt pipeline after the high-reasoning draft: independent verification with an executed check
     program, then one full repair when the verifier or the program finds a problem. General, prompt-agnostic."""
     info: Dict[str, Any] = {"verdict": None, "program": False, "repaired": False, "engine": engine}
     if not draft or not draft.strip():
         return draft, info
+    light = engine in ("live", "writing") or bool(verified_numbers)
     v = call_llm_with_failover(MODEL_PAID, [
         {"role": "system", "content": DEEP_VERIFY_PROMPT + "\n" + DEEP_ENGINE_NOTES.get(engine, "")},
-        {"role": "user", "content": f"PROBLEM:\n{user_text[:6000]}\n\n" + (f"SOURCES:\n{sources[:6000]}\n\n" if sources else "") + f"DRAFT ANSWER:\n{draft[:9000]}"},
-    ], 0.1, 4096, False, "high") or ""
+        {"role": "user", "content": f"PROBLEM:\n{user_text[:6000]}\n\n" + (f"SOURCES:\n{sources[:6000]}\n\n" if sources else "")
+            + (f"EXECUTED SANDBOX VALUES (already computed by a program; treat as correct):\n{verified_numbers[-3000:]}\n\n" if verified_numbers else "") + f"DRAFT ANSWER:\n{draft[:9000]}"},
+    ], 0.1, 3072 if light else 4096, False, "medium" if light else "high") or ""
     run_out = _run_verifier_program(v)
     info["program"] = run_out is not None
     wrong = bool(re.search(r"VERDICT:\s*WRONG", v, flags=re.IGNORECASE))
@@ -3709,7 +3743,7 @@ const vm = require('vm'); const src = require('fs').readFileSync(process.argv[2]
 { const M = require('module'); const deny = () => { throw new Error('blocked'); };
   M.prototype.require = deny; M._load = deny; process.binding = deny; process._linkedBinding = deny; process.dlopen = deny;
   for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response', 'Headers', 'require', 'module']) { try { delete globalThis[k]; globalThis[k] = undefined; } catch (e) {} } }
-let draws = 0, errors = [], rafq = [], timers = [], now = 0;
+let draws = 0, errors = [], rafq = [], timers = [], now = 0, handlers = [];
 const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','strokeText','drawImage','putImageData','arc','lineTo','ellipse','rect','drawArrays','drawElements','render','clear']);
 function any(name) {
   const f = function () { if (DRAW.has(name)) draws++; return any(name + '()'); };
@@ -3721,11 +3755,12 @@ function any(name) {
       if (k === 'height' || k === 'clientHeight' || k === 'innerHeight') return 600;
       if (k === 'value') return '1'; if (k === 'checked') return false;
       if (k === 'style' || k === 'dataset' || k === 'classList') return any(k);
+      if (k === 'addEventListener') return function (ev, f) { if (typeof f === 'function') handlers.push(f); };
       if (typeof k === 'symbol') return undefined;
       if (k in t) return t[k];
       if (DRAW.has(k)) return function () { draws++; return any(k); };
       return any(k); },
-    set() { return true; }, apply(t, s, a) { if (DRAW.has(name)) draws++; return any(name); }, construct() { return any(name + ' new'); } });
+    set(t, k, v) { if (typeof k === 'string' && k.startsWith('on') && typeof v === 'function') handlers.push(v); return true; }, apply(t, s, a) { if (DRAW.has(name)) draws++; return any(name); }, construct() { return any(name + ' new'); } });
 }
 const doc = any('document');
 const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a){ errors.push('console.error: ' + a.map(String).join(' ').slice(0,200)); } },
@@ -3734,7 +3769,7 @@ const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a)
   document: doc, navigator: any('navigator'), location: any('location'), localStorage: any('localStorage'), performance: { now: () => now },
   requestAnimationFrame: (f) => { rafq.push(f); return rafq.length; }, cancelAnimationFrame(){},
   setTimeout: (f, ms) => { if (typeof f === 'function') timers.push(f); return 1; }, clearTimeout(){}, setInterval: (f) => { if (typeof f === 'function') timers.push(f); return 1; }, clearInterval(){},
-  addEventListener(){}, removeEventListener(){}, alert(){}, devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
+  addEventListener(ev, f){ if (typeof f === 'function') handlers.push(f); }, removeEventListener(){}, alert(){}, devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
   Image: function(){ return any('img'); }, ResizeObserver: function(){ return any('ro'); }, matchMedia: () => any('mq'), getComputedStyle: () => any('cs'),
   THREE: any('THREE'), Chart: any('Chart'), d3: any('d3') };
 sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
@@ -3743,6 +3778,9 @@ const scripts = JSON.parse(src);
 for (const s of scripts) { try { vm.runInContext(s, ctx, { timeout: 1500 }); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
 for (const f of timers.splice(0)) { try { f(); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
 for (let i = 0; i < 30 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+// Fire every registered handler (load, click, input, resize, key) once with a permissive event, then run a few more frames.
+for (const f of handlers.splice(0, 60)) { try { f(any('event')); } catch (e) { const m = String(e && e.name ? e.name + ': ' + e.message : e); if (/ReferenceError|is not defined|is not a function|Cannot read prop/.test(m)) errors.push(('In an event handler: ' + m).slice(0, 240)); } }
+for (let i = 0; i < 10 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
 process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws }));
 """
 
@@ -3787,6 +3825,40 @@ def sim_hud_warnings(html_src: str) -> List[str]:
     if re.search(r"\bdrift\b", html_src, re.I) and re.search(r"\benergy\b|\bE0\b|['\"`]E\s*[:=]", html_src, re.I):
         return []
     return ["The HUD has no live total-energy and drift readout."]
+
+
+def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
+    """Generic, prompt-agnostic checks on a simulation artifact: dead buttons, pass-through boundaries, circular eccentric orbits."""
+    out: List[str] = []
+    lt = (user_text or "").lower()
+    scripts = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html_src or "", re.I))
+    if not scripts:
+        return out
+    dead = []
+    for m in re.finditer(r"<button\b([^>]*)>([\s\S]*?)</button>", html_src, re.I):
+        attrs, label = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()[:30]
+        if re.search(r"\bonclick\s*=", attrs, re.I) or re.search(r"type=[\"']submit", attrs, re.I):
+            continue
+        bid = re.search(r"\bid=[\"']([\w\-]+)[\"']", attrs)
+        if bid and re.search(r"[\"']" + re.escape(bid.group(1)) + r"[\"']|\b" + re.escape(bid.group(1)) + r"\b\s*\.\s*(?:addEventListener|onclick)", scripts):
+            continue
+        if not bid and re.search(r"querySelectorAll\(\s*[\"'][^\"']*button|getElementsByTagName\(\s*[\"']button|\.closest\(|e\.target|event\.target", scripts):
+            continue
+        dead.append(label or "(unnamed)")
+    if dead:
+        out.append("These buttons have no click handler, so they do nothing: " + ", ".join(dead[:5]) + ". Wire each with addEventListener so it changes the scene at once.")
+    if re.search(r"\b(?:walls?|rim|boundar(?:y|ies)|container|box|floor|hull|enclos\w*|bounce|bouncing|inside (?:a|the)|station|track)\b", lt) and re.search(r"\b(?:vx|vy|vel|velocity|v\.x|speed)\b", scripts):
+        if not re.search(r"collid|collision|impact|\bhit\b|bounce|reflect|restitution|clamp|Math\.min\(\s*[^)]*(?:R|radius|width|height)", scripts, re.I):
+            out.append("The scene has walls or a rim but no collision handling: objects pass through. Test each object against every boundary each substep, reflect or stop it there, and draw an impact marker.")
+    if re.search(r"\beccentric\w*|\becc\b|\be\s*=\s*0?\.\d", lt) and re.search(r"\borbit", lt + scripts.lower()):
+        if not re.search(r"\.ellipse\(|1\s*-\s*(?:e|ecc|p\.e|\w+\.e)\s*\*\s*(?:e|ecc|p\.e|\w+\.e)|sqrt\(\s*1\s*-\s*\w+(?:\.e)?\s*\*\*\s*2|\(1\s*-\s*\w+(?:\.e)?\)|1\s*\+\s*\w+(?:\.e)?\s*\*\s*Math\.cos", scripts):
+            out.append("The orbits ignore their eccentricity (drawn or started as circles). Draw each orbit as an ellipse with b = a*sqrt(1 - e*e) and the star at a focus, and start each body at perihelion r = a(1 - e).")
+    hill = re.search(r"(?:const|let|var)\s+(\w+)\s*=\s*[\w.]+\s*\*\s*(?:Math\.cbrt\(|Math\.pow\()\s*\(?\s*\w+\s*/\s*\(?\s*3", scripts)
+    if hill and re.search(r"lagrange|\bL[1-5]\b", lt + scripts):
+        v = re.escape(hill.group(1))
+        if not re.search(r"[\w.]+\s*[-+]\s*" + v + r"\b|\b" + v + r"\s*[-+]\s*[\w.]+\s*\)?\s*[,;)]?\s*(?://[^\n]*)?$", scripts, re.M):
+            out.append(f"{hill.group(1)} is the Hill-sphere distance, measured from the smaller body, but it is used as a position from the larger one. Place L1 at (separation - r) and L2 at (separation + r) from the primary, and label each distance with the body it is measured from.")
+    return out[:3]
 
 
 def sim_hud_trail_issues(html_src: str) -> List[str]:
@@ -3849,7 +3921,13 @@ def _playwright_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
                 pg.on("pageerror", lambda e: errors.append(str(e).split("\n")[0][:240]))
                 pg.on("console", lambda m: m.type == "error" and not re.search(r"Failed to load resource|net::ERR", m.text) and errors.append("console.error: " + m.text[:200]))
                 pg.set_content(html_src, wait_until="load", timeout=6000)
-                pg.wait_for_timeout(1500)
+                pg.wait_for_timeout(1200)
+                # Exercise the controls: click every button, nudge every slider and number input, fire a resize, then let frames run.
+                pg.evaluate("""() => { const fire = (el, t) => { try { el.dispatchEvent(new Event(t, {bubbles: true})); } catch (e) {} };
+                  for (const r of document.querySelectorAll('input[type=range], input[type=number]')) { try { const v = parseFloat(r.value || '0'); const st = parseFloat(r.step) || 1; const mx = r.max !== '' ? parseFloat(r.max) : v + st; r.value = String(Math.min(mx, v + st)); } catch (e) {} fire(r, 'input'); fire(r, 'change'); }
+                  for (const b of [...document.querySelectorAll('button')].slice(0, 12)) { try { b.click(); } catch (e) {} }
+                  window.dispatchEvent(new Event('resize')); }""")
+                pg.wait_for_timeout(700)
                 stats = pg.evaluate("""() => { const cs=[...document.querySelectorAll('canvas')]; let painted=0, total=0;
                   for (const c of cs) { if (c.width*c.height < 400) continue; total++;
                     try { const g=c.getContext('2d'); if (!g) { painted++; continue; }
@@ -3885,6 +3963,44 @@ def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
     return {"ok": not issues, "issues": issues[:6], "engine": engine, "warnings": sim_hud_warnings(html_src)}
 
 
+THREE_PIN = "0.169.0"
+THREE_IMPORTMAP = ('<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@' + THREE_PIN + '/build/three.module.js", '
+                   '"three/addons/": "https://cdn.jsdelivr.net/npm/three@' + THREE_PIN + '/examples/jsm/"}}</script>')
+
+
+def add_three_importmap(reply: str, html_src: str) -> str:
+    """Deterministic fix: a module script that imports bare 'three' or 'three/addons/...' needs an importmap, or the browser cannot
+    resolve it. When the page (or a separate JS block it loads) uses such imports and has no importmap, insert a pinned jsdelivr map."""
+    if not html_src or re.search(r"<script[^>]*type=[\"']importmap", html_src, re.I):
+        return html_src
+    code = html_src + "\n" + "\n".join(re.findall(r"```(?:js|javascript|mjs)\s*\n([\s\S]*?)```", reply or "", re.I))
+    if not re.search(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["']three(?:/addons/[^"']*|/examples/jsm/[^"']*)?["']""", code):
+        return html_src
+    m = re.search(r"<head[^>]*>", html_src, re.I) or re.search(r"<html[^>]*>", html_src, re.I)
+    first_module = re.search(r"<script[^>]*type=[\"']module", html_src, re.I)
+    if m and (not first_module or m.end() < first_module.start()):
+        return html_src[:m.end()] + "\n" + THREE_IMPORTMAP + html_src[m.end():]
+    if first_module:
+        return html_src[:first_module.start()] + THREE_IMPORTMAP + "\n" + html_src[first_module.start():]
+    return THREE_IMPORTMAP + "\n" + html_src
+
+
+def inline_local_scripts(reply: str, html_src: str) -> Tuple[str, List[str]]:
+    """When the page loads a local script file (src="main.js") that the reply gives as a separate code block, return the page with that
+    code inlined for checking, plus an issue so the repair makes the artifact a single file the preview can run."""
+    issues: List[str] = []
+    js_blocks = re.findall(r"```(?:js|javascript|mjs)\s*\n([\s\S]*?)```", reply or "", re.I)
+    out = html_src
+    for m in re.finditer(r"<script\b([^>]*)\bsrc=[\"'](?!https?:|//)([^\"']+\.m?js)[\"']([^>]*)>\s*</script>", html_src, re.I):
+        name = m.group(2)
+        code = next((b for b in js_blocks if name.split("/")[-1].split(".")[0].lower() in b[:200].lower()), js_blocks[0] if js_blocks else None)
+        issues.append(f"The page loads {name}, which the preview cannot fetch: put that script inline in the HTML file so it is one self-contained file.")
+        if code:
+            attrs = re.sub(r"\bsrc=[\"'][^\"']+[\"']", "", m.group(1) + m.group(3))
+            out = out.replace(m.group(0), f"<script{attrs}>\n{code}\n</script>", 1)
+    return out, issues[:2]
+
+
 def _replace_html_artifact(reply: str, old_html: str, new_html: str) -> str:
     return reply.replace(old_html, new_html, 1) if old_html in reply else reply
 
@@ -3906,7 +4022,16 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
     art = _extract_html_artifact(reply)
     if not art:
         return reply, info
+    mapped = add_three_importmap(reply, art)
+    if mapped != art:
+        reply, art = _replace_html_artifact(reply, art, mapped), mapped
+        if trace is not None:
+            trace.append("Three.js Importmap Added")
+    full, split_issues = inline_local_scripts(reply, art)
     res = render_check_html(art, runtime=policy.get("runtime", True))
+    extra = split_issues + physics_sanity_issues(user_text, full)
+    if extra:
+        res = {**res, "ok": False, "issues": (res["issues"] + extra)[:6]}
     info.update(checked=True, engine=res["engine"], issues_before=res["issues"], issues_after=res["issues"])
     pending_gaps = list(gaps or [])
     t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 18.0))
@@ -3923,7 +4048,14 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
         new_art = _extract_html_artifact(patched)
         if not new_art:
             continue
+        fixed_art = add_three_importmap(patched, new_art)
+        if fixed_art != new_art:
+            patched, new_art = _replace_html_artifact(patched, new_art, fixed_art), fixed_art
         new_res = render_check_html(new_art, runtime=policy.get("runtime", True))
+        new_full, new_split = inline_local_scripts(patched, new_art)
+        new_extra = new_split + physics_sanity_issues(user_text, new_full)
+        if new_extra:
+            new_res = {**new_res, "ok": False, "issues": (new_res["issues"] + new_extra)[:6]}
         new_gaps = checklist_gaps(pending_gaps, new_art) if pending_gaps else []
         new_rt = sum(1 for x in new_res["issues"] if x.startswith("Runtime error"))
         old_rt = sum(1 for x in res["issues"] if x.startswith("Runtime error"))
@@ -4320,6 +4452,34 @@ async def hub_repo_sources(user_text: str, hf_block: str, limit: int = 8) -> Lis
 _HF_ID = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]{1,40}/[A-Za-z0-9][\w.-]{1,95})(?![\w/])")
 
 
+_KNOWN_HUB_OWNERS = {o.lower() for o in (
+    "meta-llama", "facebook", "google", "google-bert", "google-t5", "microsoft", "openai", "openai-community", "mistralai", "bigscience", "tiiuae", "Qwen",
+    "deepseek-ai", "EleutherAI", "stabilityai", "huggingface", "HuggingFaceH4", "HuggingFaceTB", "sentence-transformers", "nvidia", "allenai", "THUDM",
+    "zai-org", "moonshotai", "01-ai", "databricks", "mosaicml", "tiiuae", "bigcode", "Salesforce", "cardiffnlp", "distilbert", "FacebookAI", "intfloat",
+    "BAAI", "nomic-ai", "ibm-granite", "apple", "amazon", "CohereForAI", "CohereLabs", "black-forest-labs", "runwayml", "laion", "openbmb", "internlm",
+    "xai-org", "unsloth", "TheBloke", "bartowski", "lmsys", "teknium", "NousResearch", "WizardLMTeam", "upstage", "ai21labs", "Snowflake", "jinaai",
+    "dslim", "Helsinki-NLP", "speechbrain", "pyannote", "coqui", "suno", "timm", "keras-io", "datasets", "squad", "glue", "imdb", "wikipedia")}
+_STOP_NAMES = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "its", "their", "this", "that", "other", "others", "etc", "more", "less"}
+
+
+def repo_token_is_explicit(prose: str, start: int, end: int, rid: str, known_owners: set) -> bool:
+    """A slash token counts as a repo ID only when it is valid repo syntax used as an ID: inside backticks, a link or a Hub URL, or in
+    owner/name form with a known or plausible owner. Prose word pairs (lightweight/English-only, EleutherAI/the Pile) never count."""
+    owner, name = rid.split("/", 1)
+    before, after = prose[max(0, start - 40): start], prose[end: end + 2]
+    if re.search(r"huggingface\.co/(?:models/|datasets/|spaces/)?$", before, re.I):
+        return True
+    if before.endswith("`") or before.endswith("[") or after.startswith("`") or after.startswith("]("):
+        return True
+    if name.lower() in _STOP_NAMES or (after[:1] == " " and re.match(r" [A-Z][a-z]+\b", prose[end: end + 15]) and name.islower()):
+        return False  # "EleutherAI/the Pile": the slash joins prose words
+    if owner.lower() in known_owners:
+        return True
+    plausible_owner = bool(re.search(r"[A-Z].*[A-Z]|[A-Za-z]\d|\d[A-Za-z]|-(?:ai|ml|nlp|labs?|research|org|community)$", owner)) or owner.lower().endswith(("ai", "lab", "labs", "research", "nlp"))
+    id_like_name = bool(re.search(r"\d|[._]|-(?:v?\d|base|large|small|mini|instruct|chat|hf|uncased|cased)\b", name, re.I))
+    return plausible_owner and id_like_name
+
+
 _ID_END = r"(?![\w/\]-]|\.[A-Za-z0-9])"
 
 
@@ -4347,8 +4507,11 @@ async def verify_named_resources(reply: str, user_text: str, known: str = "") ->
     prose = re.sub(r"```[\s\S]*?```", " ", reply)
     hf_ctx = bool(re.search(r"hugging\s?face|\bhf\b", user_text + " " + prose, re.IGNORECASE))
     checks: Dict[str, Tuple[str, str]] = {}
+    known_owners = {r.split("/", 1)[0].lower() for r in named_hub_repo_ids(user_text + "\n" + known)} | _KNOWN_HUB_OWNERS
     for m in _HF_ID.finditer(prose):
         rid = m.group(1).rstrip(".")
+        if not repo_token_is_explicit(prose, m.start(1), m.end(1), rid, known_owners):
+            continue
         if re.match(r"^(?:https?:|www\.|and/|or/|w/)", rid, re.I) or re.search(r"\.(?:com|org|io|net|py|js|html|md|txt|json)$", rid, re.I) or re.fullmatch(r"[\d./-]+", rid):
             continue
         around = prose[max(0, m.start() - 160): m.end() + 40].lower()
@@ -6332,9 +6495,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         async def _opt_math():
             if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
+                mixed = bool(_LIVE_DATA_CLAUSE.search(user_text))
                 try:
-                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=9.0)
+                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=14.0 if mixed else 9.0)
                 except asyncio.TimeoutError:
+                    print("[math] prepass timed out" + (" (mixed math + live data)" if mixed else ""), flush=True)
                     return None
             return None
 
@@ -6382,7 +6547,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
-            messages.append({"role": "system", "content": THREE_SCENE_NOTE})
+            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
             layout = SIM_LAYOUT_FIXED_NOTE if re.search(r"\b\d{3,4}\s*[x×]\s*\d{3,4}\b", lowered_text) else SIM_LAYOUT_NOTE
             if re.search(r"\bdouble pendulum\b", lowered_text):
@@ -6391,9 +6556,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
             else:
                 choice = SIM_CHOICE_NOTE
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
@@ -6619,14 +6784,16 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         deep_kind = wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None
         if deep_kind:
             t_deep = time.monotonic()
-            raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""))
+            raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
             stage_times["deep"] = round(time.monotonic() - t_deep, 2)
             print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
         render_info: Dict[str, Any] = {}
-        if cached is None and review_pol["enabled"] and _extract_html_artifact(raw):
+        render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 1, "runtime": True, "review_fill": False, "checklist_llm": False}
+                                                                if is_legacy_11(user_plan, model) else review_pol)
+        if cached is None and render_pol["enabled"] and _extract_html_artifact(raw):
             t_rc = time.monotonic()
-            gaps_for_code = checklist_gaps(checklist, raw) if review_pol["review_fill"] else []
-            raw, render_info = await asyncio.to_thread(render_and_repair, user_text, raw, review_pol, gaps_for_code, trace_log, RENDER_TEST_INJECT.pop(conv.id, None))
+            gaps_for_code = checklist_gaps(checklist, raw) if render_pol["review_fill"] else []
+            raw, render_info = await asyncio.to_thread(render_and_repair, user_text, raw, render_pol, gaps_for_code, trace_log, RENDER_TEST_INJECT.pop(conv.id, None))
             stage_times["render"] = round(time.monotonic() - t_rc, 2)
             stage_times["repairs"] = render_info.get("repairs", 0)
 
