@@ -73,6 +73,10 @@ BUILD_ID = _compute_build_id()
 async def _build_header(request, call_next):
     resp = await call_next(request)
     resp.headers["X-Daedalus-Build"] = BUILD_ID
+    if resp.status_code == 404:
+        resp.headers["Cache-Control"] = "no-store"
+    elif request.method in ("GET", "HEAD") and "text/html" in resp.headers.get("content-type", ""):
+        resp.headers.setdefault("Cache-Control", "no-cache")
     # Tabs opened before the build header existed run a client with no banner code and send no X-Daedalus-Client;
     # their reply renderer shows the note below, so the reload prompt reaches them through the reply itself.
     if (request.method == "POST" and request.url.path in ("/chat", "/upload") and resp.status_code == 200
@@ -94,7 +98,7 @@ os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
-@app.get("/favicon.ico", include_in_schema=False)
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
 async def favicon_ico():
     path = os.path.join("static", "favicon-32.png")
     if os.path.exists(path):
@@ -104,7 +108,7 @@ async def favicon_ico():
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=604800"})
 
 
-@app.get("/landing", include_in_schema=False)
+@app.api_route("/landing", methods=["GET", "HEAD"], include_in_schema=False)
 async def landing_redirect():
     return Response(status_code=307, headers={"Location": "/"})
 
@@ -409,6 +413,7 @@ def public_model_slug(internal_model: str) -> str:
 
 BASE_SYSTEM_PROMPT = (
     "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant. "
+    "Output only the final answer for the user. Never write planning notes, self-talk or thinking aloud (no 'Let's make it...', 'We need to...', 'I should...', 'Okay, so...', 'The user wants...'); start directly with the answer. "
     "Never call yourself GPT, OpenAI, Qwen, Llama, Groq, Apex or any tier or mode name, and never name an underlying model or provider; introduce yourself only when asked who you are.\n"
     "Rules:\n"
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
@@ -2011,7 +2016,9 @@ def get_user_conversation(db: Session, user: User, conversation_id: int) -> Conv
 def strip_thinking_and_tool_tags(text: str) -> str:
     if not text:
         return ""
-    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<(think|thinking|reasoning|reflection)>[\s\S]*?</\1>", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*<(?:think|thinking|reasoning)>[\s\S]*?(?=```|^#{1,3} |\Z)", "", cleaned, flags=re.IGNORECASE | re.MULTILINE) if re.match(r"\s*<(?:think|thinking|reasoning)>", cleaned, re.I) else cleaned
+    cleaned = re.sub(r"^\s*[\s\S]*?</(?:think|thinking|reasoning)>", "", cleaned, count=1, flags=re.IGNORECASE)
     cleaned = re.sub(r"<tool_call>[\s\S]*?</tool_call>", "", cleaned, flags=re.IGNORECASE).strip()
     return cleaned if cleaned else text.strip()
 
@@ -2801,7 +2808,63 @@ def repair_html_code_blocks(text: str) -> str:
     return re.sub(r"(```html[^\n]*\n)([\s\S]*?)(```)", lambda m: m.group(1) + repair_js_in_html(m.group(2)) + m.group(3), text or "", flags=re.IGNORECASE)
 
 
+_SELFTALK_START = re.compile(
+    r"(?:^|(?<=[.!?:]\s)|(?<=^[•*\-]\s)|(?<=^\d\.\s))(?:"
+    r"Okay,?\s+so\b|OK,?\s+so\b|Alright,?\s+so\b|So,?\s+the user\b|The user (?:wants|asks|asked|is asking|needs|requested)\b|The (?:prompt|request|question) (?:asks|wants|says)\b|"
+    r"We need to\b|We should\b|We must\b|We(?:'|’)ll need to\b|I need to\b|I should\b|I(?:'|’)ll (?:start|write|make|use|go|need|add|include|structure)\b|I will (?:start|write|make|use|add|include|structure)\b|My plan\b|Plan:|First,? I(?:'|’)ll\b|Now,? I(?:'|’)ll\b|"
+    r"Let(?:'|’)s (?:make it|make the|make sure|just|go with|use a|use the|implement|structure|code|write (?:the|a|it)|build (?:the|it)|start (?:by writing|coding)|think|figure|plan|keep it|add (?:a|the) (?:button|slider|function|HUD))\b)",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def strip_planning_paragraphs(text: str) -> str:
+    """Conservative: drop whole leading paragraphs before the first code block or heading, and trailing paragraphs after the last code block,
+    when every non-empty line of the paragraph is planning self-talk or the paragraph is a bullet plan that contains self-talk. Tutorial
+    prose ('Let's derive the period', 'we need to integrate both sides' inside an explanation) is kept because it only matches inside planning markers."""
+    if not text or not _SELFTALK_START.search(text):
+        return text
+    parts = re.split(r"(```[\s\S]*?```)", text)
+
+    def is_plan(par: str) -> bool:
+        lines = [l.strip() for l in par.strip().split("\n") if l.strip()]
+        if not lines or any(l.startswith(("#", "|", ">")) for l in lines):
+            return False
+        hits = sum(1 for l in lines if _SELFTALK_START.search(l))
+        if not hits:
+            return False
+        if re.search(r"\byou(?:r)?\b", par, re.I) and not re.search(r"\bthe user\b", par, re.I):
+            return False  # addressed to the reader: explanation, not self-talk
+        bullets = sum(1 for l in lines if re.match(r"^(?:[•*\-]|\d+\.)\s", l))
+        return hits == len(lines) or (bullets >= len(lines) - 1 and hits >= 1 and len(lines) <= 12)
+
+    def trim(seg: str, lead: bool) -> str:
+        pars = re.split(r"(\n\s*\n)", seg)
+        idx = range(0, len(pars), 2) if lead else range(len(pars) - 1 - (len(pars) - 1) % 2, -1, -2)
+        cut = []
+        for i in idx:
+            if not pars[i].strip():
+                continue
+            if lead and re.match(r"\s*#{1,6} ", pars[i]):
+                break
+            if is_plan(pars[i]):
+                cut.append(i)
+            else:
+                break
+        for i in cut:
+            pars[i] = ""
+        if not cut:
+            return seg
+        out = re.sub(r"\n{3,}", "\n\n", "".join(pars))
+        return (out.lstrip("\n") + "\n\n") if lead and out.strip() else (("\n\n" + out.rstrip("\n")) if out.strip() else "")
+    if parts and not parts[0].startswith("```"):
+        parts[0] = trim(parts[0], True)
+    if len(parts) > 1 and not parts[-1].startswith("```"):
+        parts[-1] = trim(parts[-1], False)
+    out = "".join(parts).strip()
+    return out if out else text
+
+
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
+    text = strip_planning_paragraphs(strip_thinking_and_tool_tags(text or ""))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
     text = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", text))
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text)
@@ -3513,7 +3576,7 @@ def wants_deep_pipeline(version: str, complexity: str, user_text: str, stem_mode
         return None
     return deep_engine(user_text, stem_mode, live)
 
-def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True) -> Optional[str]:
+def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True, strong: bool = False) -> Optional[str]:
     """Fast heal for a code reply: the model returns only search/replace edits for the reported problem instead of rewriting
     the whole file (a fraction of the output tokens and time). None when the patch does not apply or the problem remains."""
     try:
@@ -3525,7 +3588,9 @@ def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, str
                 "No other text.")},
             {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nDraft:\n{draft_reply[:24000]}"},
         ]
-        patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
+        patch = call_openrouter(msgs, 0.1, 4000, "medium") if strong else None
+        if not patch:
+            patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
         healed = apply_search_replace(draft_reply, patch)
         if not healed or healed == draft_reply:
             print(f"[heal] patch did not apply ({len(patch or '')} chars)", flush=True)
@@ -3580,7 +3645,7 @@ REVIEW_TIERS = {
     # checklist_llm: allow the small-model checklist on complex prompts; repairs: max patch repairs on a failing render;
     # review_fill: allow one model pass for checklist items the reply missed; runtime: run scripts in the headless check.
     "premium": {"checklist_llm": True, "repairs": 2, "review_fill": True, "runtime": True},
-    "plus": {"checklist_llm": False, "repairs": 1, "review_fill": True, "runtime": True},
+    "plus": {"checklist_llm": False, "repairs": 2, "review_fill": True, "runtime": True},
     "free": {"checklist_llm": False, "repairs": 0, "review_fill": False, "runtime": True},
 }
 _REVIEW_MAX_REPAIRS = max(0, min(2, _env_int("DAEDALUS_REPAIR_MAX", 2, 0)))
@@ -3827,6 +3892,188 @@ def sim_hud_warnings(html_src: str) -> List[str]:
     return ["The HUD has no live total-energy and drift readout."]
 
 
+# --- Deterministic physics facts (restricted three-body Lagrange points, release inside a spinning station) ---
+_LAGRANGE_PAIRS = [
+    # (primary, secondary, mass ratio mu = m2/(m1+m2), separation km, regex)
+    ("Earth", "Moon", 0.0121505856, 384400.0, r"\bearth\b[\s\S]{0,80}\bmoon\b|\bmoon\b[\s\S]{0,80}\bearth\b|\bcislunar\b"),
+    ("Sun", "Earth", 3.0034896e-06, 149597870.7, r"\bsun\b[\s\S]{0,80}\bearth\b|\bearth\b[\s\S]{0,80}\bsun\b|\bjwst\b|\bwebb\b"),
+    ("Sun", "Jupiter", 9.5388e-04, 778570000.0, r"\bjupiter\b"),
+    ("Sun", "Mars", 3.2272e-07, 227939200.0, r"\bmars\b"),
+    ("Saturn", "Titan", 2.366e-04, 1221870.0, r"\btitan\b"),
+    ("Pluto", "Charon", 0.1085, 19596.0, r"\bcharon\b"),
+]
+_LAGRANGE_TRIGGER = re.compile(r"lagrang\w*|three[- ]body|\bcr3bp\b|\bL[1-5]\b|halo orbit|libration point", re.I)
+
+
+def lagrange_points(mu: float) -> Dict[str, Tuple[float, float]]:
+    """L1-L5 in the dimensionless rotating barycentric frame: primary at (-mu, 0), secondary at (1 - mu, 0), separation 1.
+    The collinear points solve the quintic dU/dx = 0 numerically by bisection on each interval."""
+    def f(x: float) -> float:
+        r1, r2 = x + mu, x - 1 + mu
+        return x - (1 - mu) * r1 / abs(r1) ** 3 - mu * r2 / abs(r2) ** 3
+
+    def root(a: float, b: float) -> float:
+        fa = f(a)
+        for _ in range(200):
+            m = 0.5 * (a + b)
+            fm = f(m)
+            if (fm < 0) == (fa < 0):
+                a, fa = m, fm
+            else:
+                b = m
+        return 0.5 * (a + b)
+    eps = 1e-9
+    return {"L1": (root(-mu + eps, 1 - mu - eps), 0.0), "L2": (root(1 - mu + eps, 2.5), 0.0), "L3": (root(-2.5, -mu - eps), 0.0),
+            "L4": (0.5 - mu, 3 ** 0.5 / 2), "L5": (0.5 - mu, -(3 ** 0.5) / 2)}
+
+
+def lagrange_facts(user_text: str) -> Optional[Dict[str, Any]]:
+    t = user_text or ""
+    if not _LAGRANGE_TRIGGER.search(t) or not re.search(r"lagrang|three[- ]body|cr3bp|libration|halo|\bpoints?\b", t, re.I):
+        return None
+    pair = next((p for p in _LAGRANGE_PAIRS if re.search(p[4], t, re.I)), None)
+    if pair is None:
+        if not re.search(r"lagrang|three[- ]body|cr3bp|libration", t, re.I):
+            return None
+        pair = _LAGRANGE_PAIRS[0]
+    p1, p2, mu, a, _ = pair
+    pts = lagrange_points(mu)
+    rows, dist = [], {}
+    for k, (x, y) in pts.items():
+        d1 = ((x + mu) ** 2 + y ** 2) ** 0.5 * a
+        d2 = ((x - 1 + mu) ** 2 + y ** 2) ** 0.5 * a
+        dist[k] = (x * a, y * a, d1, d2)
+        rows.append(f"- {k}: x = {x:+.6f}, y = {y:+.6f} (dimensionless) = ({x * a:,.0f} km, {y * a:,.0f} km); {d1:,.0f} km from the {p1}, {d2:,.0f} km from the {p2}")
+    note = (f"VERIFIED PHYSICS FACTS (computed by the server: circular restricted three-body problem, {p1}-{p2}, mu = m_{p2}/(m_{p1}+m_{p2}) = {mu:.10g}, "
+            f"separation a = {a:,.1f} km; collinear points from solving the quintic numerically). Shared rotating barycentric frame: {p1} at ({-mu * a:,.1f} km, 0), "
+            f"{p2} at ({(1 - mu) * a:,.1f} km, 0), x-axis from {p1} to {p2}, y-axis 90 degrees ahead in the orbital plane:\n" + "\n".join(rows) +
+            f"\nUse these exact positions; never place L1 at a*(mu/3)^(1/3) from the {p1} (that Hill estimate is the distance from the {p2}). L1 lies between the bodies, "
+            f"L2 beyond the {p2}, L3 opposite the {p2} beyond the {p1}, and L4/L5 lead/trail the {p2} by 60 degrees in the same orbital plane as the {p2} "
+            "(for a Three.js y-up scene, that plane is x-z: map frame y to scene z for every body and point alike). State each distance with the body it is measured from. "
+            "For a 3D or canvas scene: use scaled units with separation = 100 units (multiply every dimensionless x, y above by 100, or every km value by 100/a, for bodies, markers and spacecraft alike), draw the primary with radius 6 units, the secondary 3 units, "
+            "each L-point marker 2.5 units with its label, and a dropped spacecraft 2 units (never true-scale radii, which are invisible), put a perspective camera "
+            "(near 0.1, far 10000) at about (0, 140, 170) looking at the origin so all five points are framed on load, and integrate in dimensionless time "
+            "(one orbital period = 2*pi) with a time warp so a dropped object visibly moves within seconds; a drop button must add a visible object at once.")
+    return {"kind": "lagrange", "note": note, "primary": p1, "secondary": p2, "a": a, "dist": dist}
+
+
+def station_release_facts(user_text: str) -> Optional[Dict[str, Any]]:
+    """An object released inside a spinning station moves in a straight line in the inertial frame until it meets the rim again:
+    |r0 + v t| = R gives t = -2 (r0 . v) / |v|^2. Handles a radially inward throw (or a drop) from the rim or from a height above it."""
+    t = (user_text or "").replace("\u2212", "-")
+    lt = t.lower()
+    if not (re.search(r"\b(?:spin\w*|rotat\w*|centrifug\w*|artificial gravity)\b", lt) and re.search(r"\b(?:station|habitat|ring|cylinder|torus|wheel|drum|spacecraft|ship)\b", lt)
+            and re.search(r"\b(?:throw\w*|threw|toss\w*|launch\w*|releas\w*|drop\w*|let go|fire\w*|kick\w*|jump\w*)\b", lt)):
+        return None
+    if re.search(r"\b(?:spinward|antispinward|anti-spinward|tangential\w*|sideways|along the (?:rim|floor))\b", lt):
+        return None
+    num = r"(\d+(?:\.\d+)?)"
+    mR = re.search(r"radius\s*(?:of|is|=|:)?\s*(?:about\s*)?" + num + r"\s*(km|m)\b", lt) or re.search(num + r"\s*(km|m|-?\s*met(?:er|re)s?)\b[- ]*(?:in\s+)?radius", lt) \
+        or re.search(r"diameter\s*(?:of|is|=|:)?\s*" + num + r"\s*(km|m)\b", lt) or re.search(num + r"\s*(km|m)\b[- ]*(?:in\s+)?diameter", lt)
+    if not mR:
+        return None
+    R = float(mR.group(1)) * (1000.0 if mR.group(2).startswith("km") else 1.0)
+    if "diameter" in mR.group(0):
+        R /= 2
+    g0 = 9.80665
+    omega = None
+    m = re.search(num + r"\s*rpm\b", lt)
+    if m:
+        omega = float(m.group(1)) * 2 * 3.141592653589793 / 60
+    m = m or re.search(num + r"\s*rad\s*/\s*s\b", lt)
+    if omega is None and m:
+        omega = float(m.group(1))
+    if omega is None:
+        mg = re.search(r"(?:\b" + num + r"|\b(one|half|a))\s*-?\s*g(?:ee)?\b(?!\w)", lt) or re.search(r"\b(earth(?:-like)?|normal|full|standard) gravity\b", lt)
+        if not mg:
+            return None
+        word = (mg.group(2) if mg.re.groups >= 2 else None) if mg.lastindex and mg.lastindex >= 2 else None
+        level = float(mg.group(1)) if mg.group(1) and re.fullmatch(r"\d+(?:\.\d+)?", mg.group(1)) else (0.5 if (word or "") == "half" else 1.0)
+        omega = (level * g0 / R) ** 0.5
+    mv = re.search(num + r"\s*(?:m\s*/\s*s|meters? per second|metres? per second|mps)\b", lt)
+    v = float(mv.group(1)) if mv else 0.0
+    if v and not re.search(r"\b(?:up|upward\w*|inward\w*|toward\w* the (?:hub|center|centre|axis)|radially)\b", lt):
+        return None
+    mh = re.search(num + r"\s*(m|cm)\s*(?:above|off|from) the (?:floor|rim|deck|ground)", lt) or re.search(r"height of\s*" + num + r"\s*(m|cm)\b", lt)
+    h = (float(mh.group(1)) * (0.01 if mh.group(2) == "cm" else 1.0)) if mh else 0.0
+    r0 = R - h
+    if r0 <= 0 or (v == 0 and h == 0):
+        return None
+    vx, vy = -v, omega * r0
+    sp2 = vx * vx + vy * vy
+    t_hit = -2 * (r0 * vx) / sp2 if h == 0 else (-(r0 * vx) + ((r0 * vx) ** 2 + sp2 * (R * R - r0 * r0)) ** 0.5) / sp2
+    import math as _m
+    hx, hy = r0 + vx * t_hit, vy * t_hit
+    ang_ball = _m.degrees(_m.atan2(hy, hx))
+    ang_station = _m.degrees(omega * t_hit)
+    rmin = abs(r0 * vy) / sp2 ** 0.5 if v else r0
+    period = 2 * _m.pi / omega
+    note = ("VERIFIED PHYSICS FACTS (computed by the server; inertial-frame straight-line motion, no forces act after release):\n"
+            f"- station radius R = {R:g} m, spin rate omega = {omega:.10g} rad/s ({omega * 60 / (2 * _m.pi):.4f} rpm, period {period:.3f} s), rim speed omega*R = {omega * R:.4f} m/s\n"
+            f"- release radius r0 = {r0:g} m, release velocity in the inertial frame = ({vx:g}, {vy:.4f}) m/s (radial, tangential)\n"
+            f"- the object meets the rim again after t = {t_hit:.4f} s (solving |r0 + v t| = R)\n"
+            f"- closest approach to the axis: {rmin:.3f} m" + (" (it never reaches the hub)" if rmin > 0.01 * R else "") + "\n"
+            f"- inertial angle travelled by the object: {ang_ball:.3f} deg; the station turns {ang_station:.3f} deg in that time, so it lands "
+            f"{abs(ang_ball - ang_station):.3f} deg ({abs(ang_ball - ang_station) * _m.pi / 180 * R:.3f} m along the rim) "
+            + ("spinward (ahead) of" if ang_ball > ang_station else "antispinward (behind)") + " the release point\n"
+            "State exactly these times and angles. In a simulation: integrate with a fixed timestep driven by wall-clock time (performance.now, real-time scaled, "
+            "several substeps per frame), start the object at its release point (distance r0 from the axis, not at the axis), test for the rim only while it moves outward "
+            "(so it does not count as landed at the moment of release), stop it when its distance from the axis reaches R (clamp it to the rim and draw an impact marker), and show the landing time.")
+    return {"kind": "station", "note": note, "t_hit": t_hit, "R": R}
+
+
+def station_readout_issues(text: str, facts: Dict[str, Any]) -> List[str]:
+    """Live HUD text of a running station sim, read after the object should have landed: a distance from the axis beyond the rim, or still in flight."""
+    R = facts["R"]
+    out = []
+    for m in re.finditer(r"(?i)(?:distance from (?:the )?(?:axis|hub|cent(?:er|re))|\br\s*\((?:from )?axis\)|\bfrom axis|\|r\||\br\b)\s*[:=(]?[^0-9\n-]{0,12}(\d+(?:\.\d+)?)\s*m\b", text):
+        if float(m.group(1)) > 1.03 * R:
+            out.append(f"The object is {float(m.group(1)):g} m from the axis, outside the {R:g} m rim: it passed through the rim instead of stopping there.")
+            break
+    if not out and re.search(r"(?i)\bin flight\b|\bflying\b|\bairborne\b", text) and not re.search(r"(?i)\blanded\b|\bimpact\w*\s*[:=]?\s*\d", text):
+        out.append(f"The object is still in flight long after the verified landing time of {facts['t_hit']:.3f} s: the rim test never fires.")
+    return out
+
+
+def physics_facts(user_text: str) -> Optional[Dict[str, Any]]:
+    try:
+        return lagrange_facts(user_text) or station_release_facts(user_text)
+    except Exception as e:
+        print(f"[physics] facts failed: {type(e).__name__}", flush=True)
+        return None
+
+
+def physics_fact_mismatches(reply: str, facts: Optional[Dict[str, Any]]) -> List[str]:
+    """Stated numbers in the reply (prose and code strings) that contradict the verified facts."""
+    if not facts or not reply:
+        return []
+    out: List[str] = []
+    txt = reply.replace("\u2009", " ").replace("\u202f", " ")
+    if facts["kind"] == "station":
+        T = facts["t_hit"]
+        prose = re.sub(r"```[\s\S]*?```", " ", txt)
+        for m in re.finditer(r"(?i)(?:land\w*|hits?|strik\w*|return\w*|touch\w*|reach\w*|impact\w*|meets?)[^.\n]{0,60}?(?:after|at|in|t\s*=|time\s*(?:of|:|=)?)\s*(?:about\s*|≈\s*|~\s*)?(\d+(?:\.\d+)?)\s*s\b", prose):
+            val = float(m.group(1))
+            if abs(val - T) > 0.03 * T:
+                out.append(f"The reply says the object lands after {val:g} s, but the verified straight-line solution gives {T:.3f} s.")
+                break
+        return out
+    a = facts["a"]
+    for m in re.finditer(r"(?is)\b(L[1-5])\b([^.\n]{0,90}?)(\d{1,3}(?:[ ,]\d{3})+|\d{4,})(?:\.\d+)?\s*km\b([^.\n]{0,40})", txt):
+        k, val = m.group(1).upper(), float(re.sub(r"[ ,]", "", m.group(3)))
+        x, y, d1, d2 = facts["dist"][k]
+        ctx = (m.group(2) + m.group(4)).lower()
+        ok = [abs(abs(x)), abs(y), d1, d2, ((x ** 2 + y ** 2) ** 0.5)]
+        if any(abs(val - c) <= 0.03 * max(c, 1) for c in ok):
+            near = min(ok, key=lambda c: abs(val - c))
+            if facts["primary"].lower() in ctx and abs(near - d2) < abs(near - d1) and abs(d1 - d2) > 0.05 * a:
+                out.append(f"{k} is given as {val:,.0f} km from the {facts['primary']}, but that is its distance from the {facts['secondary']}; from the {facts['primary']} it is {d1:,.0f} km.")
+            continue
+        if val < 5 * a:
+            out.append(f"{k} is given as {val:,.0f} km, but the verified value is {d1:,.0f} km from the {facts['primary']} ({d2:,.0f} km from the {facts['secondary']}).")
+    return list(dict.fromkeys(out))[:3]
+
+
 def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
     """Generic, prompt-agnostic checks on a simulation artifact: dead buttons, pass-through boundaries, circular eccentric orbits."""
     out: List[str] = []
@@ -3834,6 +4081,7 @@ def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
     scripts = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html_src or "", re.I))
     if not scripts:
         return out
+    scripts = re.sub(r"/\*[\s\S]*?\*/|(?<![:\\\"'`])//[^\n]*", "", scripts)
     dead = []
     for m in re.finditer(r"<button\b([^>]*)>([\s\S]*?)</button>", html_src, re.I):
         attrs, label = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()[:30]
@@ -3847,16 +4095,23 @@ def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
         dead.append(label or "(unnamed)")
     if dead:
         out.append("These buttons have no click handler, so they do nothing: " + ", ".join(dead[:5]) + ". Wire each with addEventListener so it changes the scene at once.")
-    if re.search(r"\b(?:walls?|rim|boundar(?:y|ies)|container|box|floor|hull|enclos\w*|bounce|bouncing|inside (?:a|the)|station|track)\b", lt) and re.search(r"\b(?:vx|vy|vel|velocity|v\.x|speed)\b", scripts):
-        if not re.search(r"collid|collision|impact|\bhit\b|bounce|reflect|restitution|clamp|Math\.min\(\s*[^)]*(?:R|radius|width|height)", scripts, re.I):
+    if re.search(r"\b(?:walls?|rim|boundar(?:y|ies)|container|box|floor|hull|enclos\w*|bounce|bouncing|inside (?:a|the)|station|track)\b", lt) and re.search(r"\b(?:vx|vy|vr|vz|v[θt]\w*|vel\w*|velocity|v\.x|speed)\b", scripts):
+        code_only = re.sub(r"`[^`]*`|\"[^\"\n]*\"|'[^'\n]*'", "''", scripts)
+        bound_cmp = re.search(r"[\w)\]]\s*(?:>=?|<=?)\s*\(?\s*(?:[\w.]*?(?:\bR\b|radius|RADIUS|Radius|rim|Rim|RIM|wall|Wall|width|height|W\b|H\b|bound\w*))", code_only)
+        if not re.search(r"collid|collision|impact|\bhit\b|bounce|reflect|restitution|clamp|Math\.min\(\s*[^)]*(?:R|radius|width|height)", scripts, re.I) or not bound_cmp:
             out.append("The scene has walls or a rim but no collision handling: objects pass through. Test each object against every boundary each substep, reflect or stop it there, and draw an impact marker.")
     if re.search(r"\beccentric\w*|\becc\b|\be\s*=\s*0?\.\d", lt) and re.search(r"\borbit", lt + scripts.lower()):
         if not re.search(r"\.ellipse\(|1\s*-\s*(?:e|ecc|p\.e|\w+\.e)\s*\*\s*(?:e|ecc|p\.e|\w+\.e)|sqrt\(\s*1\s*-\s*\w+(?:\.e)?\s*\*\*\s*2|\(1\s*-\s*\w+(?:\.e)?\)|1\s*\+\s*\w+(?:\.e)?\s*\*\s*Math\.cos", scripts):
             out.append("The orbits ignore their eccentricity (drawn or started as circles). Draw each orbit as an ellipse with b = a*sqrt(1 - e*e) and the star at a focus, and start each body at perihelion r = a(1 - e).")
+    fixed = re.search(r"(?:const|let|var)\s+(\w*dt\w*|step\w*|h)\s*=\s*(0?\.\d+|\d+(?:\.\d+)?e-\d+)\s*;", scripts, re.I)
+    if fixed and re.search(r"requestAnimationFrame", scripts) and re.search(r"\b\w+\s*\+=\s*" + re.escape(fixed.group(1)) + r"\b", scripts) \
+            and not re.search(r"performance\.now|Date\.now|getDelta|getElapsedTime|\.timeStamp|\bfunction\s+\w+\s*\(\s*\w+\s*\)[^{]*\{[^}]*\b(?:ts|time|now|timestamp|t_?ms)\b", scripts):
+        out.append(f"The loop advances one fixed step ({fixed.group(1)} = {fixed.group(2)}) per animation frame, so simulated time runs at frame-rate speed, not real time. "
+                   "Accumulate wall-clock time from performance.now() (times a speed factor, capped per frame) and run as many fixed substeps as fit.")
     hill = re.search(r"(?:const|let|var)\s+(\w+)\s*=\s*[\w.]+\s*\*\s*(?:Math\.cbrt\(|Math\.pow\()\s*\(?\s*\w+\s*/\s*\(?\s*3", scripts)
     if hill and re.search(r"lagrange|\bL[1-5]\b", lt + scripts):
         v = re.escape(hill.group(1))
-        if not re.search(r"[\w.]+\s*[-+]\s*" + v + r"\b|\b" + v + r"\s*[-+]\s*[\w.]+\s*\)?\s*[,;)]?\s*(?://[^\n]*)?$", scripts, re.M):
+        if not re.search(r"[\w.]+\s*-\s*" + v + r"\b|\b" + v + r"\s*-\s*[\w.]+", scripts) or re.search(r"Vector3\(\s*" + v + r"\s*,|\[\s*" + v + r"\s*,|x\s*:\s*" + v + r"\s*[,}]", scripts):
             out.append(f"{hill.group(1)} is the Hill-sphere distance, measured from the smaller body, but it is used as a position from the larger one. Place L1 at (separation - r) and L2 at (separation + r) from the primary, and label each distance with the body it is measured from.")
     return out[:3]
 
@@ -3905,7 +4160,105 @@ def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
             return None
 
 
-def _playwright_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
+_HIDE_OVERLAY_CSS = "body *{visibility:hidden !important;transition:none !important} canvas{visibility:visible !important}"
+
+
+def _canvas_shot(pg) -> Optional[List[int]]:
+    """Grayscale 320x228 sample of what the canvases show, with every overlay hidden. None when the page has no large canvas."""
+    from PIL import Image  # type: ignore
+    import io as _io
+    if not pg.evaluate("() => [...document.querySelectorAll('canvas')].some(c => c.getBoundingClientRect().width * c.getBoundingClientRect().height > 20000)"):
+        return None
+    h = pg.evaluate("""(css) => { const s = document.createElement('style'); s.id = '__dd_hide'; s.textContent = css; document.head.appendChild(s); return 1; }""", _HIDE_OVERLAY_CSS)
+    try:
+        png = pg.screenshot(type="png")
+    finally:
+        pg.evaluate("() => { const s = document.getElementById('__dd_hide'); if (s) s.remove(); }")
+    im = Image.open(_io.BytesIO(png)).convert("L").resize((320, 228))
+    return list(im.getdata()) if h else None
+
+
+def _shot_diff(a: List[int], b: List[int]) -> float:
+    return sum(1 for x, y in zip(a, b) if abs(x - y) > 14) / max(1, len(a))
+
+
+def _visual_probe(pg) -> Dict[str, Any]:
+    """After the page settles: the share of canvas pixels that differ from the background (a black or empty scene is ~0), and the
+    buttons whose click changes neither the DOM nor the picture beyond what the running animation already changes."""
+    out: Dict[str, Any] = {"content": None, "dead": []}
+    try:
+        s0 = _canvas_shot(pg)
+        if s0 is None:
+            return out
+        bg = max(set(s0), key=s0.count)
+        out["content"] = sum(1 for x in s0 if abs(x - bg) > 18) / len(s0)
+        if out["content"] < 0.0015:
+            return out
+        n = pg.evaluate("() => document.querySelectorAll('button').length")
+        pg.wait_for_timeout(250)
+        s1 = _canvas_shot(pg)
+        base = _shot_diff(s0, s1)
+        pg.evaluate("""() => { window.__ddSeen = new Set(); window.__ddNew = 0; window.__ddBase = true;
+          new MutationObserver(ms => { for (const m of ms) { if (m.type === 'attributes' && m.attributeName === 'style' && m.target.tagName === 'CANVAS') continue;
+            const n = m.type === 'characterData' ? m.target.parentNode : m.target; if (window.__ddBase) window.__ddSeen.add(n); else if (!window.__ddSeen.has(n)) window.__ddNew++; } })
+          .observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true}); }""")
+        pg.wait_for_timeout(400)
+        pg.evaluate("() => { window.__ddBase = false; }")
+        prev = _canvas_shot(pg) or s1
+        for i in range(min(n, 8)):
+            label = pg.evaluate("(i) => { const b = document.querySelectorAll('button')[i]; if (!b || b.disabled || !b.offsetParent) return null; return (b.innerText || b.title || '').trim().slice(0, 30) || '(unnamed)'; }", i)
+            if label is None or re.search(r"pause|stop|reset|clear|hide|full ?screen|close|help|info", label, re.I):
+                continue
+            pg.evaluate("() => { window.__ddNew = 0; }")
+            pg.evaluate("(i) => { try { document.querySelectorAll('button')[i].click(); } catch (e) {} }", i)
+            pg.wait_for_timeout(300)
+            cur = _canvas_shot(pg)
+            mut = pg.evaluate("() => window.__ddNew")
+            d = _shot_diff(prev, cur) if cur and prev else 1.0
+            if not mut and d <= base * 1.5 + 0.0008:
+                out["dead"].append(label)
+            prev = cur
+    except Exception as e:
+        print(f"[render] visual probe skipped: {type(e).__name__}", flush=True)
+    return out
+
+
+_THREE_PROBE = ("export * from '{u}'; import * as T from '{u}'; "
+                "class WebGLRenderer extends T.WebGLRenderer {{ constructor(...a) {{ super(...a); const _r = this.render.bind(this); "
+                "this.render = (s, c) => {{ window.__ddScene = s; window.__ddCam = c; return _r(s, c); }}; }} }} export {{ WebGLRenderer }};")
+
+
+def _three_probe_html(html_src: str) -> str:
+    """Point the page's importmap entry for three at a data: module that re-exports it and records the scene and camera on each render."""
+    m = re.search(r'("three"\s*:\s*")(https://[^"]+three(?:\.module)?\.(?:min\.)?js)(")', html_src)
+    if not m:
+        return html_src
+    import base64 as _b64
+    mod = "data:text/javascript;base64," + _b64.b64encode(_THREE_PROBE.format(u=m.group(2)).encode()).decode()
+    return html_src[:m.start()] + m.group(1) + mod + m.group(3) + html_src[m.end():]
+
+
+_THREE_FRAMING_JS = """() => { const s = window.__ddScene, c = window.__ddCam; if (!s || !c || !c.projectionMatrix) return null;
+  c.updateMatrixWorld(); const objs = []; s.traverseVisible(o => { if ((o.isMesh || o.isSprite || o.isPoints) && o.geometry) objs.push(o); });
+  let inView = 0, total = 0, huge = 0, tiny = 0, hidden = 0; const h = 640; const vis = [], bodies = [];
+  for (const o of objs) { if (o.isPoints && o.geometry.attributes && o.geometry.attributes.position && o.geometry.attributes.position.count > 200) continue;
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); const bs = o.geometry.boundingSphere; if (!bs) continue;
+    const p = bs.center.clone().applyMatrix4(o.matrixWorld); const sc = o.getWorldScale(p.clone()); const rad = bs.radius * Math.max(sc.x, sc.y, sc.z);
+    if (rad > 1e6 * Math.max(1, p.length()) || (o.material && o.material.side === 1)) continue;
+    total++; const d = p.distanceTo(c.position); const v = p.clone().project(c);
+    const inside = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.05 && Math.abs(v.y) <= 1.05; if (inside) inView++;
+    const fov = (c.fov || 50) * Math.PI / 180; const px = c.isPerspectiveCamera ? rad / Math.max(1e-9, d * Math.tan(fov / 2)) * h / 2 : 10;
+    if (inside && px > h * 0.45) huge++; if (inside && px < 1.0) tiny++;
+    const isOcc = /Sphere|Box|Icosahedron|Dodecahedron|Octahedron|Capsule/.test(o.geometry.type || '');
+    if (isOcc && !o.isSprite) bodies.push({inside, far: p.length()});
+    if (inside) vis.push({x: v.x * h / 2, y: v.y * h / 2, r: px, d: d, rad: rad, sprite: !!o.isSprite, occ: /Sphere|Box|Icosahedron|Dodecahedron|Octahedron|Capsule/.test(o.geometry.type || '') && !(o.material && (o.material.transparent && o.material.opacity < 0.6 || o.material.wireframe))}); }
+  for (const a of vis) { if (a.sprite) continue; if (vis.some(b => b !== a && b.occ && b.r > 2 * a.r && Math.hypot(a.x - b.x, a.y - b.y) < b.r * 0.9 && a.d > b.d - b.rad)) hidden++; }
+  const inMax = Math.max(0, ...bodies.filter(b => b.inside).map(b => b.far));
+  const strays = bodies.filter(b => !b.inside && inMax > 0 && b.far > 3 * inMax).length;
+  return {total, inView, huge, tiny, hidden, strays, meshes: vis.filter(x => !x.sprite).length}; }"""
+
+
+def _playwright_runtime_check(html_src: str, facts: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Real headless Chromium when Playwright is installed; network limited to well-known script CDNs."""
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
@@ -3920,12 +4273,25 @@ def _playwright_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
                 pg.route("**/*", lambda route: route.continue_() if (route.request.url.startswith(("data:", "about:", "blob:")) or any(h in route.request.url.split("/")[2] for h in _RENDER_CDN_ALLOW if "//" in route.request.url)) else route.abort())
                 pg.on("pageerror", lambda e: errors.append(str(e).split("\n")[0][:240]))
                 pg.on("console", lambda m: m.type == "error" and not re.search(r"Failed to load resource|net::ERR", m.text) and errors.append("console.error: " + m.text[:200]))
-                pg.set_content(html_src, wait_until="load", timeout=6000)
-                pg.wait_for_timeout(1200)
-                # Exercise the controls: click every button, nudge every slider and number input, fire a resize, then let frames run.
+                pg.set_content(_three_probe_html(html_src), wait_until="load", timeout=6000)
+                pg.wait_for_timeout(2200)
+                try:
+                    framing = pg.evaluate(_THREE_FRAMING_JS)
+                except Exception:
+                    framing = None
+                visual = _visual_probe(pg)
+                readout = []
+                if facts:
+                    if facts.get("kind") == "station":
+                        pg.wait_for_timeout(int(min(8.0, 2 * facts["t_hit"] + 1.5) * 1000))
+                    hud_text = re.sub(r"[ \t]*\n+[ \t]*", " ", pg.evaluate("() => document.body ? document.body.innerText : ''"))
+                    readout = [x.replace("The reply says", "It shows") for x in physics_fact_mismatches(hud_text, facts)]
+                    if facts.get("kind") == "station":
+                        readout += station_readout_issues(hud_text, facts)
+                # Exercise the controls: nudge every slider and number input, fire a resize, then let frames run.
                 pg.evaluate("""() => { const fire = (el, t) => { try { el.dispatchEvent(new Event(t, {bubbles: true})); } catch (e) {} };
                   for (const r of document.querySelectorAll('input[type=range], input[type=number]')) { try { const v = parseFloat(r.value || '0'); const st = parseFloat(r.step) || 1; const mx = r.max !== '' ? parseFloat(r.max) : v + st; r.value = String(Math.min(mx, v + st)); } catch (e) {} fire(r, 'input'); fire(r, 'change'); }
-                  for (const b of [...document.querySelectorAll('button')].slice(0, 12)) { try { b.click(); } catch (e) {} }
+                  for (const b of [...document.querySelectorAll('button')].slice(8, 12)) { try { b.click(); } catch (e) {} }
                   window.dispatchEvent(new Event('resize')); }""")
                 pg.wait_for_timeout(700)
                 stats = pg.evaluate("""() => { const cs=[...document.querySelectorAll('canvas')]; let painted=0, total=0;
@@ -3937,12 +4303,13 @@ def _playwright_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
             finally:
                 b.close()
         return {"errors": list(dict.fromkeys(errors))[:6], "draws": stats.get("painted", 0) if stats.get("canvases") else -1, "canvases": stats.get("canvases", 0),
-                "body_nodes": stats.get("nodes", 0), "engine": "playwright"}
+                "body_nodes": stats.get("nodes", 0), "engine": "playwright", "content_frac": visual.get("content"), "dead_buttons": visual.get("dead", []),
+                "framing": framing, "readout": readout}
     except Exception:
         return None
 
 
-def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
+def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """{'ok', 'issues', 'engine'}: static checks always, then a runtime check (Playwright, else node, else none).
     A canvas app that draws nothing after load is reported as a blank canvas."""
     issues = _static_html_check(html_src)
@@ -3950,7 +4317,7 @@ def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
     if runtime and REVIEW_RENDER_CHECK and not issues:
         res = None
         if REVIEW_RENDER_ENGINE in ("auto", "playwright"):
-            res = _playwright_runtime_check(html_src)
+            res = _playwright_runtime_check(html_src, facts)
         if res is None and REVIEW_RENDER_ENGINE in ("auto", "node"):
             res = _node_runtime_check(html_src)
         if res is not None:
@@ -3960,6 +4327,29 @@ def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
             uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
             if uses_canvas and not uses_gl and res.get("draws") == 0 and not res.get("errors"):
                 issues.append("Blank canvas: nothing is drawn after the page loads (the animation loop never draws or never starts).")
+            elif res.get("content_frac") is not None and res["content_frac"] < 0.0015 and not res.get("errors"):
+                issues.append("The scene renders almost empty after 2 seconds (a black or blank view): the objects are too small or outside the camera view. "
+                              "Use scaled units (largest span about 100 to 200 units), give every body and marker a radius of at least 2 to 3% of that span (exaggerated, not true scale), "
+                              "and place the camera at 1.5 to 2 times the span from the centre, looking at it, so the whole system is framed on load.")
+            fr = res.get("framing") or {}
+            if fr.get("total", 0) >= 2 and not res.get("errors"):
+                if fr["inView"] < fr["total"] * 0.6:
+                    issues.append(f"The opening camera shows only {fr['inView']} of {fr['total']} scene objects: move the camera back (about 1.5 to 2 times the scene span) and aim it at the centre so everything is framed on load.")
+                elif fr.get("huge"):
+                    issues.append("The opening camera is too close: one object fills most of the view and hides the rest. Place the camera about 1.5 to 2 times the scene span from the centre.")
+                elif fr.get("strays"):
+                    issues.append(f"{fr['strays']} bodies sit far outside the view, many times farther out than everything else (a unit or scale-factor error in their positions). "
+                                  "Convert every position with the same scale factor so all bodies appear in the opening view.")
+                elif fr.get("hidden", 0) >= 3 and fr["hidden"] >= 0.25 * max(1, fr.get("meshes", 0)):
+                    issues.append(f"{fr['hidden']} scene objects sit inside or behind a larger body, so they cannot be seen (often positions left in dimensionless or km units "
+                                  "while the bodies use scene units). Convert every position with the same scale factor.")
+                elif fr.get("tiny", 0) > fr["total"] * 0.5:
+                    issues.append("Most scene objects are smaller than a pixel from the opening camera: exaggerate their radii (2 to 3% of the scene span) or move the camera closer.")
+            for x in res.get("readout") or []:
+                issues.append("The running simulation's own readout is wrong: " + x + " Fix the initial conditions and the physics so the simulated result matches.")
+            if res.get("dead_buttons"):
+                issues.append("Clicking these buttons changes nothing visible: " + ", ".join(res["dead_buttons"][:5]) + ". Each click must change the scene at once "
+                              "(add a visible object, move it, or update a readout).")
     return {"ok": not issues, "issues": issues[:6], "engine": engine, "warnings": sim_hud_warnings(html_src)}
 
 
@@ -4011,7 +4401,7 @@ RENDER_TEST_INJECT: Dict[int, str] = {}
 
 
 def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: Optional[List[str]] = None,
-                      trace: Optional[List[str]] = None, broken_override: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+                      trace: Optional[List[str]] = None, broken_override: Optional[str] = None, facts_note: str = "") -> Tuple[str, Dict[str, Any]]:
     """Render-check the HTML artifact in a reply and run at most policy['repairs'] patch repairs.
     A repair is kept only when the re-check has fewer issues. Missing checklist items ride along in the same patch request."""
     info: Dict[str, Any] = {"checked": False, "repairs": 0, "issues_before": [], "issues_after": [], "engine": None}
@@ -4028,20 +4418,23 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
         if trace is not None:
             trace.append("Three.js Importmap Added")
     full, split_issues = inline_local_scripts(reply, art)
-    res = render_check_html(art, runtime=policy.get("runtime", True))
+    facts = physics_facts(user_text) if facts_note else None
+    res = render_check_html(art, runtime=policy.get("runtime", True), facts=facts)
     extra = split_issues + physics_sanity_issues(user_text, full)
     if extra:
         res = {**res, "ok": False, "issues": (res["issues"] + extra)[:6]}
     info.update(checked=True, engine=res["engine"], issues_before=res["issues"], issues_after=res["issues"])
     pending_gaps = list(gaps or [])
-    t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 18.0))
-    for _ in range(min(2, policy.get("repairs", 0))):
+    t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 30.0))
+    for attempt in range(min(2, policy.get("repairs", 0))):
         if res["ok"] or time.monotonic() > t_deadline:
             break
         reason = " ".join(res["issues"])
+        if facts_note:
+            reason += " Use these verified values: " + facts_note[:1800]
         if pending_gaps:
             reason += (" " if reason else "") + "The app is also missing these requested features: " + "; ".join(pending_gaps[:6]) + ". Add them."
-        patched = run_patch_heal_pass(user_text, reply, reason.strip(), strict=False)
+        patched = run_patch_heal_pass(user_text, reply, reason.strip(), strict=False, strong=attempt > 0)
         info["repairs"] += 1
         if not patched:
             continue
@@ -4051,7 +4444,7 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
         fixed_art = add_three_importmap(patched, new_art)
         if fixed_art != new_art:
             patched, new_art = _replace_html_artifact(patched, new_art, fixed_art), fixed_art
-        new_res = render_check_html(new_art, runtime=policy.get("runtime", True))
+        new_res = render_check_html(new_art, runtime=policy.get("runtime", True), facts=facts)
         new_full, new_split = inline_local_scripts(patched, new_art)
         new_extra = new_split + physics_sanity_issues(user_text, new_full)
         if new_extra:
@@ -5748,13 +6141,16 @@ def mcp_select_tools(user_text: str, conns: List[McpConnection]) -> List[Dict[st
         except ValueError:
             continue
         server_hit = conn.name.lower() in lowered or conn.slug.lower() in lowered
+        registry = bool(re.search(r"hugging\s?face|\bhf\b|npm|pypi|crates", (conn.name or "") + " " + (conn.slug or ""), re.I))
+        if registry and not server_hit and not is_resource_question(user_text) and not named_hub_repo_ids(user_text):
+            continue
         for t in tools:
             if t.get("name") in disabled:
                 continue
             name_terms = set(_mcp_terms(t.get("name", "")))
             desc_terms = set(_mcp_terms((t.get("description") or "")[:300]))
             score = 3 * len(q & name_terms) + len(q & desc_terms) + (3 if server_hit else 0)
-            if score >= 3:
+            if score >= 3 and (server_hit or q & name_terms or len(q & desc_terms) >= 4):
                 scored.append((score, conn, t))
     scored.sort(key=lambda x: -x[0])
     picked = []
@@ -6519,6 +6915,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if version == "1.2" and complexity != "trivial" and effort == "medium" and not sandbox_math and not CODEGEN_PATTERN.search(user_text):
             effort = "high"  # 1.2 reasons longer than 1.1 on every non-trivial, non-codegen prompt
 
+        phys_facts = physics_facts(user_text) if complexity != "trivial" else None
+        if phys_facts:
+            messages.append({"role": "system", "content": phys_facts["note"]})
+            if not sandbox_math:
+                trace_log.append("Verified Math Sandbox")
         if sandbox_math:
             messages.append({"role": "system", "content": sandbox_math + "\n" + SANDBOX_DERIVATION_NOTE})
             trace_log.append("Verified Math Sandbox")
@@ -6782,20 +7183,33 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         deep_sources = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX"))
         deep_kind = wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None
+        if deep_kind == "math" and hub_src and not sandbox_math and not phys_facts:
+            deep_kind = None  # registry facts are already verified against the live hub sources; a math check pass adds ~30 s and nothing to check
         if deep_kind:
             t_deep = time.monotonic()
             raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
             stage_times["deep"] = round(time.monotonic() - t_deep, 2)
             print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
         render_info: Dict[str, Any] = {}
-        render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 1, "runtime": True, "review_fill": False, "checklist_llm": False}
+        render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 2, "runtime": True, "review_fill": False, "checklist_llm": False}
                                                                 if is_legacy_11(user_plan, model) else review_pol)
         if cached is None and render_pol["enabled"] and _extract_html_artifact(raw):
             t_rc = time.monotonic()
             gaps_for_code = checklist_gaps(checklist, raw) if render_pol["review_fill"] else []
-            raw, render_info = await asyncio.to_thread(render_and_repair, user_text, raw, render_pol, gaps_for_code, trace_log, RENDER_TEST_INJECT.pop(conv.id, None))
+            raw, render_info = await asyncio.to_thread(render_and_repair, user_text, raw, render_pol, gaps_for_code, trace_log, RENDER_TEST_INJECT.pop(conv.id, None), (phys_facts or {}).get("note", ""))
             stage_times["render"] = round(time.monotonic() - t_rc, 2)
             stage_times["repairs"] = render_info.get("repairs", 0)
+
+        if cached is None and phys_facts:
+            bad_facts = physics_fact_mismatches(raw, phys_facts)
+            if bad_facts:
+                t_pf = time.monotonic()
+                fixed_pf = await asyncio.to_thread(run_patch_heal_pass, user_text, raw, " ".join(bad_facts) + " Correct every such statement (prose, HUD text and code) to the verified values: " + phys_facts["note"][:1800], False, True)
+                if fixed_pf and len(physics_fact_mismatches(fixed_pf, phys_facts)) < len(bad_facts):
+                    raw = fixed_pf
+                    trace_log.append("Physics Facts Corrected")
+                stage_times["facts"] = round(time.monotonic() - t_pf, 2)
+                print(f"[physics] mismatches={len(bad_facts)} fixed={raw is fixed_pf}", flush=True)
 
         server_ran = False
         if cached is None and user_plan in ("plus", "premium"):
