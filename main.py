@@ -2162,7 +2162,8 @@ def fix_et_dates(text: str) -> str:
 
 
 def fix_live_stamps(text: str, telemetry: str) -> str:
-    """A model-written 'UTC' date/time that differs from the fetched one (for example a day taken from the hour) is replaced by the fetched timestamp."""
+    """A model-written 'UTC' stamp that is the fetch time (same hour and minute) on the wrong day is replaced by the fetched timestamp.
+    Any other date-time (an event such as a past or scheduled launch) is the event's own time and is kept."""
     text = fix_et_dates(text)
     m = re.search(r"fetched (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC(?: \((?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\d E[DS]T\))?)", telemetry or "")
     if not m:
@@ -2177,7 +2178,8 @@ def fix_live_stamps(text: str, telemetry: str) -> str:
             else:
                 dm = re.match(rf"(?:\w+,?\s+)?(\d{{1,2}})\s+({months})\w*\.?,?\s+(\d{{4}})", g)
                 d = datetime.strptime(f"{dm.group(1)} {dm.group(2)} {dm.group(3)}", "%d %b %Y").strftime("%Y-%m-%d")
-            return g if d == day else stamp
+            hm = re.search(r"(\d\d):(\d\d)", g[10:] if re.match(r"\d{4}", g) else g[g.find(":") - 2:])
+            return stamp if (d != day and hm and hm.group(0) == stamp[11:16]) else g
         except Exception:
             return x.group(0)
     pat = rf"(?:\d{{4}}[-\u2011]\d\d[-\u2011]\d\d|(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*,?\s+)?\d{{1,2}}\s+(?:{months})\w*\.?,?\s+\d{{4}})[ T\u202f,]+\d\d:\d\d(?::\d\d)?[ \u202f]?UTC(?:[ \u202f]*\(\d\d:\d\d(?::\d\d)?[ \u202f]E[DS]T\))?"
@@ -3108,6 +3110,60 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
     return None
 
 
+def count_rendered_sources(final: str, allowed_urls: List[str]) -> int:
+    """Number of distinct fetched sources whose link appears in the reply (URLs compared without scheme, www, fragment or trailing slash)."""
+    def norm(u: str) -> str:
+        return re.sub(r"^https?://(?:www\.)?|#.*$|/+$", "", (u or "").strip()).lower()
+    links = {norm(u) for u in re.findall(r"https?://[^\s)\]>\"']+", final or "")}
+    return len({norm(u) for u in allowed_urls if norm(u) in links})
+
+
+_WORLD_ZONES = [
+    (r"new york|nyc|\beastern\b|\best\b|\bedt\b|boston|miami|atlanta|washington|toronto", "America/New_York", "New York"),
+    (r"chicago|\bcentral time\b|\bcst\b|\bcdt\b|dallas|houston", "America/Chicago", "Chicago"),
+    (r"denver|\bmountain time\b", "America/Denver", "Denver"),
+    (r"phoenix|arizona", "America/Phoenix", "Phoenix"),
+    (r"los angeles|\bla\b|san francisco|seattle|\bpacific time\b|\bpst\b|\bpdt\b|vancouver", "America/Los_Angeles", "Los Angeles"),
+    (r"anchorage|alaska", "America/Anchorage", "Anchorage"),
+    (r"honolulu|hawaii", "Pacific/Honolulu", "Honolulu"),
+    (r"mexico city", "America/Mexico_City", "Mexico City"),
+    (r"s[aã]o paulo|brazil", "America/Sao_Paulo", "Sao Paulo"),
+    (r"london|\buk\b|britain|england", "Europe/London", "London"),
+    (r"paris|france|berlin|germany|madrid|rome|amsterdam", "Europe/Paris", "Paris/Berlin"),
+    (r"moscow", "Europe/Moscow", "Moscow"),
+    (r"dubai", "Asia/Dubai", "Dubai"),
+    (r"india|mumbai|delhi|kolkata", "Asia/Kolkata", "India"),
+    (r"beijing|shanghai|china|hong kong|singapore", "Asia/Shanghai", "Beijing/Shanghai"),
+    (r"tokyo|japan", "Asia/Tokyo", "Tokyo"),
+    (r"seoul|korea", "Asia/Seoul", "Seoul"),
+    (r"sydney|melbourne", "Australia/Sydney", "Sydney"),
+    (r"brisbane", "Australia/Brisbane", "Brisbane"),
+    (r"perth", "Australia/Perth", "Perth"),
+    (r"auckland|new zealand", "Pacific/Auckland", "Auckland"),
+]
+
+
+def world_clock_telemetry(lower: str) -> Optional[str]:
+    """Current date, time, weekday and DST state per named place, computed from the server clock and the IANA zone database."""
+    if not re.search(r"\b(?:what(?:'s| is)? (?:the )?(?:current |exact )?(?:date|time|day)|current (?:date|time|day)|time (?:is it|right now|now)|date and time|time and date|day of the week|daylight saving|\bdst\b|time zones?)\b", lower):
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(timezone.utc)
+        rows = [f"UTC: {now.strftime('%Y-%m-%d %H:%M:%S')} UTC, {now.strftime('%A')}"]
+        seen = set()
+        for pat, zone, label in _WORLD_ZONES:
+            if zone in seen or not re.search(pat, lower):
+                continue
+            seen.add(zone)
+            t = now.astimezone(ZoneInfo(zone))
+            dst = bool(t.dst())
+            rows.append(f"{label} ({zone}): {t.strftime('%Y-%m-%d %H:%M:%S')} {t.tzname()} (UTC{t.strftime('%z')[:3]}:{t.strftime('%z')[3:]}), {t.strftime('%A')}, daylight saving time {'in effect' if dst else 'not in effect'}")
+        return "• WORLD CLOCK (computed by the server from its clock and the IANA time zone database; state these exact values):\n" + "\n".join(rows)
+    except Exception:
+        return None
+
+
 async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional[str]:
     lower = user_text.lower()
     telemetry_lines: List[str] = []
@@ -3243,6 +3299,10 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             except Exception:
                 pass
 
+    wc = None if telemetry_lines else world_clock_telemetry(lower)
+    if wc:
+        telemetry_lines.append(wc)
+        trace_log.append("World Clock")
     return ("VERIFIED LIVE TELEMETRY (fetched this second by the server; it is the live data you have, so use these exact values and never say live data is missing for items listed here):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
 
 
@@ -4717,7 +4777,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     ), timeout=max(3.0, 16.0 - (time.monotonic() - t_start)))
                     if redo and len(redo) > len(raw or "") + 150:
                         raw = redo
-                        trace_log.append("Derivation Retry")
+                        print(f"[retry] derivation conv={conv.id}", flush=True)
                 except Exception:
                     pass
         trace_log.append(f"Route: {complexity}")
@@ -4857,8 +4917,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
         final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
-        used = len({u for u in allowed_urls if u in final})
-        trace_log = [f"Synthesized {used} Live Sources" if (x.startswith("Synthesized ") and x.endswith(" Live Sources") and used) else x for x in trace_log]
+        used = count_rendered_sources(final, allowed_urls)
+        trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
+        trace_log = [x for x in trace_log if x]
         if re.search(r"\bbox(?:ed)?\s+(?:exactly\s+)?the\s+identity\s+as\s+stated|\bbox\s+exactly\s+the\s+(?:stated\s+)?identity", lowered_text):
             final = enforce_stated_identity(final, user_text)
         if cache_key and cached is None and final and not is_false_refusal(final):
@@ -5049,8 +5110,9 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", lowered_text)))
         final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
-        used = len({u for u in allowed_urls if u in final})
-        trace_log = [f"Synthesized {used} Live Sources" if (x.startswith("Synthesized ") and x.endswith(" Live Sources") and used) else x for x in trace_log]
+        used = count_rendered_sources(final, allowed_urls)
+        trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
+        trace_log = [x for x in trace_log if x]
         brand_label = public_model_label(active_model)
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
