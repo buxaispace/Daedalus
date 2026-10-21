@@ -479,9 +479,14 @@ SIM_SCENE_NOTE = (
     "and convert to pixels only when drawing, with one separate scale: ppm = 0.45 * Math.min(W, H) / (full reach of the system in metres), the system's centre or pivot placed so the full reach fits on the canvas; "
     "draw every body (filled circles of radius 8 px or more for bobs and masses, lines for rods); start from a nonzero displaced state (e.g. angles of 2 rad, never all at rest at equilibrium) so motion is visible at once; "
     "integrate with classic RK4 at a fixed dt of about 0.002 to 0.005 s (several substeps per frame); "
-    "keep visible trails for moving bodies: at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
+    "keep visible trails for moving bodies: push one trail point per body per animation frame (never per integration substep, so the trail spans about a minute), at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
     "show a small HUD with SI units (time in s and the main state variables with units) and a conserved-quantity readout such as total energy in J with its relative drift from the start, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); "
     "start running on load and declare every variable before first use."
+)
+SIM_LAYOUT_NOTE = (
+    " Layout: the main canvas fills the window (canvas.width = innerWidth, canvas.height = innerHeight, set on load and on resize, and W, H, the pivot and the scale recomputed from them each frame); "
+    "never a fixed-size canvas or wrapper such as 800x600 and never a centered fixed box. All sliders, buttons and readouts go in one panel, position: fixed; top: 12px; left: 12px; max-width: 300px; "
+    "each plot canvas goes position: fixed; right: 12px; bottom: 12px (never top/left rules that pull it under the panel). Fit the drawing scale to the canvas so the motion or trajectory spans about 80% of the free width and height (scale each axis to its own data range, not a fixed fraction of the smaller side)."
 )
 DOUBLE_PENDULUM_NOTE = (
     " Double pendulum (standard Lagrangian equations; angles from the downward vertical, y up; use exactly this): "
@@ -2215,8 +2220,24 @@ def fence_bare_html(text: str) -> str:
     return text if not dm else text[:dm.start()] + "```html\n" + dm.group(0) + "\n```" + text[dm.end():]
 
 
+_JS_DECL_LINE = re.compile(r"(?m)^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([^\n;]*)")
+_JS_DECL_BARE = re.compile(r"((?:^|,)[ \t]*[A-Za-z_$][\w$]*)[ \t]*(\[\]|\{\})(?=[ \t]*(?:,|$))")
+
+
+def repair_js_declarations(code: str) -> str:
+    """Repairs a declaration list item written without its '=' (const a = [], b[]; -> b = []), a model typo
+    that is a SyntaxError ("Missing initializer") and would stop the whole script before the preview runs."""
+    def fix(m):
+        return m.group(1) + _JS_DECL_BARE.sub(lambda k: k.group(1) + " = " + k.group(2), m.group(2))
+    return _JS_DECL_LINE.sub(fix, code or "")
+
+
+def repair_html_code_blocks(text: str) -> str:
+    return re.sub(r"(```html[^\n]*\n)([\s\S]*?)(```)", lambda m: m.group(1) + repair_js_declarations(m.group(2)) + m.group(3), text or "", flags=re.IGNORECASE)
+
+
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
-    text = fence_bare_html(text or "")
+    text = repair_html_code_blocks(fence_bare_html(text or ""))
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text)
     text = text.replace("{,}", ",")
     text = re.sub(r"\blim\(\s*([^()\s]{1,12})\s*→\s*([^()\s]{1,12})\s*\)", r"lim(\1→\2)", text)
@@ -2509,6 +2530,8 @@ def sim_physics_issues(reply_text: str) -> str:
             if fdef and re.search(r"\.value\s*=(?!=)", fdef.group(1)):
                 issues.append(f"A slider input handler calls {fn.group(1)}(), which writes default values back into the sliders, so no slider can be changed: in input handlers update the parameter from the slider and restart the motion without touching any slider value; only the Reset button restores defaults.")
                 break
+    if re.search(r"pendulum", code, flags=re.IGNORECASE) and "getContext" in code and not re.search(r"\.arc\s*\(", code):
+        issues.append("The pendulum bobs are never drawn: draw each bob as a filled circle (ctx.arc with radius 8 px or more) after the trails, every frame.")
     return " ".join(issues)
 
 
@@ -3356,6 +3379,14 @@ async def nobel_sources(text: str) -> List[Dict[str, Any]]:
                     prize.append({"title": f"The Nobel Prize in {fm.group(1).title()} {ym.group(1)} – {title} (NobelPrize.org)", "url": url, "snippet": body[:420], "content": body[:3000], "site": "nobelprize.org", "ts": 170.0})
             except Exception:
                 continue
+        # Every laureate must reach the answer: the summary's award sentence lists all of them, so it leads the sources.
+        for src in prize:
+            am = re.search(r"\bwas awarded (?:jointly )?(?:with one half )?to ([^\"“”]{3,240}?)\s*[\"“]([^\"”]{5,240})[\"”]", src["content"])
+            if am:
+                fact = f"The Nobel Prize in {fm.group(1).title()} {ym.group(1)} was awarded to {am.group(1).strip()} \"{am.group(2).strip()}\"."
+                prize.insert(0, {"title": f"The Nobel Prize in {fm.group(1).title()} {ym.group(1)} – Laureates (NobelPrize.org)", "url": src["url"], "snippet": fact[:420],
+                                 "content": "Include each of these facts in the answer and name every laureate listed here: " + fact, "site": "nobelprize.org", "ts": 170.0})
+                break
         return prize
     sur = names[0].split()[-1].lower()
     out: List[Dict[str, Any]] = []
@@ -4144,6 +4175,7 @@ def mcp_connection_public(conn: McpConnection) -> Dict[str, Any]:
 async def mcp_save_connection(db: Session, user: "User", slug: str, name: str, url: str, auth_type: str,
                               secret: Dict[str, Any], header_name: Optional[str] = None) -> McpConnection:
     conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.url == url).first()
+    is_new = conn is None
     if conn is None:
         conn = McpConnection(user_id=user.id, slug=slug, name=name, url=url)
         db.add(conn)
@@ -4151,7 +4183,13 @@ async def mcp_save_connection(db: Session, user: "User", slug: str, name: str, u
     conn.secret_enc = mcp_encrypt(secret) if secret else None
     conn.transport = "auto"
     db.commit()
-    tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
+    try:
+        tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
+    except Exception:
+        if is_new:
+            db.delete(conn)
+            db.commit()
+        raise
     conn.tools_cache = json.dumps([{"name": t.get("name"), "description": (t.get("description") or "")[:600],
                                     "inputSchema": t.get("inputSchema") or {}, "annotations": t.get("annotations") or {}} for t in tools if t.get("name")][:80])
     db.commit()
@@ -4552,9 +4590,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
             messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + ("" if re.search(r"\bdouble pendulum\b", lowered_text) else " If you choose a double pendulum:" + DOUBLE_PENDULUM_NOTE)})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + SIM_LAYOUT_NOTE + ("" if re.search(r"\bdouble pendulum\b", lowered_text) else " If you choose a double pendulum:" + DOUBLE_PENDULUM_NOTE)})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
@@ -4647,7 +4685,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
                 cited_sources = live_sources[:max_src]
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:550]}" for i, s in enumerate(live_sources[:max_src], 1)]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}" for i, s in enumerate(live_sources[:max_src], 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
                     "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
                     "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]):\n" + "\n\n".join(fmt)})
@@ -4683,7 +4721,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 except Exception:
                     pass
         trace_log.append(f"Route: {complexity}")
-        raw = fence_bare_html(raw or "")
+        raw = repair_html_code_blocks(fence_bare_html(raw or ""))
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:

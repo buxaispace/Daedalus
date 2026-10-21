@@ -274,6 +274,7 @@
     @keyframes bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.35; } 40% { transform: scale(1); opacity: 1; } }
 
     #sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 20; }
+    .ans-box { display: inline-block; border: 1.5px solid rgba(167,139,250,0.75); border-radius: 6px; padding: 2px 10px; margin: 2px 0; background: rgba(124,108,255,0.08); font-weight: 600; line-height: 1.6; }
     #artifact-modal {
       display: none; position: fixed; inset: 0; z-index: 60; background: #050508;
       width: 100vw; height: 100vh; height: 100dvh; padding: 0; margin: 0;
@@ -845,6 +846,21 @@
       a.download = "daedalus_code." + ext; a.click();
     };
 
+    const PREVIEW_FIT_FIXED = '<style>html,body{margin:0!important;padding:0!important;width:100vw;height:100vh;overflow:hidden!important;background:#050508}<\/style>' +
+      '<script>(function(){function fit(){var cs=[].slice.call(document.querySelectorAll("canvas"));if(!cs.length)return;var c=cs.sort(function(a,b){return b.width*b.height-a.width*a.height;})[0];' +
+      'var t=c,p=c.parentElement;while(p&&p!==document.body&&p.offsetWidth<=c.offsetWidth+48&&p.offsetHeight<=c.offsetHeight+160){t=p;p=p.parentElement;}' +
+      'if(!t.__daedW){t.style.transform="none";t.__daedW=t.offsetWidth||c.width;t.__daedH=t.offsetHeight||c.height;}' +
+      'var s=Math.min(innerWidth*0.97/t.__daedW,innerHeight*0.97/t.__daedH);t.style.position="fixed";t.style.left="50%";t.style.top="50%";t.style.margin="0";t.style.transformOrigin="50% 50%";t.style.transform="translate(-50%,-50%) scale("+s+")";window.__daedFit=s;}' +
+      'window.addEventListener("load",function(){fit();setTimeout(fit,120);});window.addEventListener("resize",fit);})();<\/script>';
+    const PREVIEW_OVERLAY_LAYOUT = '<script>(function(){function lay(){var vw=innerWidth,vh=innerHeight,M=12,placed=[],all=[].slice.call(document.body.querySelectorAll("*"));' +
+      'var ov=all.filter(function(el){if(/^__daed/.test(el.id||"")||/^(SCRIPT|STYLE)$/.test(el.tagName))return false;var st=getComputedStyle(el);if(st.position!=="absolute"&&st.position!=="fixed")return false;if(st.display==="none"||st.visibility==="hidden")return false;var r=el.getBoundingClientRect();return r.width>8&&r.height>8&&r.width*r.height<0.6*vw*vh;});' +
+      'ov=ov.filter(function(el){return !ov.some(function(o){return o!==el&&o.contains(el);});});function ctl(el){return !!el.querySelector("input,button,select,textarea");}ov.sort(function(a,b){return ctl(b)-ctl(a);});' +
+      'function hit(a,b){return a.left<b.right-2&&b.left<a.right-2&&a.top<b.bottom-2&&b.top<a.bottom-2;}' +
+      'ov.forEach(function(el){var r=el.getBoundingClientRect();if(!placed.some(function(q){return hit(r,q);})){placed.push(r);return;}' +
+      'var w=r.width,h=r.height,spots=ctl(el)?[[M,M],[vw-w-M,M],[M,vh-h-M],[vw-w-M,vh-h-M]]:[[vw-w-M,vh-h-M],[vw-w-M,M],[M,vh-h-M],[M,M]];for(var i=0;i<4;i++){var x=spots[i][0],y=spots[i][1],nr={left:x,top:y,right:x+w,bottom:y+h};if(x<0||y<0||placed.some(function(q){return hit(nr,q);}))continue;' +
+      'el.style.position="fixed";el.style.left=x+"px";el.style.top=y+"px";el.style.right="auto";el.style.bottom="auto";el.style.margin="0";el.style.zIndex=el.style.zIndex||"40";placed.push(nr);return;}placed.push(r);});}' +
+      'window.addEventListener("load",function(){setTimeout(lay,200);});})();<\/script>';
+
 window.previewHtmlArtifact = function(btn) {
       const codeEl = btn.closest(".code-block-wrap")?.querySelector("code");
       if (!codeEl) return;
@@ -1008,10 +1024,15 @@ window.previewHtmlArtifact = function(btn) {
       const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100vw";c.style.height=c.height>150?c.height+"px":"100vh";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
       const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
       const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
+      rawHtml = repairPreviewScripts(rawHtml);
+      const syntaxErr = previewSyntaxError(rawHtml);
+      const scriptText = (rawHtml.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || []).join("\n");
+      const fixedCanvas = !isGridApp && !isThree && !/\binner(?:Width|Height)\b|client(?:Width|Height)|offset(?:Width|Height)|getBoundingClientRect|ResizeObserver/.test(scriptText) &&
+        (/<canvas\b[^>]*\bwidth\s*=\s*["']?\d{3}/i.test(rawHtml) || /\.width\s*=\s*\d{3}\b/.test(scriptText));
       const ctrlFix = '<style>button,input,select,label,textarea,a,[role=button]{pointer-events:auto!important;}:where(button){color:#e4e4e7;font:inherit;font-size:13px;background-color:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);border-radius:6px;padding:4px 10px;cursor:pointer}<\/style>' +
         '<script>(function(){var snap=[];function take(){snap=[].slice.call(document.querySelectorAll("input,select,textarea")).map(function(el){return [el, el.type==="checkbox"||el.type==="radio"?el.defaultChecked:(el.tagName==="SELECT"?(el.querySelector("option[selected]")||el.options[0]||{}).value:el.defaultValue)];});}' +
         'document.addEventListener("DOMContentLoaded",take);window.addEventListener("click",function(e){var b=e.target&&e.target.closest&&e.target.closest("button,[role=button],input[type=button],input[type=reset]");if(!b||/^__z_/.test(b.id||""))return;var tag=((b.id||"")+" "+(b.textContent||b.value||"")).toLowerCase();if(!/\\breset\\b|\\brestart\\b/.test(tag))return;if(!snap.length)take();snap.forEach(function(p){var el=p[0],v=p[1];if(!el.isConnected||v===undefined)return;if(el.type==="checkbox"||el.type==="radio"){if(el.checked===v)return;el.checked=v;}else{if(el.value===String(v))return;el.value=v;}el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});},true);})();<\/script>';
-      let harness = ((isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : autoFillEngine + canvasFix) + ctrlFix;
+      let harness = ((isGridApp || isThree) ? '<style>html,body{margin:0;background:#050508;color:#e4e4e7;}<\/style>' + canvasFix : (fixedCanvas ? PREVIEW_FIT_FIXED : autoFillEngine + PREVIEW_OVERLAY_LAYOUT) + canvasFix) + ctrlFix;
       if (isThree) {
         const T_VER = "0.150.1";
         const T_UMD = "0.147.0";
@@ -1065,24 +1086,58 @@ window.previewHtmlArtifact = function(btn) {
           return /^\s*(?:import|export)\s|\bimport\s*\(|\bimport\.meta\b/m.test(body) ? m : "<script" + a + b + ">" + body + "<\/script>";
         });
       }
-      harness = '<script>(function(){var sent=0;function rep(m){if(sent++>2)return;try{parent.postMessage({daedPreviewError:String(m).slice(0,600)},"*");}catch(e){}}window.addEventListener("error",function(e){if(e&&e.message)rep(e.message+(e.lineno?" (line "+e.lineno+")":""));},true);window.addEventListener("unhandledrejection",function(e){rep("Unhandled promise rejection: "+((e.reason&&(e.reason.stack||e.reason.message))||e.reason));});})();<\/script>' + harness;
+      const headAt = (rawHtml.match(/<head[^>]*>/i) ? rawHtml.slice(0, rawHtml.search(/<head[^>]*>/i)) : "").split("\n").length;
+      const harnessLines = (harness.match(/\n/g) || []).length;
+      harness = '<script>(function(){var sent=0,H=' + harnessLines + ',A=' + headAt + ';function rep(m){if(sent++>2)return;try{parent.postMessage({daedPreviewError:String(m).slice(0,600)},"*");}catch(e){}}window.addEventListener("error",function(e){if(e&&e.message){var ln=e.lineno||0;if(ln>A+H)ln-=H;rep(e.message+(ln?" (line "+ln+" of the code)":""));}},true);window.addEventListener("unhandledrejection",function(e){rep("Unhandled promise rejection: "+((e.reason&&(e.reason.stack||e.reason.message))||e.reason));});})();<\/script>' + harness;
       const headMatch = rawHtml.match(/<head[^>]*>/i);
       document.getElementById("artifact-iframe").srcdoc = headMatch
         ? rawHtml.replace(headMatch[0], headMatch[0] + harness)
         : harness + rawHtml;
       document.getElementById("artifact-modal").classList.add("open");
+      if (syntaxErr) handlePreviewError(syntaxErr);
     };
 
-    window.addEventListener("message", async function(ev) {
+    function repairPreviewScripts(html) {
+      return html.replace(/(<script\b(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi, function(m, open, body, close) {
+        const fixed = body.replace(/^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([^\n;]*)/gm, function(d, kw, list) {
+          return kw + list.replace(/((?:^|,)[ \t]*[A-Za-z_$][\w$]*)[ \t]*(\[\]|\{\})(?=[ \t]*(?:,|$))/g, "$1 = $2");
+        });
+        return open + fixed + close;
+      });
+    }
+    function previewSyntaxError(html) {
+      const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi; let m;
+      while ((m = re.exec(html))) {
+        const attrs = m[1], body = m[2];
+        if (/\bsrc=|type=["'](?!text\/javascript|module)[^"']*["']/i.test(attrs) || !body.trim()) continue;
+        if (/^\s*(?:import|export)\s|\bimport\s*\(|\bimport\.meta\b/m.test(body)) continue;
+        try { new Function(body); }
+        catch (e) {
+          if (!(e instanceof SyntaxError)) continue;
+          let line = 0;
+          const lines = body.split("\n");
+          for (let i = 1; i <= lines.length; i++) { try { new Function(lines.slice(0, i).join("\n")); } catch (x) { if (x.message === e.message) { line = i; break; } } }
+          const at = line ? html.slice(0, m.index + m[0].indexOf(">") + 1).split("\n").length + line - 1 : 0;
+          return "SyntaxError: " + e.message + (at ? " (line " + at + " of the code: " + lines[line - 1].trim().slice(0, 120) + ")" : "");
+        }
+      }
+      return "";
+    }
+
+    window.addEventListener("message", function(ev) {
       const fr = document.getElementById("artifact-iframe");
       if (!ev.data || !ev.data.daedPreviewError || !fr || ev.source !== fr.contentWindow) return;
+      handlePreviewError(ev.data.daedPreviewError);
+    });
+    async function handlePreviewError(msg) {
       const codeEl = window.__artifactCode, errBox = document.getElementById("artifact-error");
       if (!codeEl || !errBox) return;
-      const msg = ev.data.daedPreviewError;
+      if (codeEl.__lastErr === msg && codeEl.__fixing) return;
+      codeEl.__lastErr = msg;
       errBox.style.display = "block";
       codeEl.__fixCount = codeEl.__fixCount || 0;
       if (codeEl.__fixCount >= 2 || (codeEl.__fixCount >= 1 && !/^Sanity check/.test(msg))) { errBox.textContent = "Preview error: " + msg; return; }
-      codeEl.__fixCount++;
+      codeEl.__fixCount++; codeEl.__fixing = true;
       errBox.textContent = "Preview error: " + msg + "\nAsking Daedalus to fix it...";
       try {
         const r = await fetch("/fix_preview", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify({ code: codeEl.textContent, error: msg }) });
@@ -1097,7 +1152,8 @@ window.previewHtmlArtifact = function(btn) {
       } catch (e) {
         errBox.textContent = "Preview error: " + msg + "\nAuto-fix failed: " + (e.message || e);
       }
-    });
+      codeEl.__fixing = false;
+    }
 
     function closeArtifactModal() {
       if (document.fullscreenElement) { document.exitFullscreen().catch(function() {}); }
@@ -1286,7 +1342,7 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+|\/[^\s\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$1 ↗</a>')
         .replace(/(^|[\s\n(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2 ↗</a>')
-        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*\*\[\s+([^*]+?)\s+\]\*\*/g, '<span class="ans-box">$1</span>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
         .replace(/(^|[^\w*])\*(?=\S)([^*\n]{1,80}?\S|\S)\*(?![\w*])/g, '$1<em>$2</em>')
         .replace(/\n{3,}/g, "\n\n");
 
@@ -1331,7 +1387,8 @@ window.previewHtmlArtifact = function(btn) {
       function maybeReload() {
         const box = document.getElementById("message");
         const typing = box && box.value.trim().length > 0;
-        if (stale && inflight === 0 && !typing && (document.hidden || Date.now() - lastInput > 45000)) location.reload();
+        const previewOpen = !!document.querySelector("#artifact-modal.open, #apps-modal.open, #plans-modal.open");
+        if (stale && inflight === 0 && !typing && !previewOpen && document.hidden) location.reload();
       }
       ["keydown", "pointerdown", "input"].forEach(function(ev) { window.addEventListener(ev, function() { lastInput = Date.now(); }, true); });
       document.addEventListener("visibilitychange", maybeReload);
@@ -1392,7 +1449,7 @@ window.previewHtmlArtifact = function(btn) {
     function showError(msg) { authError.textContent = msg; authError.style.display = "block"; }
     function hideError() { authError.style.display = "none"; }
     function showAuth() { showLanding(); }
-    function showChatUI(name) { landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
     function setStatus(text, color) { statusEl.textContent = text; statusEl.style.color = color || "var(--green)"; }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
 
@@ -1587,7 +1644,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     authSubmit.addEventListener("click", (e) => { e.preventDefault(); doAuth(); });
     authForm.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAuth(); } });
-    logoutBtn.addEventListener("click", () => { stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; showAuth(); });
+    logoutBtn.addEventListener("click", () => { try { sessionStorage.removeItem("daed_in_app"); } catch (e) {} stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; showAuth(); });
 
     resendVerify.addEventListener("click", async () => {
       const res = await fetch("/resend-verification", { method: "POST", headers: authHeaders() });
@@ -1998,7 +2055,7 @@ window.previewHtmlArtifact = function(btn) {
             userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI();
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             if (data.display_name) localStorage.setItem("nebula_name", data.display_name);
-            setLandingSignedIn(data.display_name); showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
+            setLandingSignedIn(data.display_name); if (sessionStorage.getItem("daed_in_app")) showChatUI(data.display_name); else showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
           }
           if (res.status === 401 || res.status === 403) clearToken();
         } catch (e) {}
@@ -2177,14 +2234,17 @@ window.previewHtmlArtifact = function(btn) {
       const sheet = document.getElementById("apps-sheet"), sheetBody = document.getElementById("apps-sheet-body"), sheetErr = document.getElementById("apps-sheet-err");
       let state = { catalog: [], connections: [] }, loaded = false;
       window.setMcpEnabled = function (on) { if (btn) btn.style.display = on ? (getComputedStyle(document.getElementById("plans-btn")).display || "inline-block") : "none"; };
-      function say(t, ok) { msgEl.textContent = t || ""; msgEl.className = "apps-banner" + (t ? " show" : "") + (ok ? " ok" : ""); }
+      function say(t, ok) { msgEl.textContent = t || ""; msgEl.className = "apps-banner" + (t ? " show" : "") + (ok ? " ok" : ""); if (t && msgEl.scrollIntoView) msgEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
       function busy(b, on, label) { b.disabled = on; b.classList.toggle("loading", on); if (label) b.textContent = label; }
       async function api(path, opts) {
         const o = Object.assign({ headers: {} }, opts || {});
         o.headers = Object.assign({}, o.headers, authHeaders());
         if (o.json) { o.body = JSON.stringify(o.json); o.headers["Content-Type"] = "application/json"; delete o.json; }
-        const r = await fetch(path, o); let d = {};
+        const ctrl = new AbortController(), timer = setTimeout(function () { ctrl.abort(); }, 45000);
+        o.signal = ctrl.signal;
+        let r; try { r = await fetch(path, o); } finally { clearTimeout(timer); }
+        let d = {};
         try { d = await r.json(); } catch (e) {}
         if (!r.ok) throw new Error(d.error || d.detail || ("Request failed (" + r.status + ")"));
         return d;
@@ -2332,7 +2392,8 @@ window.previewHtmlArtifact = function(btn) {
             const w = window.open(d.authorize_url, "daedalus_mcp_oauth", "width=560,height=720");
             say(w ? "Finish signing in to " + item.name + " in the new window." : "Allow pop-ups to sign in to " + item.name + ".", !!w);
           } else if (d.needs_key) { openKey(item, d.reason, body); }
-        } catch (e) { say(e.message); }
+          else say("Could not connect to " + item.name + ": " + (d.error || d.detail || "the server sent an unexpected reply") + ".");
+        } catch (e) { const em = e.name === "AbortError" ? "the server did not answer within 45 seconds" : (e.message || "unknown error"); say(/^Could not connect/.test(em) ? em : "Could not connect to " + item.name + ": " + em); }
         if (button) busy(button, false, "Connect");
       }
       window.addEventListener("message", function (ev) {
