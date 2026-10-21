@@ -373,7 +373,7 @@ STEM_DIRECTIVE = (
 
 SIM_CONTROLS_NOTE = (
     "Simulation control rules: sliders are inputs only; the animation loop must never write to a slider or its label (keep live state such as the current angle in separate variables and show it in a readout). "
-    "A parameter slider for an initial condition (initial angle, initial position) restarts the run from that value when moved. "
+    "A parameter slider for an initial condition (initial angle, initial position, launch speed) restarts the motion from the current slider values when moved; a slider's input handler only reads its own value into the parameter and updates its label, and never calls the Reset function or writes any slider's value (only the Reset button restores defaults). "
     "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
     "Each slider's value label shows only that slider's own input value (update it in the slider's input handler only, never from the simulation state). "
     "Write valid JavaScript only: no TypeScript types, no unclosed template literals, no stray markdown, every brace and parenthesis balanced; declare each variable once. "
@@ -414,6 +414,7 @@ ORBIT_SIM_NOTE = (
     "zoom multiplies scale, pan shifts panX/panY in world units; draw the star at the centre and every planet as a filled circle of radius Math.max(6, r_px) px in a distinct bright color (never smaller than 6 px at any zoom); "
     "draw each planet's full orbit path every frame (the analytic ellipse from a, e, with the star at one focus, stroked at 1.5 px in the planet's color at 0.5 alpha), and a colored trail of its last 300 screen positions in the planet's color; "
     "declare the planets array before any function call that reads it (call fitScale() only after planets is defined, never at the top of the script); give the planets semi-major axes such as 0.7, 1.2 and 2.0 AU with eccentricities 0.1 to 0.3, start each at perihelion r = a(1 - e) with speed v = sqrt(G M (1 + e) / (a (1 - e))) perpendicular to the radius; "
+    "any plot (energy, angular momentum, distance) is a separate canvas of at least 360x200 px with its legend in a margin outside the curves and lines of at least 2 px; "
     "integrate with velocity Verlet or RK4 at dt = 0.001 yr (several substeps per frame, times the speed slider); size the canvas to the window (canvas.width = innerWidth, canvas.height = innerHeight) before computing the scale. "
     "Reference (keep this structure; zoom alone is never the pixels-per-AU factor): "
     "const G = 4 * Math.PI * Math.PI; let zoom = 1, panX = 0, panY = 0, baseScale = 1; "
@@ -473,16 +474,24 @@ THREE_SCENE_NOTE = (
     "declare every variable you use (no undefined ctx or helpers), call renderer.render(scene, camera) every frame, and handle window resize."
 )
 SIM_SCENE_NOTE = (
-    "2D canvas simulation rules: center the scene and fit it to the canvas (compute pixels per metre from the canvas size so the full reach of the system, e.g. total arm length or largest orbit, is about 0.45*min(width, height) from its center, which sits at the canvas center); "
-    "keep visible trails for moving bodies: at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest); "
-    "show a small HUD with SI units (time in s and the main state variables with units) and a conserved-quantity readout such as total energy in J (with its drift from the start); "
+    "2D canvas simulation rules: model the physics in SI units (metres, kilograms, seconds; lengths around 1 m, never pixel values like 200 used as metres with g = 9.81) "
+    "and convert to pixels only when drawing, with one separate scale: ppm = 0.45 * Math.min(W, H) / (full reach of the system in metres), the system's centre or pivot placed so the full reach fits on the canvas; "
+    "draw every body (filled circles of radius 8 px or more for bobs and masses, lines for rods); start from a nonzero displaced state (e.g. angles of 2 rad, never all at rest at equilibrium) so motion is visible at once; "
+    "integrate with classic RK4 at a fixed dt of about 0.002 to 0.005 s (several substeps per frame); "
+    "keep visible trails for moving bodies: at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
+    "show a small HUD with SI units (time in s and the main state variables with units) and a conserved-quantity readout such as total energy in J with its relative drift from the start, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); "
     "start running on load and declare every variable before first use."
 )
 DOUBLE_PENDULUM_NOTE = (
-    "Double pendulum: state (θ1, ω1, θ2, ω2), Δ = θ1 − θ2, D = 2m1 + m2 − m2·cos(2Δ). "
-    "α1 = (−g(2m1+m2)sinθ1 − m2·g·sin(θ1−2θ2) − 2·sinΔ·m2·(ω2²L2 + ω1²L1·cosΔ)) / (L1·D); "
-    "α2 = (2·sinΔ·(ω1²L1(m1+m2) + g(m1+m2)cosθ1 + ω2²L2·m2·cosΔ)) / (L2·D). Integrate all four with classic RK4 at a fixed dt ≤ 0.005 s (several substeps per frame). "
-    "Energy E = ½(m1+m2)L1²ω1² + ½m2L2²ω2² + m2L1L2ω1ω2·cosΔ − (m1+m2)g·L1·cosθ1 − m2·g·L2·cosθ2 (y up, θ from the downward vertical); it must stay nearly constant."
+    " Double pendulum (standard Lagrangian equations; angles from the downward vertical, y up; use exactly this): "
+    "const g = 9.81, m1 = 1, m2 = 1, L1 = 1, L2 = 1; "
+    "function deriv(s) { const [t1, w1, t2, w2] = s, d = t1 - t2, D = 2 * m1 + m2 - m2 * Math.cos(2 * d); "
+    "const a1 = (-g * (2 * m1 + m2) * Math.sin(t1) - m2 * g * Math.sin(t1 - 2 * t2) - 2 * Math.sin(d) * m2 * (w2 * w2 * L2 + w1 * w1 * L1 * Math.cos(d))) / (L1 * D); "
+    "const a2 = (2 * Math.sin(d) * (w1 * w1 * L1 * (m1 + m2) + g * (m1 + m2) * Math.cos(t1) + w2 * w2 * L2 * m2 * Math.cos(d))) / (L2 * D); return [w1, a1, w2, a2]; } "
+    "function rk4(s, h) { const k1 = deriv(s), k2 = deriv(s.map((v, i) => v + h / 2 * k1[i])), k3 = deriv(s.map((v, i) => v + h / 2 * k2[i])), k4 = deriv(s.map((v, i) => v + h * k3[i])); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); } "
+    "function energy(s) { const [t1, w1, t2, w2] = s; return 0.5 * (m1 + m2) * L1 * L1 * w1 * w1 + 0.5 * m2 * L2 * L2 * w2 * w2 + m2 * L1 * L2 * w1 * w2 * Math.cos(t1 - t2) - (m1 + m2) * g * L1 * Math.cos(t1) - m2 * g * L2 * Math.cos(t2); } "
+    "Start e.g. at [2.0, 0, 2.0, 0] (and [2.001, 0, 2.0, 0] for a second copy), step with rk4 at h = 0.002 s several times per frame; "
+    "draw with ppm = 0.45 * Math.min(W, H) / (L1 + L2), pivot at (W / 2, H / 2): x1 = px + L1 * ppm * Math.sin(t1), y1 = py + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2."
 )
 
 _SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
@@ -651,6 +660,8 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
         c = match(v, digits) if vals else None
         if c is not None and digits >= n:
             out = sig_round(c, e)
+        elif c is not None and "." not in clean and digits < n and abs(v) >= 1 and abs(float(c) - v) <= 0.5 * 10 ** e:
+            out = sig_round(c, e)  # an integer the model trimmed (233 for 233.0) gets its trailing zeros back
         elif "." in clean and digits > n:
             out = sig_round(clean, 0)
         else:
@@ -663,14 +674,14 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
         seg = m.group(0)
         out, last = [], 0
         for sm in re.finditer(r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*[×x·]\s*10(\^\(?[-−]?\d+\)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]+)", seg):
-            out.append(re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+", lambda t: tok_fix(t.group(0), 0), seg[last:sm.start()]))
+            out.append(re.sub(r"(?<![\w.^⁄/{])\d[\d,]*(?:\.\d+)?(?![\w.^}])", lambda t: tok_fix(t.group(0), 0), seg[last:sm.start()]))
             try:
                 e = int(sm.group(2).translate(sup).replace("−", "-").strip("^() "))
                 out.append(seg[sm.start():sm.end()].replace(sm.group(1), tok_fix(sm.group(1), e), 1))
             except ValueError:
                 out.append(sm.group(0))
             last = sm.end()
-        out.append(re.sub(r"(?<![\w.^⁄/])\d[\d,]*\.\d+", lambda t: tok_fix(t.group(0), 0), seg[last:]))
+        out.append(re.sub(r"(?<![\w.^⁄/{])\d[\d,]*(?:\.\d+)?(?![\w.^}])", lambda t: tok_fix(t.group(0), 0), seg[last:]))
         return "".join(out)
 
     box_re = r"\\boxed\{[^\n]*?\}(?=[^}]*$)|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]"
@@ -2122,9 +2133,30 @@ def dedupe_derived_lines(text: str) -> str:
     return "\n".join(out)
 
 
+def fix_et_dates(text: str) -> str:
+    """On a line that states a UTC date-time, any US Eastern date written next to an EDT/EST time is recomputed from that UTC time."""
+    from zoneinfo import ZoneInfo
+    out = []
+    for line in (text or "").split("\n"):
+        um = re.search(r"(\d{4})[-\u2011](\d\d)[-\u2011](\d\d)[ T\u202f]+(\d\d):(\d\d)(?::(\d\d))?[ \u202f]*UTC", line) or re.search(r"UTC\)?[:,]?[ \u202f]+(\d{4})[-\u2011](\d\d)[-\u2011](\d\d)[ T\u202f]+(\d\d):(\d\d)(?::(\d\d))?", line)
+        if um:
+            try:
+                et = datetime(*[int(x or 0) for x in um.groups()], tzinfo=timezone.utc).astimezone(ZoneInfo("America/New_York"))
+                d = et.strftime("%Y-%m-%d")
+                tail = line[um.end():]
+                tail = re.sub(r"\d{4}[-\u2011]\d\d[-\u2011]\d\d(?=[ T\u202f]+\d\d:\d\d(?::\d\d)?[ \u202f]*\(?E[DS]T)", d, tail)
+                tail = re.sub(r"(E[DS]T\)?[:,]?[ \u202f]+)\d{4}[-\u2011]\d\d[-\u2011]\d\d", lambda x: x.group(1) + d, tail)
+                line = line[:um.end()] + tail
+            except Exception:
+                pass
+        out.append(line)
+    return "\n".join(out)
+
+
 def fix_live_stamps(text: str, telemetry: str) -> str:
     """A model-written 'UTC' date/time that differs from the fetched one (for example a day taken from the hour) is replaced by the fetched timestamp."""
-    m = re.search(r"fetched (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC(?: \(\d\d:\d\d:\d\d E[DS]T\))?)", telemetry or "")
+    text = fix_et_dates(text)
+    m = re.search(r"fetched (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC(?: \((?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\d E[DS]T\))?)", telemetry or "")
     if not m:
         return text
     stamp, day = m.group(1), m.group(1)[:10]
@@ -2148,6 +2180,9 @@ def polish_math(text: str) -> str:
     """Outside code: drop a stray '=' after an implication arrow, write a unit after its expression (12.00(1 - e^{-t/RC}) V),
     and keep only the last \\boxed{} of an identity that is boxed more than once."""
     def fix(seg: str) -> str:
+        seg = re.sub(r"\\odot\b|(?<=_)odot\b", "⊙", re.sub(r"_\{\\odot\}", "_⊙", seg))
+        seg = re.sub(r"\\oplus\b|(?<=_)oplus\b", "⊕", re.sub(r"_\{\\oplus\}", "_⊕", seg))
+        seg = re.sub(r"[ \t]*[⧈⊡▣⧉][ \t]*", " ", seg)
         seg = re.sub(r"(\\Longrightarrow|\\implies|\\Rightarrow|⟹|⇒)\s*(\\overset\{[^{}]*\}\{=\}|\\stackrel\{[^{}]*\}\{=\}|=(?:⁽[^⁾]*⁾)?)", r"\2", seg)
         seg = re.sub(r"\\?exp\s*\(([^()\n]{1,40})\)", r"e^{\1}", seg)
         unit = r"(k?V|m?A|mJ|J|C|μ?F|Ω|W|N|m/s|s|m)"
@@ -2271,6 +2306,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     cleaned = ensure_code_fences(cleaned)
     cleaned = star_bullets(linkify_bare_sources(fix_degree_marks(bold_boxed_lines(polish_math(clean_markdown_and_math(polish_math(strip_reasoning_leak(cleaned))))))))
     cleaned = "".join(x if x.startswith("```") else dedupe_derived_lines(x) for x in re.split(r"(```[\s\S]*?```)", cleaned))
+    cleaned = "".join(x if x.startswith("```") else re.sub(r"(\]\*\*)[ \t]+\*\*(?=[ \t]*$)", r"\1", re.sub(r"(?m)^([ \t]*(?:[-•*][ \t]+)?(?:\([a-z0-9]\)[ \t]*)?)\*\*[ \t]+(\*\*\[)", r"\1\2", re.sub(r"\]\*{3,}", "]**", re.sub(r"\*{3,}\[", "**[", re.sub(r"\*\*(\*\*\[[^\n]*?\]\*\*)\*\*", r"\1", x))))) for x in re.split(r"(```[\s\S]*?```)", cleaned))
     cleaned = "".join(x if x.startswith("```") else re.sub(r"(?<=[A-Za-zα-ωΑ-Ω])_\(([A-Za-z][A-Za-z0-9]{0,15})\)", r"_\1", x) for x in re.split(r"(```[\s\S]*?```)", cleaned))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
@@ -2416,7 +2452,61 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
     ok_html, html_err = validate_html_code_blocks(reply_text)
     if not ok_html:
         return True, f"HTML/JS DOM verification error: {html_err}"
+    sim_issue = sim_physics_issues(reply_text)
+    if sim_issue:
+        return True, sim_issue
     return False, ""
+
+
+def box_missing_items(text: str) -> str:
+    """When every requested result must be boxed, a labelled item ((a), (b), ...) with no box gets its final result boxed:
+    the value after the last '=' on its last line (or the line's trailing number)."""
+    parts = re.split(r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t])", text or "")
+    if len(parts) < 3:
+        return text
+    out = []
+    for p in parts:
+        if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t]", p) and "**[" not in p and "```" not in p:
+            lines = p.rstrip("\n").split("\n")
+            k = max(i for i, l in enumerate(lines) if l.strip())
+            m = re.search(r"(=\s*|\s)([-−]?[\w√π⁄./^⁰¹²³⁴⁵⁶⁷⁸⁹()+\-]{1,24})[ \t]*$", lines[k].rstrip())
+            if m and k > 0 and re.search(r"[\d√π]", m.group(2)):
+                lines[k] = lines[k].rstrip()[:m.start(2)] + f"**[ {m.group(2)} ]**"
+                p = "\n".join(lines) + p[len(p.rstrip()):]
+        out.append(p)
+    return "".join(out)
+
+
+def is_pure_arithmetic(text: str) -> bool:
+    """'What is 7 times 8?', 'compute 12% of 250', '(3+4)^2': numbers and operator words only, so web search has nothing to add."""
+    t = (text or "").lower().strip()
+    t = re.sub(r"^(?:please\s+)?(?:what(?:'s| is)|whats|calculate|compute|evaluate|solve|find|how much is|tell me)\s+", "", t)
+    t = re.sub(r"[?.!=\s]+$", "", t)
+    if not re.search(r"\d", t):
+        return False
+    rest = re.sub(r"\d+(?:[.,]\d+)*|[-+*/x×÷^%().\s√]|\b(?:times|plus|minus|multiplied|divided|by|over|of|percent|squared|cubed|to the power|power|the|square root|cube root|root|mod|modulo|and|sum|product|difference|quotient)\b", " ", t)
+    return not rest.strip()
+
+
+def sim_physics_issues(reply_text: str) -> str:
+    """Static checks on a simulation's code: pixel-sized lengths fed to SI physics, and slider handlers that reset the sliders."""
+    code = "\n".join(re.findall(r"```(?:html|javascript|js)?\s*\n([\s\S]*?)```", reply_text or "", flags=re.IGNORECASE))
+    if not code:
+        return ""
+    issues = []
+    if re.search(r"\bg\s*=\s*9\.8", code):
+        px = [m.group(1) for m in re.finditer(r"\b((?:L|l|len|length|arm|rod)[12]?)\s*(?:=(?!=)|:(?!\s*\d+(?:\.\d+)?\s*px))\s*(\d+(?:\.\d+)?)\b(?!\s*(?:\*|/)\s*(?:scale|px|ppm|PPM|SCALE)|\s*px|%)", code) if float(m.group(2)) >= 20]
+        if px:
+            issues.append(f"Lengths {', '.join(sorted(set(px))[:3])} are pixel-sized but used in SI physics with g = 9.81: keep physics in metres (e.g. L = 1.0) and convert to pixels only when drawing, with a separate pixels-per-metre scale fitted to the canvas.")
+    for m in re.finditer(r"addEventListener\(\s*['\"]input['\"][\s\S]{0,240}?\}\s*\)|oninput\s*=\s*[^\n]{0,200}", code):
+        body = m.group(0)
+        fn = re.search(r"\b(reset\w*|init\w*|restart\w*)\s*\(", body, flags=re.IGNORECASE)
+        if fn:
+            fdef = re.search(r"function\s+" + re.escape(fn.group(1)) + r"\s*\([^)]*\)\s*\{([\s\S]{0,1500}?)\n\}", code)
+            if fdef and re.search(r"\.value\s*=(?!=)", fdef.group(1)):
+                issues.append(f"A slider input handler calls {fn.group(1)}(), which writes default values back into the sliders, so no slider can be changed: in input handlers update the parameter from the slider and restart the motion without touching any slider value; only the Reset button restores defaults.")
+                break
+    return " ".join(issues)
 
 
 PY_TEST_ALLOWED_IMPORTS = {
@@ -2920,7 +3010,7 @@ def utc_et(dt: datetime) -> str:
     try:
         from zoneinfo import ZoneInfo
         et = dt.astimezone(ZoneInfo("America/New_York"))
-        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") + f" ({et.strftime('%H:%M:%S')} {et.tzname()})"
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") + f" ({et.strftime('%Y-%m-%d %H:%M:%S')} {et.tzname()})"
     except Exception:
         return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -3240,11 +3330,29 @@ async def nobel_sources(text: str) -> List[Dict[str, Any]]:
     ym = re.search(r"\b(19\d\d|20\d\d)\b", t)
     fm = re.search(r"\b(physics|chemistry|medicine|physiology|literature|peace|economic)", t, flags=re.I)
     names = [n for n in re.findall(r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+", t) if "Nobel" not in n and "Prize" not in n]
-    if not (ym and fm and names):
+    if not (ym and fm):
         return []
     field = {"physiology": "medicine", "economic": "economic-sciences"}.get(fm.group(1).lower(), fm.group(1).lower())
-    sur = names[0].split()[-1].lower()
     http = get_shared_http()
+    if not names:
+        # No laureate named ("Who won the 2023 Nobel Prize in Physics?"): the prize-level pages name the laureates and the work.
+        prize: List[Dict[str, Any]] = []
+        for page, title in (("press-release", "Press release"), ("summary", "Summary"), ("popular-information", "Popular information")):
+            url = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/{page}/"
+            try:
+                r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+                if r.status_code != 200:
+                    continue
+                body = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", r.text)
+                body = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))).strip()
+                km = re.search(r"[^.]{0,200}\b(?:has (?:today )?decided to award|was awarded|awarded jointly|for (?:experimental|their|his|her) )", body)
+                body = body[km.start():] if km else body
+                if len(body) > 200:
+                    prize.append({"title": f"The Nobel Prize in {fm.group(1).title()} {ym.group(1)} – {title} (NobelPrize.org)", "url": url, "snippet": body[:420], "content": body[:3000], "site": "nobelprize.org", "ts": 170.0})
+            except Exception:
+                continue
+        return prize
+    sur = names[0].split()[-1].lower()
     out: List[Dict[str, Any]] = []
     keys: List[str] = []
     for page, title in (("questions-and-answers", "Questions and answers"), ("speech", "Banquet speech"), ("facts", "Facts"), ("lecture", "Nobel Lecture")):
@@ -3637,13 +3745,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             messages.append({"role": "system", "content": "Nobel answers, from the sources: if the prize was awarded in a later year than its prize year (a reserved prize), always state the exact announcement date (day, month, year) from the sources; always give the date (month, year) and place of the laureate's Nobel Lecture when the sources have it; name anyone who accepted on the laureate's behalf with their exact role (for example the German ambassador to Sweden); and keep the banquet speech (read at the banquet) distinct from the Nobel Lecture; give people's full first names when you know them (use a full first name only when a source gives it, and then always use it; never guess one), and call a diplomatic 'Minister' the ambassador to that country (write 'German ambassador to Sweden', not 'German Minister')."})
         messages.append({"role": "system", "content": "Math notation: put a unit after the whole expression, e.g. 12.00(1 - e^{-t/RC}) V, never 12.00 V(1 - exp(...)); write exponentials as e^{...}."}) if re.search(r"\b(?:calculate|compute|derive|prove|solve|find)\b", user_text, flags=re.IGNORECASE) else None
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
-            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side; for a proof, box the exact identity the user asked to prove (in the original variable, e.g. n), not the n+1 or k+1 form from the inductive step. Still write the full step-by-step derivation the user asked for; box each requested quantity once and never repeat the derivation or the boxed block. Box the identity only once, at the conclusion (never box the inductive hypothesis); after an implication arrow (\\Longrightarrow, \\implies) write the next expression directly, never a leading '='."})
+            messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side; for a proof, box the exact identity the user asked to prove (in the original variable, e.g. n), not the n+1 or k+1 form from the inductive step. Still write the full step-by-step derivation the user asked for; box each requested quantity once (every one of them, even a simple result such as 1) and never repeat the derivation or the boxed block. Box the identity only once, at the conclusion (never box the inductive hypothesis); after an implication arrow (\\Longrightarrow, \\implies) write the next expression directly, never a leading '='."})
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
             messages.append({"role": "system", "content": THREE_SCENE_NOTE})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + ("" if re.search(r"\bdouble pendulum\b", lowered_text) else " If you choose a double pendulum:" + DOUBLE_PENDULUM_NOTE)})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
             messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -3662,6 +3770,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\blead", lowered_text) and re.search(r"\blag", lowered_text) and re.search(r"\b(?:rlc|capacit|inductive|reactance|ac circuit)", lowered_text):
             messages.append({"role": "system", "content": "Phase convention: φ = arctan((X_L − X_C)/R) is the angle by which the voltage leads the current. If X_C > X_L (φ < 0, capacitive) the CURRENT LEADS the voltage; if X_L > X_C (φ > 0, inductive) the current lags."})
 
+        if should_run_rag and is_pure_arithmetic(user_text):
+            should_run_rag = False
         if should_run_rag and sandbox_math and not live_telemetry and not re.search(r"\b(?:cite|sources?|citations?|news|latest|history|paper|arxiv|docs|documentation)\b", lowered_text):
             should_run_rag = False
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
@@ -3692,6 +3802,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             continue
                         if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
+                        nob_y = re.search(r"\bnobel\b", lowered_text) and re.search(r"\b(19\d\d|20\d\d)\b", lowered_text)
+                        if nob_y and item.get("site") != "nobelprize.org":
+                            blob = f"{item.get('title') or ''} {item.get('snippet') or ''}"
+                            yrs = set(re.findall(r"\b(19\d\d|20\d\d)\b", blob))
+                            if (re.search(r"\bnobel\b", blob, flags=re.I) and yrs and nob_y.group(1) not in yrs) or not (nob_y.group(1) in blob or re.search(r"\bnobel\b", blob, flags=re.I)):
+                                continue  # a Nobel question about one year: drop pages about other years' prizes and pages unrelated to the prize
                         if item["url"] not in seen:
                             seen.add(item["url"])
                             live_sources.append(item)
@@ -3870,6 +3986,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
+        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
+        used = len({u for u in allowed_urls if u in final})
+        trace_log = [f"Synthesized {used} Live Sources" if (x.startswith("Synthesized ") and x.endswith(" Live Sources") and used) else x for x in trace_log]
         if re.search(r"\bbox(?:ed)?\s+(?:exactly\s+)?the\s+identity\s+as\s+stated|\bbox\s+exactly\s+the\s+(?:stated\s+)?identity", lowered_text):
             final = enforce_stated_identity(final, user_text)
         if cache_key and cached is None and final and not is_false_refusal(final):
@@ -4059,6 +4178,9 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", lowered_text)))
+        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
+        used = len({u for u in allowed_urls if u in final})
+        trace_log = [f"Synthesized {used} Live Sources" if (x.startswith("Synthesized ") and x.endswith(" Live Sources") and used) else x for x in trace_log]
         brand_label = public_model_label(active_model)
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
