@@ -1349,7 +1349,7 @@ window.previewHtmlArtifact = function(btn) {
       escaped = escaped.split(/(<code[\s\S]*?<\/code>|<a [\s\S]*?<\/a>)/).map(function(seg) {
         if (/^<(?:code|a )/.test(seg)) return seg;
         return seg
-          .replace(/(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:+\-\u2212\u00d7\u00b7]+)\u2044(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:.+\-\u2212\u00d7\u00b7]+(?:\.\d+)?)/g, function(_, a, b) {
+          .replace(/(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:+\-\u2212\u00d7\u00b7\u2192]+)\u2044(\((?:[^()<>\n]|\([^()<>\n]*\))+\)|[^\s()<>\u2044=,;:.+\-\u2212\u00d7\u00b7\u2192]+(?:\.\d+)?)/g, function(_, a, b) {
             const un = function(x) { return /^\(.*\)$/.test(x) && (x.slice(1, -1).match(/\(/g) || []).length === (x.slice(1, -1).match(/\)/g) || []).length ? x.slice(1, -1) : x; };
             if (b === "1" || b === "()") return un(a);
             return '<span class="mfrac"><span class="mfrac-n">' + un(a) + '</span><span class="mfrac-d">' + un(b) + '</span></span>';
