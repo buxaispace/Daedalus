@@ -397,7 +397,12 @@ STEM_DIRECTIVE = (
     "9. Honest testing: implement the real algorithm (no hardcoded answer tables, no skipped cases, guarantee loops terminate). Never claim tests passed or show outputs you did not execute; write runnable asserts and say they are to be run."
 )
 
-SIM_CONTROLS_NOTE = (
+SIM_HUD_TRAIL_NOTE = (
+    "Every physics sim HUD shows the total energy E (with units) and the energy drift as a percentage, drift = 100 * (E - E0) / |E0| with E0 measured after setup, updated every frame. "
+    "Trails: keep each trail as an array that starts empty, push a point only after the first physics step from real body positions, and draw a segment only when a valid previous point exists "
+    "(ctx.moveTo the first stored point, then lineTo the rest); never seed a trail, prev point or last position with 0, 0 or undefined values. "
+)
+SIM_CONTROLS_NOTE = SIM_HUD_TRAIL_NOTE + (
     "Simulation control rules: sliders are inputs only; the animation loop must never write to a slider or its label (keep live state such as the current angle in separate variables and show it in a readout). "
     "A parameter slider for an initial condition (initial angle, initial position, launch speed) restarts the motion from the current slider values when moved; a slider's input handler only reads its own value into the parameter and updates its label, and never calls the Reset function or writes any slider's value (only the Reset button restores defaults). "
     "Reset restores every slider and label to its default, clears the plots, restarts from the initial condition and leaves the simulation running (set paused = false and update the Pause button text). "
@@ -1737,7 +1742,7 @@ def route_model_for_task(plan: str, requested_model: Optional[str], complexity: 
     p = (plan or "free").lower()
     if complexity == "trivial":
         return MODEL_FREE
-    if p == "premium":
+    if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
     return resolve_model_for_user(p, requested_model)
 
@@ -2882,17 +2887,18 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
 def box_missing_items(text: str) -> str:
     """When every requested result must be boxed, a labelled item ((a), (b), ...) with no box gets its final result boxed:
     the value after the last '=' on its last line (or the line's trailing number)."""
-    parts = re.split(r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t])", text or "")
+    parts = re.split(r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)(?:\*\*)?(?:[ \t]|$))", text or "")
     if len(parts) < 3:
         return text
     out = []
     for p in parts:
-        if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t]", p) and "**[" not in p and "\\boxed" not in p and "```" not in p:
+        if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)(?:\*\*)?(?:[ \t\n]|$)", p) and "**[" not in p and "\\boxed" not in p and "```" not in p:
             lines = p.rstrip("\n").split("\n")
             k = max(i for i, l in enumerate(lines) if l.strip())
             m = re.search(r"(=\s*|\s)([-−]?[\w√π⁄./^⁰¹²³⁴⁵⁶⁷⁸⁹()+\-]{1,24})[ \t]*$", lines[k].rstrip())
             if m and k > 0 and re.search(r"[\d√π]", m.group(2)):
-                lines[k] = lines[k].rstrip()[:m.start(2)] + f"**[ {m.group(2)} ]**"
+                val = m.group(2).rstrip(".") if re.search(r"\d\.$", m.group(2)) else m.group(2)
+                lines[k] = lines[k].rstrip()[:m.start(2)] + f"**[ {val} ]**"
                 p = "\n".join(lines) + p[len(p.rstrip()):]
         out.append(p)
     return "".join(out)
@@ -3512,7 +3518,30 @@ def _static_html_check(html_src: str) -> List[str]:
     for ref in set(re.findall(r"getElementById\(\s*[\"']([\w\-]+)[\"']\s*\)", html_src)):
         if ids and ref not in ids and not re.search(r"\.id\s*=\s*[\"']" + re.escape(ref), html_src):
             issues.append(f"getElementById('{ref}') has no matching element id.")
+    issues += sim_hud_trail_issues(html_src)
     return issues[:6]
+
+
+_SIM_PHYSICS_RE = re.compile(r"\b(?:rk4|runge|verlet|symplectic|pendulum|gravity|orbit|spring|oscillat\w*|projectile|collision)\b", re.I)
+
+
+def sim_hud_warnings(html_src: str) -> List[str]:
+    """Physics canvas sims without an energy and drift readout: reported as a warning only, never a repair trigger."""
+    if "getcontext" not in html_src.lower() or len(_SIM_PHYSICS_RE.findall(html_src)) < 2:
+        return []
+    if re.search(r"\bdrift\b", html_src, re.I) and re.search(r"\benergy\b|\bE0\b|['\"`]E\s*[:=]", html_src, re.I):
+        return []
+    return ["The HUD has no live total-energy and drift readout."]
+
+
+def sim_hud_trail_issues(html_src: str) -> List[str]:
+    """Physics canvas sims: trails must not be seeded at the origin (blocking issue)."""
+    if "getcontext" not in html_src.lower() or len(_SIM_PHYSICS_RE.findall(html_src)) < 2:
+        return []
+    out = []
+    if re.search(r"(?:trail\w*|prev\w*|last\w*)\s*(?:=|\.push\()\s*\[?\s*(?:\[\s*0\s*,\s*0\s*\]|\{\s*x\s*:\s*0\s*,\s*y\s*:\s*0\s*\})", html_src, re.I):
+        out.append("A trail or previous point is seeded at (0, 0), which draws a stray line from the corner: start trails empty and draw only from a valid previous point.")
+    return out
 
 
 def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
@@ -3598,7 +3627,7 @@ def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
             uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
             if uses_canvas and not uses_gl and res.get("draws") == 0 and not res.get("errors"):
                 issues.append("Blank canvas: nothing is drawn after the page loads (the animation loop never draws or never starts).")
-    return {"ok": not issues, "issues": issues[:6], "engine": engine}
+    return {"ok": not issues, "issues": issues[:6], "engine": engine, "warnings": sim_hud_warnings(html_src)}
 
 
 def _replace_html_artifact(reply: str, old_html: str, new_html: str) -> str:
@@ -3625,8 +3654,9 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
     res = render_check_html(art, runtime=policy.get("runtime", True))
     info.update(checked=True, engine=res["engine"], issues_before=res["issues"], issues_after=res["issues"])
     pending_gaps = list(gaps or [])
-    for _ in range(policy.get("repairs", 0)):
-        if res["ok"] and not pending_gaps:
+    t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 18.0))
+    for _ in range(min(2, policy.get("repairs", 0))):
+        if res["ok"] or time.monotonic() > t_deadline:
             break
         reason = " ".join(res["issues"])
         if pending_gaps:
@@ -3640,11 +3670,15 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
             continue
         new_res = render_check_html(new_art, runtime=policy.get("runtime", True))
         new_gaps = checklist_gaps(pending_gaps, new_art) if pending_gaps else []
-        if len(new_res["issues"]) + len(new_gaps) < len(res["issues"]) + len(pending_gaps) and len(new_res["issues"]) <= len(res["issues"]):
+        new_rt = sum(1 for x in new_res["issues"] if x.startswith("Runtime error"))
+        old_rt = sum(1 for x in res["issues"] if x.startswith("Runtime error"))
+        if (len(new_res["issues"]) + len(new_gaps) < len(res["issues"]) + len(pending_gaps) and len(new_res["issues"]) <= len(res["issues"])
+                and new_rt <= old_rt):
             reply, res, pending_gaps = patched, new_res, new_gaps
             if trace is not None:
                 trace.append("Render Repair Pass")
     info["issues_after"] = res["issues"]
+    info["warnings"] = res.get("warnings", [])
     info["gaps_after"] = pending_gaps
     if trace is not None and info["checked"]:
         trace.append("Render Check Passed" if res["ok"] else "Render Check Issues")
@@ -3652,6 +3686,40 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
 
 
 # --- Math and live-data checks (deterministic first) ------------------------
+SANDBOX_DERIVATION_NOTE = ("Use the verified values above only to check your arithmetic. Answer each requested part in its own labelled section, "
+                           "in order, with the actual working that derives its result (not a restatement of a known value), then box that part's result.")
+
+
+def unlabelled_parts(user_text: str, reply: str) -> List[str]:
+    """Requested part labels that never start a line of the reply."""
+    parts = requested_parts(user_text)
+    if len(parts) < 2:
+        return []
+    prose = re.sub(r"```[\s\S]*?```", "", reply or "")
+    return [l for l, _ in parts if not re.search(r"(?m)^[ \t>*#•-]*(?:\*\*)?(?:part[ \t]+)?\(?" + re.escape(l) + r"[).:]", prose, re.I)]
+
+
+def underived_parts(user_text: str, reply: str) -> List[str]:
+    """Labels of requested parts whose section in the reply has fewer than two working lines (an '=' or implication) besides the boxed result."""
+    parts = requested_parts(user_text)
+    if len(parts) < 2:
+        return []
+    prose = re.sub(r"```[\s\S]*?```", "", reply or "")
+    found = []
+    for l, _ in parts:
+        m = re.search(r"(?m)^[ \t>*#•-]*(?:\*\*)?(?:part[ \t]+)?\(?" + re.escape(l) + r"[).:][^\n]*", prose, re.I)
+        if m:
+            found.append((m.start(), l))
+    found.sort()
+    out = []
+    for k, (i, l) in enumerate(found):
+        seg = prose[i:(found[k + 1][0] if k + 1 < len(found) else len(prose))]
+        work = [ln for ln in seg.splitlines() if re.search(r"=|\\Rightarrow|\\implies|\\approx|⟹", ln) and not re.search(r"\\boxed\{|\*\*\[ ", ln)]
+        if len(work) < 2:
+            out.append(l)
+    return out
+
+
 def math_answer_issues(user_text: str, reply: str) -> List[str]:
     """Boxed-answer and derivation checks for math prompts that ask for them."""
     low = (user_text or "").lower()
@@ -3663,10 +3731,16 @@ def math_answer_issues(user_text: str, reply: str) -> List[str]:
         need = len(parts) if parts else 1
         if boxes < need:
             issues.append(f"Box every final answer: {need} requested, {boxes} boxed.")
+    absent = unlabelled_parts(user_text, reply)
+    if absent:
+        issues.append("Parts " + ", ".join(f"({l})" for l in absent) + " have no section of their own (missing or merged into another part): give every part its own labelled section and its own box.")
     if re.search(r"\b(?:derive|derived|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove)\b", low):
         steps = len(re.findall(r"(?m)^.*(?:=|\\Rightarrow|⟹|\\implies).*$", prose))
+        bare = underived_parts(user_text, reply)
         if steps < max(2, len(parts)):
             issues.append("Show the derivation: each result needs its working steps, not only the final value.")
+        elif bare:
+            issues.append("Parts " + ", ".join(f"({l})" for l in bare) + " only restate the known result: show the working that derives each one before its box.")
     return issues
 
 
@@ -3675,12 +3749,17 @@ def math_review_pass(user_text: str, raw: str, messages: List[dict], temperature
     issues = math_answer_issues(user_text, raw)
     if not issues:
         return None
+    labels = [l for l, _ in requested_parts(user_text)]
+    if labels:
+        issues = issues + ["Answer every part in its own section labelled " + ", ".join(f"({l})" for l in labels) + ", in order, each ending with its own box."]
     fixed = call_llm_with_failover(
         MODEL_PAID,
         messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Rewrite your full answer fixing only these problems: " + " ".join(issues) + " Keep every correct value unchanged. No preamble."}],
         temperature, min(max_out, 3072), False, "low",
     )
-    if fixed and len(fixed) >= 0.6 * len(raw) and len(math_answer_issues(user_text, fixed)) < len(issues):
+    if fixed and re.search(r"\bbox (?:all|each|every|both)\b", (user_text or "").lower()):
+        fixed = box_missing_items(fixed)
+    if fixed and len(fixed) >= 0.6 * len(raw) and len(math_answer_issues(user_text, fixed)) < len(math_answer_issues(user_text, raw)):
         return fixed
     return None
 
@@ -3752,6 +3831,7 @@ def user_public(user: User) -> dict:
         "mcp_enabled": mcp_allowed(user),
         "stripe_enabled": stripe_enabled(),
         "default_model": public_model_slug(resolve_model_for_user(plan)),
+        "model_aliases": {"daedalus-1.1": DAEDALUS_LATEST_SLUG},
         "can_switch_models": plan in ("plus", "premium"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
         "free_daily_limit": FREE_DAILY_LIMIT,
@@ -5740,7 +5820,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             effort = "low"  # numbers already verified by the sandbox; the model only writes the derivation
 
         if sandbox_math:
-            messages.append({"role": "system", "content": sandbox_math})
+            messages.append({"role": "system", "content": sandbox_math + "\n" + SANDBOX_DERIVATION_NOTE})
             trace_log.append("Verified Math Sandbox")
 
         if stem_mode and user_plan in ("plus", "premium"):
@@ -5776,7 +5856,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
             else:
                 choice = SIM_CHOICE_NOTE
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
             messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
@@ -5954,6 +6034,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             except Exception:
                 pass
 
+        if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text):
+            raw = box_missing_items(raw)
         math_issues = math_answer_issues(user_text, raw) if (cached is None and review_pol["enabled"] and "```" not in raw) else []
         if math_issues:
             stage_times["math_check"] = len(math_issues)
@@ -5964,8 +6046,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     if fixed:
                         raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed, sandbox_math), requested_sig_figs(user_text), sandbox_math)
                         trace_log.append("Math Review Pass")
-                except Exception:
-                    pass
+                    else:
+                        trace_log.append("Math Review Pass (kept original)")
+                except Exception as e:
+                    print(f"[math_review] conv={conv.id} error: {e}", flush=True)
 
         if cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
@@ -5986,6 +6070,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         server_ran = False
         if cached is None and user_plan in ("plus", "premium"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
+            if render_info.get("checked") and not render_info.get("issues_after"):
+                audit_needed = False
             if audit_needed and "```" in raw:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
                 if healed_draft is not raw and healed_draft != raw:
