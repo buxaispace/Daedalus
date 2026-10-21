@@ -4208,12 +4208,30 @@ async def hf_catalog(text: str) -> str:
 _HF_ID = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]{1,40}/[A-Za-z0-9][\w.-]{1,95})(?![\w/])")
 
 
+_ID_END = r"(?![\w/\]-]|\.[A-Za-z0-9])"
+
+
+def fix_non_url_links(text: str, verified: List[str]) -> str:
+    """A markdown link whose target is not a web address (a tool name such as hub_repo_details) gets the verified page named on its line,
+    or the first verified page in the reply; with no verified page it becomes plain text."""
+    out = []
+    for line in (text or "").split("\n"):
+        on_line = [u for u in verified if "(" + u + ")" in line or u.split("huggingface.co/")[-1].lower() in line.lower()]
+        target = (on_line or verified or [""])[0]
+        line = re.sub(r"\[([^\]\n]+)\]\((?!https?://)[^)\s]*\)", (lambda m: f"[{m.group(1)}]({target})") if target else (lambda m: m.group(1)), line)
+        out.append(line)
+    return "\n".join(out)
+
+
 async def verify_named_resources(reply: str, user_text: str, known: str = "") -> Tuple[str, List[str], List[str]]:
     """Check model, repo and package names in a reply against their registries. Verified IDs are linked to their real page;
     anything a registry says does not exist is marked as unverified. Returns (reply, verified urls, not-found names)."""
     if not reply:
         return reply, [], []
     http = get_shared_http()
+    # Typographic hyphens and slashes inside identifiers (gpt\u2011j\u20116b) are normalised so a repo ID is matched as one full token.
+    reply = re.sub(r"(?<=[A-Za-z0-9_.])[\u2010-\u2015\u2212\ufe63\uff0d](?=[A-Za-z0-9_.])", "-", reply)
+    reply = re.sub(r"(?<=[A-Za-z0-9_.])[\u2215\uff0f](?=[A-Za-z0-9_.])", "/", reply)
     prose = re.sub(r"```[\s\S]*?```", " ", reply)
     hf_ctx = bool(re.search(r"hugging\s?face|\bhf\b", user_text + " " + prose, re.IGNORECASE))
     checks: Dict[str, Tuple[str, str]] = {}
@@ -4242,9 +4260,19 @@ async def verify_named_resources(reply: str, user_text: str, known: str = "") ->
         try:
             if kind == "hf":
                 for api in ("models", "datasets", "spaces"):
-                    r = await http.get(f"https://huggingface.co/api/{api}/{name}", timeout=4.0)
+                    r = await http.get(f"https://huggingface.co/api/{api}/{name}", timeout=4.0, follow_redirects=True)
                     if r.status_code == 200:
-                        return True, ("" if api == "models" else api + "/")
+                        try:
+                            canon = (r.json() or {}).get("id") or ""
+                        except Exception:
+                            canon = ""
+                        return True, ("" if api == "models" else api + "/") + ("=" + canon if canon and canon != name else "")
+                for api in ("models", "datasets"):
+                    r = await http.get(f"https://huggingface.co/api/{api}", params={"search": name.split("/", 1)[1], "author": name.split("/", 1)[0], "limit": 50}, timeout=4.0)
+                    if r.status_code == 200:
+                        hit = next((x.get("id") for x in r.json() if (x.get("id") or "").lower() == name.lower()), None)
+                        if hit:
+                            return True, ("" if api == "models" else api + "/") + "=" + hit
                 return False, ""
             url = {"github": f"https://github.com/{name}", "pypi": f"https://pypi.org/pypi/{name}/json", "npm": f"https://registry.npmjs.org/{name}"}[kind]
             r = await http.head(url, timeout=4.0, follow_redirects=True) if kind == "github" else await http.get(url, timeout=4.0)
@@ -4259,16 +4287,19 @@ async def verify_named_resources(reply: str, user_text: str, known: str = "") ->
     for n, (ok, prefix) in zip(names, results):
         kind, url = checks[n]
         if kind == "hf" and prefix:
-            url = f"https://huggingface.co/{prefix}{n}"
+            pre, _, canon = prefix.partition("=")
+            url = f"https://huggingface.co/{pre}{canon or n}"
         if ok:
             verified.append(url)
             if kind in ("hf", "github"):
                 # Link the first plain mention to its real page.
-                reply = re.sub(r"(?<![\w/\[(])`?" + re.escape(n) + r"`?(?![\w/\]])(?![^\n]*\]\()", f"[{n}]({url})", reply, count=1)
+                if url not in reply:
+                    reply = re.sub(r"(?<![\w/\[(.-])`?" + re.escape(n) + r"`?" + _ID_END + r"(?![^\n]*\]\()", f"[{n}]({url})", reply, count=1, flags=re.IGNORECASE)
         elif ok is False:
             missing.append(n)
             reply = re.sub(r"\[([^\]\n]*" + re.escape(n) + r"[^\]\n]*)\]\([^)\s]*\)", r"\1", reply)
-            reply = re.sub(r"(`?" + re.escape(n) + r"`?)(?![\w/])", r"\1 (unverified: not found)", reply, count=1)
+            reply = re.sub(r"(?<![\w/.-])(`?" + re.escape(n) + r"`?)" + _ID_END, r"\1 (unverified: not found)", reply, count=1)
+    reply = fix_non_url_links(reply, verified)
     if missing:
         reply = reply.rstrip() + "\n\nNote: " + ", ".join(missing) + (" was" if len(missing) == 1 else " were") + " not found in the live registry when checked, so treat " + ("it" if len(missing) == 1 else "them") + " as unverified."
     return reply, verified, missing
