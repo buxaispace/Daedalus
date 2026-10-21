@@ -4153,9 +4153,20 @@ _HF_TASKS = [
 _HF_GENERIC = set("hugging face huggingface model models good best recommend recommendation some few use using for the and that can run locally local free open source which what should list give me need want small fast tiny lightweight latest new top popular dataset datasets hub on with a an to of in my is are it this".split())
 
 
+_ML_CONTEXT = re.compile(r"\b(?:ml|machine[- ]learning|ai|llms?|language models?|pretrained|pre-trained|transformers?|nlp|embeddings?|fine[- ]?tun\w*|inference|neural|diffusion|vision models?|speech|tts|asr|classifier|open[- ]source models?|open[- ]weights?)\b", re.IGNORECASE)
+
+
 def is_resource_question(text: str) -> bool:
+    """A request to name real models, repos, datasets or packages. Generic words like "model" only count with machine-learning context,
+    so a physics or math "model" never triggers registry lookups."""
     t = text or ""
-    return bool(re.search(r"hugging\s?face|\bhf\b", t, re.IGNORECASE)) or (bool(_RESOURCE_INTENT.search(t)) and bool(re.search(r"\b(?:recommend|suggest|which|what|best|good|list|find|use|alternatives?|options?)\b", t, re.IGNORECASE)) and not re.search(r"```", t))
+    if re.search(r"hugging\s?face|\bhf\b", t, re.IGNORECASE):
+        return True
+    hits = {m.group(0).lower() for m in _RESOURCE_INTENT.finditer(t)}
+    strong = {h for h in hits if not re.fullmatch(r"models?|weights|librar(?:y|ies)", h)}
+    if not strong and not (hits and _ML_CONTEXT.search(t)):
+        return False
+    return (bool(hits) and bool(re.search(r"\b(?:recommend|suggest|which|what|best|good|list|find|use|alternatives?|options?)\b", t, re.IGNORECASE)) and not re.search(r"```", t))
 
 
 async def hf_catalog(text: str) -> str:
@@ -4423,6 +4434,19 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
     except Exception:
         pass
     return None
+
+
+def drop_web_cites_on_resource_lines(text: str, res_urls: List[str]) -> str:
+    """On a line that already links a verified registry page, a bare web citation [k] is replaced by that page, so each pill points to the
+    page that backs the named model, repo or package rather than to a general article."""
+    if not res_urls:
+        return text
+    out = []
+    for line in (text or "").split("\n"):
+        if any("(" + u + ")" in line for u in res_urls):
+            line = re.sub(r"\s?(?<![\[\w])\[\s?\d{1,2}\s?\](?!\()", "", line)
+        out.append(line)
+    return "\n".join(out)
 
 
 def count_rendered_sources(final: str, allowed_urls: List[str]) -> int:
@@ -6179,7 +6203,6 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
         if hf_block:
             messages.append({"role": "system", "content": hf_block})
-            trace_log.append("Hugging Face Hub Lookup")
         stage_times = {"prepass": round(time.monotonic() - t_pre, 2)}
         if sandbox_math and effort in ("medium", "high") and "```" not in user_text and not re.search(r"\b(?:code|python|script|simulat|build)\b", lowered_text):
             effort = "low" if version != "1.2" else "medium"  # numbers already verified by the sandbox; 1.2 still reasons through the derivation
@@ -6273,6 +6296,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\blead", lowered_text) and re.search(r"\blag", lowered_text) and re.search(r"\b(?:rlc|capacit|inductive|reactance|ac circuit)", lowered_text):
             messages.append({"role": "system", "content": "Phase convention: φ = arctan((X_L − X_C)/R) is the angle by which the voltage leads the current. If X_C > X_L (φ < 0, capacitive) the CURRENT LEADS the voltage; if X_L > X_C (φ > 0, inductive) the current lags."})
 
+        if should_run_rag and hf_block and not re.search(r"\b(?:news|latest|search the web|cite|citations?|article|paper|benchmark)\b", lowered_text):
+            should_run_rag = False  # the live Hub lookup is the source for model questions; encyclopedia pages about the company add nothing
         if should_run_rag and is_pure_arithmetic(user_text):
             should_run_rag = False
         if should_run_rag and sandbox_math and not live_telemetry and not re.search(r"\b(?:cite|sources?|citations?|news|latest|history|paper|arxiv|docs|documentation)\b", lowered_text):
@@ -6533,8 +6558,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             try:
                 raw, res_urls, res_missing = await asyncio.wait_for(verify_named_resources(raw, user_text), timeout=8.0)
                 allowed_urls.extend(res_urls)
-                if res_urls or res_missing:
-                    trace_log.append(f"Verified {len(res_urls)} Named Resources" + (f", {len(res_missing)} Not Found" if res_missing else ""))
+                raw = drop_web_cites_on_resource_lines(raw, res_urls)
             except Exception as e:
                 print(f"[resources] verify failed: {type(e).__name__}", flush=True)
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
@@ -6565,9 +6589,16 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
         final = strip_empty_links(final)
-        used = count_rendered_sources(final, allowed_urls)
+        res_set = set(locals().get("res_urls") or [])
+        used = count_rendered_sources(final, [u for u in allowed_urls if u not in res_set])
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
+        shown_res = count_rendered_sources(final, list(res_set))
+        miss = len(locals().get("res_missing") or [])
+        if hf_block and any("huggingface.co/" in u for u in res_set) and shown_res:
+            trace_log.append("Hugging Face Hub Lookup")
+        if shown_res or miss:
+            trace_log.append(f"Verified {shown_res} Named Resource" + ("" if shown_res == 1 else "s") + (f", {miss} Not Found" if miss else ""))
         if re.search(r"\bbox(?:ed)?\s+(?:exactly\s+)?the\s+identity\s+as\s+stated|\bbox\s+exactly\s+the\s+(?:stated\s+)?identity", lowered_text):
             final = enforce_stated_identity(final, user_text)
         if cache_key and cached is None and final and not is_false_refusal(final):
