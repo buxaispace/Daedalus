@@ -23,6 +23,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import contextvars
 import hashlib
 import hmac
 from collections import OrderedDict
@@ -219,6 +220,12 @@ def _mark_rate_limited(idx: int, model: str, err: Exception) -> None:
 
 
 _MODEL_TPM_LIMIT: Dict[str, int] = {}
+# Per-request: models that actually produced replies, and whether the 120B route should wait out a short rate limit
+# instead of silently answering from a smaller fallback model (asyncio.to_thread copies the context into worker threads).
+SERVED_MODELS: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("served_models", default=None)
+HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
+_LLM_TL = threading.local()
+_PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
 
 def _learn_tpm_limit(model: str, err: Exception) -> Optional[int]:
@@ -357,7 +364,22 @@ def request_model_label(plan: str, requested_model: Optional[str], internal_mode
 
 def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
     """1.1 is the pre-1.2 120B route: same model, without the 1.2 checklist, render repair and self-review passes."""
-    return (plan or "free").lower() in ("plus", "premium") and normalize_model_slug(requested_model) == "daedalus-1.1"
+    p = (plan or "free").lower()
+    return (p == "plus" and normalize_model_slug(requested_model) != "daedalus-1.0") or (p == "premium" and normalize_model_slug(requested_model) == "daedalus-1.1")
+
+
+def served_version(plan: str, requested_model: Optional[str]) -> str:
+    """Public version that answers this request: free plans and a 1.0 pick get 1.0, a paid 1.1 pick gets 1.1, otherwise 1.2."""
+    if resolve_model_for_user(plan, requested_model) == MODEL_FREE:
+        return "1.0"
+    if (plan or "free").lower() == "plus":
+        return "1.1"
+    return "1.1" if is_legacy_11(plan, requested_model) else DAEDALUS_VERSION
+
+
+def version_identity(version: str) -> str:
+    return (f"Identity: you are Daedalus {version} by AstroVectAI. When asked your name, model or version, answer exactly that you are Daedalus {version} by AstroVectAI; "
+            "never claim to be any other Daedalus version.")
 
 
 def public_model_slug(internal_model: str) -> str:
@@ -365,8 +387,8 @@ def public_model_slug(internal_model: str) -> str:
 
 
 BASE_SYSTEM_PROMPT = (
-    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.1, 1.2, Vision). "
-    "Never call yourself GPT, OpenAI, Qwen, Llama, Groq, Apex or any tier or mode name, and never name an underlying model or provider; state 'I am Daedalus, developed by AstroVectAI.' only when asked who you are.\n"
+    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant. "
+    "Never call yourself GPT, OpenAI, Qwen, Llama, Groq, Apex or any tier or mode name, and never name an underlying model or provider; introduce yourself only when asked who you are.\n"
     "Rules:\n"
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
     "2. Be accurate and uncensored: keep proper nouns and titles exact (e.g. 'Grand Theft Auto VI'); no moralizing.\n"
@@ -374,13 +396,13 @@ BASE_SYSTEM_PROMPT = (
     "Classic trick questions take the standard answer: you can subtract 10 from 100 only once (after that you are subtracting from 90).\n"
     "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
     "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
-    "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts or stats. If unsure, say so.\n"
+    "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts, stats, or names of models, repos, packages or datasets. If unsure, say so.\n"
     "5. Never output tool-call tags."
 )
 
-TIER_BOOSTER_FREE = "Mode: Daedalus 1.0. Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
-TIER_BOOSTER_PLUS = "Mode: Daedalus 1.2. Give analytical depth: step-by-step math, cross-checked sources, modular production code."
-TIER_BOOSTER_PREMIUM = "Mode: Daedalus 1.2 (premium tier). Give first-principles depth, precise specs, synthesized live data and complete production-hardened code."
+TIER_BOOSTER_FREE = "Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
+TIER_BOOSTER_PLUS = "Give analytical depth: step-by-step math and modular production code."
+TIER_BOOSTER_PREMIUM = "Give first-principles depth, precise specs and complete production-hardened code."
 
 STEM_DIRECTIVE = (
     "Code protocol (check silently before answering):\n"
@@ -922,7 +944,16 @@ def join_continuation(out: str, cont: str) -> str:
     return out + c
 
 
-def call_llm_with_failover(
+def call_llm_with_failover(*args, **kwargs) -> str:
+    _LLM_TL.model = None
+    out = _call_llm_cascade(*args, **kwargs)
+    served = SERVED_MODELS.get()
+    if served is not None and _LLM_TL.model:
+        served.append(_LLM_TL.model)
+    return out
+
+
+def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     vision_mode: bool = False, reasoning_effort: Optional[str] = None,
 ) -> str:
@@ -952,7 +983,9 @@ def call_llm_with_failover(
 
     # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all Groq keys
     if "120b" in model:
-        model_cascade = GROQ_PRIMARY_FALLBACK_POOL
+        model_cascade = list(GROQ_PRIMARY_FALLBACK_POOL)
+        if HOLD_PRIMARY.get():
+            model_cascade = [model, "wait", model] + model_cascade[1:]
     elif "qwen" in model:
         model_cascade = [VISION_MODEL, MODEL_PAID, MODEL_FREE]
     else:
@@ -960,7 +993,16 @@ def call_llm_with_failover(
 
     t_call = time.monotonic()
     for target_model in model_cascade:
+        if target_model == "wait":
+            # 1.1/1.2: a short wait for a 120B key beats a weaker answer from a fallback model.
+            ready_at = min([_KEY_COOLDOWN_UNTIL.get((i, model), 0.0) for i in range(n_clients)] or [0.0])
+            pause = ready_at - time.monotonic()
+            if 0 < pause <= _PRIMARY_WAIT_MAX_S and time.monotonic() - t_call + pause < 40.0:
+                print(f"[failover] waiting {pause:.1f}s for {model}", flush=True)
+                time.sleep(pause + 0.2)
+            continue
         hit_tpm_too_large = False
+        _LLM_TL.model = target_model
         # A fallback 20B at medium effort burns its whole budget on reasoning and then needs slow continuations.
         extra = _model_kwargs(target_model, "low" if (target_model == MODEL_FREE and target_model != model_cascade[0]) else reasoning_effort)
         cap = _fit_cap(target_model, messages, min(max_tokens, 32768 if "gpt-oss" in target_model else 8192))
@@ -1714,6 +1756,32 @@ def require_verified(user: User) -> None:
         raise HTTPException(status_code=403, detail="Please verify your email first")
 
 
+PLAN_MODEL_ACCESS = {
+    "free": ("daedalus-1.0",),
+    "plus": ("daedalus-1.0", "daedalus-1.1"),
+    "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
+}
+MODEL_REQUIRED_PLAN = {"daedalus-1.0": "free", "daedalus-1.1": "plus", "daedalus-1.2": "premium"}
+
+
+def allowed_models_for_plan(plan: str) -> Tuple[str, ...]:
+    return PLAN_MODEL_ACCESS.get((plan or "free").lower(), PLAN_MODEL_ACCESS["free"])
+
+
+def default_model_for_plan(plan: str) -> str:
+    return allowed_models_for_plan(plan)[-1]
+
+
+def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str, Optional[str]]:
+    """Server-side plan gate. Returns (slug, error). No pick means the plan's highest model; a locked pick returns an upgrade hint."""
+    slug = normalize_model_slug(requested_model) or default_model_for_plan(plan)
+    if slug in allowed_models_for_plan(plan):
+        return slug, None
+    need = MODEL_REQUIRED_PLAN[slug]
+    early = " early access" if slug == "daedalus-1.2" else ""
+    return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()}{early} model. Upgrade to {need.title()} to use it."
+
+
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
     user_plan = (plan or "free").lower()
     if user_plan not in ("plus", "premium"):
@@ -1738,8 +1806,10 @@ def get_temperature_for_plan(plan: str) -> float:
     return 0.14 if p == "premium" else (0.22 if p == "plus" else 0.45)
 
 
-def get_tier_directive_for_plan(plan: str) -> str:
+def get_tier_directive_for_plan(plan: str, version: str = "") -> str:
     p = (plan or "free").lower()
+    if version == "1.0":
+        return TIER_BOOSTER_FREE
     return TIER_BOOSTER_PREMIUM if p == "premium" else (TIER_BOOSTER_PLUS if p == "plus" else TIER_BOOSTER_FREE)
 
 
@@ -1759,7 +1829,7 @@ def route_model_for_task(plan: str, requested_model: Optional[str], complexity: 
         return MODEL_FREE
     if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
-    if p == "plus" and normalize_model_slug(requested_model) == "daedalus-1.1":
+    if p == "plus" and normalize_model_slug(requested_model) in (None, "daedalus-1.1"):
         return MODEL_PAID
     return resolve_model_for_user(p, requested_model)
 
@@ -2655,6 +2725,7 @@ def repair_html_code_blocks(text: str) -> str:
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = repair_html_code_blocks(fence_bare_html(text or ""))
+    text = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", text))
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text)
     text = text.replace("{,}", ",")
     text = re.sub(r"\blim\(\s*([^()\s]{1,12})\s*→\s*([^()\s]{1,12})\s*\)", r"lim(\1→\2)", text)
@@ -2811,14 +2882,14 @@ def _condense_old_turn(text: str, limit: int) -> str:
     return c if len(c) <= limit else c[:limit].rstrip() + " [...]"
 
 
-def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard") -> List[dict]:
+def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "") -> List[dict]:
     user_plan = (user.plan or "free").lower()
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
     rows = list(reversed(rows))
     now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
     ctx = user_and_chat_context_block(user, conv)
     system = (
-        f"{BASE_SYSTEM_PROMPT}\n{get_tier_directive_for_plan(user_plan)}\n"
+        f"{BASE_SYSTEM_PROMPT}\n{version_identity(version or served_version(user_plan, None))}\n{get_tier_directive_for_plan(user_plan, version)}\n"
         f"Now: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
     )
     history = [{"role": "system", "content": system}]
@@ -3250,6 +3321,117 @@ def apply_search_replace(draft: str, patch: str) -> Optional[str]:
         out = out.replace(old, new, 1)
     return out
 
+
+
+DEEP_VERIFY_PROMPT = (
+    "You are the verification stage of Daedalus 1.2. You get a user's problem and a draft answer. Do not trust the draft.\n"
+    "1. List the requirements of the problem (every quantity, part, constraint, format request).\n"
+    "2. Independently re-solve the problem by a different method than the draft where possible.\n"
+    "3. If any result can be computed or tested (counts, sums, probabilities, dates, digits, primes, code behaviour), write exactly ONE "
+    "```python block, standard library only, no input, no files, finishing in under 5 seconds, that brute-forces or directly computes the true "
+    "results and prints one line per result in the form RESULT <name> = <value>. For code, include the draft's code and run real test cases on it, "
+    "printing RESULT <test> = PASS or FAIL. Never hard-code the draft's numbers as the answer; compute them.\n"
+    "4. End with a line VERDICT: OK if the draft is fully correct and complete, or VERDICT: WRONG followed by each concrete error or missing requirement."
+)
+DEEP_REPAIR_PROMPT = (
+    "You are the repair stage of Daedalus 1.2. Below are the user's problem, a draft answer, a verifier's notes and the output of the verifier's "
+    "program, which was actually executed. Executed program output outranks hand reasoning unless the program is plainly wrong for the problem. "
+    "Write the complete corrected final answer for the user in the same style and format the draft used (keep requested boxing and part labels). "
+    "Do not mention drafts, verifiers, programs or this review."
+)
+
+
+def _run_verifier_program(text: str) -> Optional[str]:
+    blocks = re.findall(r"```(?:python|py|python3)\s*\n([\s\S]*?)```", text or "", flags=re.IGNORECASE)
+    if not blocks or os.name != "posix":
+        return None
+    code = blocks[-1]
+    if len(code) > 12000 or not python_block_is_safe_to_run(code):
+        return None
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            proc = subprocess.run([sys.executable, "-I", "-S", "-c", code], cwd=td, env={"PYTHONHASHSEED": "0"},
+                                  capture_output=True, text=True, timeout=SANDBOX_TIMEOUT_S, preexec_fn=_limit_child_resources)
+            out = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
+            return (out or "(no output)")[-2500:]
+        except subprocess.TimeoutExpired:
+            return "Timed out."
+        except Exception as e:
+            return f"Sandbox error: {type(e).__name__}"
+
+
+DEEP_ENGINE_NOTES = {
+    "code": "Engine: code. Extract the draft's code, run it on normal, edge and adversarial cases you derive from the problem, and print PASS or FAIL per case.",
+    "math": "Engine: math. Brute-force or directly compute every requested quantity; do not reuse the draft's arithmetic.",
+    "writing": "Engine: writing. Put the draft's final text in a Python string and count every explicit constraint (words, sentences, lines, items, letters, required or banned words); print RESULT <constraint> = PASS or FAIL.",
+    "live": "Engine: live data. Check every specific figure, date, name and citation in the draft against the SOURCES given; any claim the sources do not support, or a citation number that does not back its sentence, is an error. No program is needed unless something is computed.",
+}
+
+
+def deep_verify_and_repair(user_text: str, draft: str, temperature: float, max_out: int, trace_log: List[str], engine: str = "math", sources: str = "") -> Tuple[str, Dict[str, Any]]:
+    """Daedalus 1.2 hard-prompt pipeline after the high-reasoning draft: independent verification with an executed check
+    program, then one full repair when the verifier or the program finds a problem. General, prompt-agnostic."""
+    info: Dict[str, Any] = {"verdict": None, "program": False, "repaired": False, "engine": engine}
+    if not draft or not draft.strip():
+        return draft, info
+    v = call_llm_with_failover(MODEL_PAID, [
+        {"role": "system", "content": DEEP_VERIFY_PROMPT + "\n" + DEEP_ENGINE_NOTES.get(engine, "")},
+        {"role": "user", "content": f"PROBLEM:\n{user_text[:6000]}\n\n" + (f"SOURCES:\n{sources[:6000]}\n\n" if sources else "") + f"DRAFT ANSWER:\n{draft[:9000]}"},
+    ], 0.1, 4096, False, "high") or ""
+    run_out = _run_verifier_program(v)
+    info["program"] = run_out is not None
+    wrong = bool(re.search(r"VERDICT:\s*WRONG", v, flags=re.IGNORECASE))
+    info["verdict"] = "WRONG" if wrong else ("OK" if re.search(r"VERDICT:\s*OK", v, flags=re.IGNORECASE) else None)
+    if run_out is not None:
+        trace_log.append("Executed Verification Program")
+    mismatch = False
+    if run_out:
+        if re.search(r"=\s*FAIL\b|Traceback|Error", run_out):
+            mismatch = True
+        else:
+            norm_draft = re.sub(r"(?<=\d),(?=\d{3})", "", draft)
+            for val in re.findall(r"RESULT [^=\n]+=\s*(-?\d+(?:/\d+)?)\s*$", run_out, flags=re.MULTILINE):
+                if not re.search(rf"(?<![\d.]){re.escape(val)}(?![\d.]|/\d)", norm_draft):
+                    mismatch = True
+    if not (wrong or mismatch):
+        trace_log.append("Independent Verification Passed")
+        return draft, info
+    fixed = call_llm_with_failover(MODEL_PAID, [
+        {"role": "system", "content": DEEP_REPAIR_PROMPT},
+        {"role": "user", "content": f"PROBLEM:\n{user_text[:6000]}\n\n" + (f"SOURCES (cite only these, by their [k] numbers):\n{sources[:6000]}\n\n" if sources else "") + f"DRAFT ANSWER:\n{draft[:9000]}\n\nVERIFIER NOTES:\n{v[-4000:]}\n\nEXECUTED PROGRAM OUTPUT:\n{run_out or '(no program was run)'}"},
+    ], temperature, max_out, False, "high") or ""
+    if fixed.strip() and len(fixed.strip()) > 20:
+        info["repaired"] = True
+        trace_log.append("Verified Repair")
+        return fixed, info
+    return draft, info
+
+
+DEEP_ENABLED = (os.getenv("DAEDALUS_DEEP", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
+DEEP_QUANT = re.compile(r"\b(?:how many|count|number of|probability|sum|product|remainder|prime|digits?|solve|compute|calculate|evaluate|prove|integers?|"
+                        r"day of the week|steps|ways|exactly|at least|at most|fraction|percent|ratio|derivative|integral|limit)\b|\d", re.IGNORECASE)
+DEEP_CONSTRAINT = re.compile(r"\b(?:exactly|at most|at least|no more than|under|within)\s+\d+\s+(?:words?|sentences?|lines?|bullets?|items?|paragraphs?|characters?)\b|"
+                             r"\b(?:\d+|three|four|five|six|seven|eight|nine|ten)\s+(?:words?|sentences?|lines?|bullets?|items?|paragraphs?)\b|\bhaiku|\bacrostic|\brhym|\bwithout (?:using|the letter)", re.IGNORECASE)
+
+
+def deep_engine(user_text: str, stem_mode: bool, live: bool) -> Optional[str]:
+    """Which 1.2 check-and-repair engine applies: code, math, writing (explicit constraints) or live data; None keeps the prompt cheap."""
+    t = user_text or ""
+    if "```" in t or re.search(r"\b(?:function|python|javascript|code|bug|algorithm|regex|sql)\b", t, re.IGNORECASE):
+        return "code"
+    if DEEP_CONSTRAINT.search(t):
+        return "writing"
+    if live:
+        return "live"
+    if stem_mode or DEEP_QUANT.search(t):
+        return "math"
+    return None
+
+
+def wants_deep_pipeline(version: str, complexity: str, user_text: str, stem_mode: bool, raw: str, live: bool = False) -> Optional[str]:
+    if not DEEP_ENABLED or version != "1.2" or complexity == "trivial" or _extract_html_artifact(raw or "") or CODEGEN_PATTERN.search(user_text or "") and not re.search(r"\bpython\b", user_text or "", re.IGNORECASE):
+        return None
+    return deep_engine(user_text, stem_mode, live)
 
 def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True) -> Optional[str]:
     """Fast heal for a code reply: the model returns only search/replace edits for the reported problem instead of rewriting
@@ -3857,8 +4039,10 @@ def user_public(user: User) -> dict:
         "can_images": can_use_uploads(plan),
         "mcp_enabled": mcp_allowed(user),
         "stripe_enabled": stripe_enabled(),
-        "default_model": public_model_slug(resolve_model_for_user(plan)),
+        "default_model": default_model_for_plan(plan),
         "models": list(PUBLIC_MODEL_SLUGS),
+        "allowed_models": list(allowed_models_for_plan(plan)),
+        "model_required_plan": MODEL_REQUIRED_PLAN,
         "can_switch_models": plan in ("plus", "premium"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
         "free_daily_limit": FREE_DAILY_LIMIT,
@@ -3930,6 +4114,153 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
 
 def extract_urls(text: str) -> List[str]:
     return re.findall(r'https?://[^\s<>"\')]+', text, flags=re.IGNORECASE)
+
+
+_LOOKUP_WORDS = re.compile(r"\b(?:search (?:the )?(?:web|online|internet)|search for|look\s?up|google|cite|sources?|citations?|references?|news|latest|recent(?:ly)?|today|tonight|this (?:week|month|year)|right now|current(?:ly)?|live|price|prices|stock|weather|forecast|score|released?|release date|announced?|20[12]\d|19\d\d|docs|documentation|paper|arxiv|study|studies|history|biography|who (?:is|was|won|invented|founded|discovered)|when (?:did|was|is|will)|where (?:is|was)|how (?:many|much) (?:people|money|did)|population|ceo|founder|company|mission|nasa|spacex|starship|nobel|election|president|pinn)\b", re.IGNORECASE)
+_CASUAL_CHAT = re.compile(r"^\s*(?:hi|hey|hello|yo|sup|thanks?|thank you|ok(?:ay)?|cool|nice|lol|good (?:morning|night|evening)|how are you|what'?s up|tell me (?:a )?(?:joke|story|riddle)|write (?:a |me a )?(?:poem|story|haiku|joke|song)|can you help)\b", re.IGNORECASE)
+
+
+def needs_web_lookup(text: str) -> bool:
+    """A web lookup only when the prompt asks for facts that change or that need a citable source; chat, creative and opinion prompts never search."""
+    t = (text or "").strip()
+    if not t or _CASUAL_CHAT.match(t) and not re.search(r"\b(?:search|cite|sources?|news|latest)\b", t, re.IGNORECASE):
+        return False
+    if _LOOKUP_WORDS.search(t) or extract_urls(t):
+        return True
+    # Factual questions about named things (two or more capitalized words not at the sentence start, e.g. "Grand Theft Auto")
+    return bool(re.search(r"\b(?:who|what|when|where|which)\b", t, re.IGNORECASE)) and len(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-zA-Z]{2,}", t)) >= 2
+
+
+_RESOURCE_INTENT = re.compile(r"\b(?:hugging\s?face|hf hub|models?|checkpoints?|datasets?|repos?|repositor(?:y|ies)|github|packages?|librar(?:y|ies)|pip|npm|crates?|weights)\b", re.IGNORECASE)
+_HF_TASKS = [
+    (r"text[- ]to[- ]speech|\btts\b|speech synthesis|voice (?:clone|cloning|generation)", "text-to-speech"),
+    (r"speech[- ]to[- ]text|\basr\b|speech recognition|transcri", "automatic-speech-recognition"),
+    (r"text[- ]to[- ]image|image generation|generate images|diffusion", "text-to-image"),
+    (r"embedding|semantic search|sentence similarity|vector search|\brag\b", "sentence-similarity"),
+    (r"object detection|detect objects|\byolo\b", "object-detection"),
+    (r"image classification|classify images", "image-classification"),
+    (r"image caption|image[- ]to[- ]text|\bocr\b|vision[- ]language|\bvlm\b", "image-text-to-text"),
+    (r"sentiment|text classification|classify text", "text-classification"),
+    (r"translat", "translation"),
+    (r"summariz", "summarization"),
+    (r"named entit|\bner\b|token classification", "token-classification"),
+    (r"depth estimation", "depth-estimation"),
+    (r"segment", "image-segmentation"),
+    (r"text[- ]to[- ]video|video generation", "text-to-video"),
+    (r"music|audio generation|text[- ]to[- ]audio", "text-to-audio"),
+    (r"\bllm\b|chat ?bot|language model|text generation|instruct|coding model|code model|chat model", "text-generation"),
+]
+_HF_GENERIC = set("hugging face huggingface model models good best recommend recommendation some few use using for the and that can run locally local free open source which what should list give me need want small fast tiny lightweight latest new top popular dataset datasets hub on with a an to of in my is are it this".split())
+
+
+def is_resource_question(text: str) -> bool:
+    t = text or ""
+    return bool(re.search(r"hugging\s?face|\bhf\b", t, re.IGNORECASE)) or (bool(_RESOURCE_INTENT.search(t)) and bool(re.search(r"\b(?:recommend|suggest|which|what|best|good|list|find|use|alternatives?|options?)\b", t, re.IGNORECASE)) and not re.search(r"```", t))
+
+
+async def hf_catalog(text: str) -> str:
+    """Live Hugging Face Hub candidates for a model question: top downloads for the matching task plus a name search on the salient words."""
+    if not re.search(r"hugging\s?face|\bhf\b|\bmodels?\b|checkpoints?|weights", text or "", re.IGNORECASE):
+        return ""
+    http = get_shared_http()
+    lt = (text or "").lower()
+    reqs = []
+    for pat, tag in _HF_TASKS:
+        if re.search(pat, lt):
+            reqs.append({"pipeline_tag": tag, "sort": "downloads", "limit": 12})
+            break
+    words = [w for w in re.findall(r"[a-z0-9][a-z0-9.\-]{2,}", lt) if w not in _HF_GENERIC][:6]
+    for w in [w for w in words if not any(re.search(p, w) for p, _ in _HF_TASKS)][:2]:
+        reqs.append({"search": w, "sort": "downloads", "limit": 8})
+    if not reqs:
+        return ""
+
+    async def one(params):
+        try:
+            r = await http.get("https://huggingface.co/api/models", params=params, timeout=4.0)
+            return r.json() if r.status_code == 200 else []
+        except Exception:
+            return []
+    rows, seen = [], set()
+    for batch in await asyncio.gather(*(one(p) for p in reqs)):
+        for m in batch if isinstance(batch, list) else []:
+            mid = m.get("id") or m.get("modelId")
+            if mid and mid not in seen and (m.get("downloads") or 0) >= 500:
+                seen.add(mid)
+                rows.append(f"- {mid} (task: {m.get('pipeline_tag') or 'n/a'}, downloads: {m.get('downloads', 0):,}, likes: {m.get('likes', 0)})")
+    if not rows:
+        return ""
+    return ("HUGGING FACE HUB (live from huggingface.co/api/models just now; these IDs exist):\n" + "\n".join(rows[:20])
+            + "\nRecommend Hugging Face models by these exact IDs, written as owner/name. Only name another model ID if you are certain it exists; never invent or guess an ID, owner or version suffix.")
+
+
+_HF_ID = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]{1,40}/[A-Za-z0-9][\w.-]{1,95})(?![\w/])")
+
+
+async def verify_named_resources(reply: str, user_text: str, known: str = "") -> Tuple[str, List[str], List[str]]:
+    """Check model, repo and package names in a reply against their registries. Verified IDs are linked to their real page;
+    anything a registry says does not exist is marked as unverified. Returns (reply, verified urls, not-found names)."""
+    if not reply:
+        return reply, [], []
+    http = get_shared_http()
+    prose = re.sub(r"```[\s\S]*?```", " ", reply)
+    hf_ctx = bool(re.search(r"hugging\s?face|\bhf\b", user_text + " " + prose, re.IGNORECASE))
+    checks: Dict[str, Tuple[str, str]] = {}
+    for m in _HF_ID.finditer(prose):
+        rid = m.group(1).rstrip(".")
+        if re.match(r"^(?:https?:|www\.|and/|or/|w/)", rid, re.I) or re.search(r"\.(?:com|org|io|net|py|js|html|md|txt|json)$", rid, re.I) or re.fullmatch(r"[\d./-]+", rid):
+            continue
+        around = prose[max(0, m.start() - 160): m.end() + 40].lower()
+        if "github.com/" + rid.lower() in around or re.search(r"github|repo\b|repository", around) and not hf_ctx:
+            checks[rid] = ("github", f"https://github.com/{rid}")
+        elif hf_ctx or "huggingface.co/" + rid.lower() in around:
+            checks[rid] = ("hf", f"https://huggingface.co/{rid}")
+    for m in re.finditer(r"\bpip3? install\s+((?:[A-Za-z0-9][\w.\-\[\]]*\s*)+)", reply):
+        for pkg in m.group(1).split()[:6]:
+            if not pkg.startswith("-"):
+                checks[re.sub(r"\[.*", "", pkg)] = ("pypi", f"https://pypi.org/project/{re.sub(r'[\[=<>].*', '', pkg)}/")
+    for m in re.finditer(r"\bnpm (?:install|i)\s+((?:@?[\w./\-]+\s*)+)", reply):
+        for pkg in m.group(1).split()[:6]:
+            if not pkg.startswith("-"):
+                checks[pkg] = ("npm", f"https://www.npmjs.com/package/{pkg}")
+    checks = dict(list(checks.items())[:16])
+    if not checks:
+        return reply, [], []
+
+    async def exists(name, kind):
+        try:
+            if kind == "hf":
+                for api in ("models", "datasets", "spaces"):
+                    r = await http.get(f"https://huggingface.co/api/{api}/{name}", timeout=4.0)
+                    if r.status_code == 200:
+                        return True, ("" if api == "models" else api + "/")
+                return False, ""
+            url = {"github": f"https://github.com/{name}", "pypi": f"https://pypi.org/pypi/{name}/json", "npm": f"https://registry.npmjs.org/{name}"}[kind]
+            r = await http.head(url, timeout=4.0, follow_redirects=True) if kind == "github" else await http.get(url, timeout=4.0)
+            if r.status_code == 200:
+                return True, ""
+            return (False if r.status_code == 404 or (kind == "hf" and r.status_code == 401) else None), ""
+        except Exception:
+            return None, ""
+    names = list(checks)
+    results = await asyncio.gather(*(exists(n, checks[n][0]) for n in names))
+    verified, missing = [], []
+    for n, (ok, prefix) in zip(names, results):
+        kind, url = checks[n]
+        if kind == "hf" and prefix:
+            url = f"https://huggingface.co/{prefix}{n}"
+        if ok:
+            verified.append(url)
+            if kind in ("hf", "github"):
+                # Link the first plain mention to its real page.
+                reply = re.sub(r"(?<![\w/\[(])`?" + re.escape(n) + r"`?(?![\w/\]])(?![^\n]*\]\()", f"[{n}]({url})", reply, count=1)
+        elif ok is False:
+            missing.append(n)
+            reply = re.sub(r"\[([^\]\n]*" + re.escape(n) + r"[^\]\n]*)\]\([^)\s]*\)", r"\1", reply)
+            reply = re.sub(r"(`?" + re.escape(n) + r"`?)(?![\w/])", r"\1 (unverified: not found)", reply, count=1)
+    if missing:
+        reply = reply.rstrip() + "\n\nNote: " + ", ".join(missing) + (" was" if len(missing) == 1 else " were") + " not found in the live registry when checked, so treat " + ("it" if len(missing) == 1 else "them") + " as unverified."
+    return reply, verified, missing
 
 
 def is_personal_or_account_query(text: str) -> bool:
@@ -4129,7 +4460,7 @@ _WORLD_ZONES = [
 
 def world_clock_telemetry(lower: str) -> Optional[str]:
     """Current date, time, weekday and DST state per named place, computed from the server clock and the IANA zone database."""
-    if not re.search(r"\b(?:what(?:'s| is)? (?:the )?(?:current |exact )?(?:date|time|day)|current (?:date|time|day)|time (?:is it|right now|now)|date and time|time and date|day of the week|daylight saving|\bdst\b|time zones?)\b", lower):
+    if not re.search(r"\b(?:what(?:'s| is) (?:the )?(?:current |exact )?(?:date|time|day)\b(?! (?:does|did|will|would|when)\b)|what (?:date|time|day) is it|current (?:date|time|day)|time (?:is it|right now|now)|date and time|time and date|day of the week|daylight saving|\bdst\b|time zones?)\b", lower):
         return None
     try:
         from zoneinfo import ZoneInfo
@@ -5761,6 +6092,10 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
 @app.post("/chat")
 async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
+    chat_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    if gate_err:
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+    model = chat_slug
     mcp_resume: Optional[Dict[str, Any]] = None
     if mcp_decision:
         pid, _, verdict = mcp_decision.partition(":")
@@ -5814,19 +6149,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
         effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
         temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
-        messages = build_messages_for_conversation(db, user, conv, complexity)
+        version = served_version(user_plan, model)
+        served_models: List[str] = []
+        SERVED_MODELS.set(served_models)
+        HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+        messages = build_messages_for_conversation(db, user, conv, complexity, version)
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
         self_contained = is_self_contained_problem(user_text)
         should_run_rag = complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
-            not stem_mode
-            or bool(allowed_urls)
-            or any(w in lowered_text for w in [
-                "docs", "documentation", "latest", "2026", "2025", "search", "news", "cite", "sources", "citation",
-                "mission", "nasa", "spacex", "starship", "flight", "fact-check", "fact check",
-                "this week", "today", "price", "current price", "current events", "history", "paper", "arxiv", "pinn"
-            ])
+            needs_web_lookup(user_text) or bool(allowed_urls) or "fact-check" in lowered_text or "fact check" in lowered_text
         )
 
         async def _opt_math():
@@ -5838,13 +6171,20 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return None
 
         t_pre = time.monotonic()
-        sandbox_math, live_telemetry = await asyncio.gather(
+        resource_q = is_resource_question(user_text) and complexity != "trivial"
+        sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log),
+            hf_catalog(user_text) if resource_q else asyncio.sleep(0, ""),
         )
+        if hf_block:
+            messages.append({"role": "system", "content": hf_block})
+            trace_log.append("Hugging Face Hub Lookup")
         stage_times = {"prepass": round(time.monotonic() - t_pre, 2)}
         if sandbox_math and effort in ("medium", "high") and "```" not in user_text and not re.search(r"\b(?:code|python|script|simulat|build)\b", lowered_text):
-            effort = "low"  # numbers already verified by the sandbox; the model only writes the derivation
+            effort = "low" if version != "1.2" else "medium"  # numbers already verified by the sandbox; 1.2 still reasons through the derivation
+        if version == "1.2" and complexity != "trivial" and effort == "medium" and not sandbox_math and not CODEGEN_PATTERN.search(user_text):
+            effort = "high"  # 1.2 reasons longer than 1.1 on every non-trivial, non-codegen prompt
 
         if sandbox_math:
             messages.append({"role": "system", "content": sandbox_math + "\n" + SANDBOX_DERIVATION_NOTE})
@@ -5989,9 +6329,6 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         review_pol = review_policy(user_plan, is_owner(user))
         if is_legacy_11(user_plan, model):
             review_pol["enabled"] = False
-            for m_ in messages:
-                if m_.get("role") == "system" and isinstance(m_.get("content"), str):
-                    m_["content"] = m_["content"].replace("Mode: Daedalus 1.2", "Mode: Daedalus 1.1")
         review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
         checklist: List[str] = []
         if review_pol["enabled"] and review_task:
@@ -6004,7 +6341,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
         ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
-        cache_key = response_cache_key(user_plan, active_model, user_text) if cacheable else None
+        cache_key = response_cache_key(user_plan, f"{active_model}|{version}", user_text) if cacheable else None
         cached = response_cache_get(cache_key) if cache_key else None
         if cached is not None:
             raw = cached
@@ -6030,6 +6367,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     pass
         trace_log.append(f"Route: {complexity}")
         raw = repair_html_code_blocks(fence_bare_html(raw or ""))
+        # Typographic spaces (em, thin, narrow no-break) after part labels hide the labels from the part, box and dedupe checks.
+        raw = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", raw))
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
         if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
@@ -6091,6 +6430,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 0.2, max_out, False, "high",
             ) or raw
 
+        deep_sources = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX"))
+        deep_kind = wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None
+        if deep_kind:
+            t_deep = time.monotonic()
+            raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""))
+            stage_times["deep"] = round(time.monotonic() - t_deep, 2)
+            print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
         render_info: Dict[str, Any] = {}
         if cached is None and review_pol["enabled"] and _extract_html_artifact(raw):
             t_rc = time.monotonic()
@@ -6183,14 +6529,22 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = re.sub(r"^[^\n]*\b(?:measured|actual|real) (?:runtime|run ?time|time|elapsed)\b[^\n]*\d[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
         if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
+        if resource_q or re.search(r"\b(?:pip3? install|npm (?:install|i))\b", raw):
+            try:
+                raw, res_urls, res_missing = await asyncio.wait_for(verify_named_resources(raw, user_text), timeout=8.0)
+                allowed_urls.extend(res_urls)
+                if res_urls or res_missing:
+                    trace_log.append(f"Verified {len(res_urls)} Named Resources" + (f", {len(res_missing)} Not Found" if res_missing else ""))
+            except Exception as e:
+                print(f"[resources] verify failed: {type(e).__name__}", flush=True)
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         if "LAUNCH LIBRARY 2" in (live_telemetry or ""):
             raw = fill_launch_fields(raw, live_telemetry)
         for c in cited_sources:
             dom = _norm_domain(c["url"])
             raw = re.sub(r"(?<![\[\w])\[(" + re.escape(dom) + r"|www\." + re.escape(dom) + r")\](?!\()", lambda m: f"[{m.group(1)}]({c['url']})", raw)
+        order: List[int] = []
         if cited_sources:
-            order: List[int] = []
             for km in re.finditer(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", raw):
                 k = int(km.group(1))
                 if 1 <= k <= len(cited_sources) and k not in order:
@@ -6203,7 +6557,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 k = int(m.group(1))
                 return f"[{renum[k]}]({cited_sources[renum[k] - 1]['url']})" if k in renum else m.group(0)
             raw = re.sub(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", _cite, raw)
-        if cited_sources and not any(c["url"] in raw for c in cited_sources[:5]):
+        if cited_sources and order and not any(c["url"] in raw for c in cited_sources[:5]):
             raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
             raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
@@ -6227,12 +6581,15 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     conv.title = nice
             except Exception:
                 pass
-        brand_label = request_model_label(user_plan, model, route_model_for_task(user_plan, model, "standard"))
+        brand_label = f"Daedalus {version}"
+        print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
+        if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID:
+            trace_log.append("Backup Route (primary model at its rate limit)")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "trace": trace_log, "usage": usage_status(db, user)})
+        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
     except Exception as e:
         print(f"Chat error: {e}")
         usage_refund(db, user, charged)
@@ -6295,6 +6652,10 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
 
 @app.post("/upload")
 async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    up_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    if gate_err:
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+    model = up_slug
     require_verified(user)
     user_plan = (user.plan or "free").lower()
     if not can_use_uploads(user_plan):
@@ -6371,7 +6732,8 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
-        messages = build_messages_for_conversation(db, user, conv, "hard")
+        version = served_version(user_plan, model)
+        messages = build_messages_for_conversation(db, user, conv, "hard", version)
 
         if search_vectors:
             img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
@@ -6415,12 +6777,12 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
-        brand_label = request_model_label(user_plan, model, active_model)
+        brand_label = f"Daedalus {version}"
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "trace": trace_log})
+        return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
     except Exception as e:
         print(f"Upload error: {e}")
         usage_refund(db, user, charged)
