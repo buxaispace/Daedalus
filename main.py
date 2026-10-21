@@ -223,6 +223,12 @@ _MODEL_TPM_LIMIT: Dict[str, int] = {}
 # Per-request: models that actually produced replies, and whether the 120B route should wait out a short rate limit
 # instead of silently answering from a smaller fallback model (asyncio.to_thread copies the context into worker threads).
 SERVED_MODELS: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("served_models", default=None)
+USE_OPENROUTER: "contextvars.ContextVar[bool]" = contextvars.ContextVar("use_openrouter", default=False)
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "z-ai/glm-5.3-flash")
+# Fastest endpoint among the low-cost hosts (USD per million tokens); OpenRouter falls through to other hosts inside the cap.
+OPENROUTER_PROVIDER = {"sort": "throughput", "max_price": {"prompt": 0.2, "completion": 0.6}, "allow_fallbacks": True, "data_collection": "deny"}
+_OR_COOLDOWN_UNTIL = [0.0]
 HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
@@ -944,9 +950,49 @@ def join_continuation(out: str, cont: str) -> str:
     return out + c
 
 
+def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str]) -> Optional[str]:
+    """Daedalus 1.2 primary provider. Returns None on a missing key, an error, a timeout or a 429 so the Groq chain answers instead."""
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key or time.monotonic() < _OR_COOLDOWN_UNTIL[0]:
+        return None
+    body: Dict[str, Any] = {"model": OPENROUTER_MODEL_12, "messages": merge_system_messages(messages), "temperature": temperature,
+                            "max_tokens": min(max_tokens, 32000), "provider": OPENROUTER_PROVIDER}
+    if reasoning_effort in ("low", "medium", "high"):
+        body["reasoning"] = {"effort": reasoning_effort, "exclude": True}
+    try:
+        r = httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(60.0, connect=5.0),
+                       headers={"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"})
+        if r.status_code == 429:
+            _OR_COOLDOWN_UNTIL[0] = time.monotonic() + 30.0
+            print("[openrouter] 429, using Groq for 30s", flush=True)
+            return None
+        if r.status_code != 200:
+            print(f"[openrouter] status {r.status_code}", flush=True)
+            return None
+        j = r.json()
+        ch = (j.get("choices") or [{}])[0]
+        out = ((ch.get("message") or {}).get("content") or "").strip()
+        if not out or ch.get("finish_reason") == "length" and len(out) < 200:
+            return None
+        _LLM_TL.model = "openrouter:" + (j.get("model") or OPENROUTER_MODEL_12) + ("@" + j["provider"] if j.get("provider") else "")
+        return out
+    except Exception as e:
+        print(f"[openrouter] {type(e).__name__}", flush=True)
+        return None
+
+
 def call_llm_with_failover(*args, **kwargs) -> str:
     _LLM_TL.model = None
-    out = _call_llm_cascade(*args, **kwargs)
+    out = None
+    model = kwargs.get("model", args[0] if args else "")
+    if USE_OPENROUTER.get() and "120b" in (model or "") and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False):
+        msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        temp = kwargs.get("temperature", args[2] if len(args) > 2 else 0.2)
+        mt = kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000)
+        eff = kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None)
+        out = call_openrouter(msgs, temp, mt, eff)
+    if out is None:
+        out = _call_llm_cascade(*args, **kwargs)
     served = SERVED_MODELS.get()
     if served is not None and _LLM_TL.model:
         served.append(_LLM_TL.model)
@@ -4205,6 +4251,50 @@ async def hf_catalog(text: str) -> str:
             + "\nRecommend Hugging Face models by these exact IDs, written as owner/name. Only name another model ID if you are certain it exists; never invent or guess an ID, owner or version suffix.")
 
 
+async def hub_repo_sources(user_text: str, hf_block: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """Verified Hub repos as citable sources: repo IDs named in the question first, then the live catalog rows. Each source carries the
+    repo's own details (task, downloads, likes, license, parameters, library) fetched from huggingface.co/api/models/<id>."""
+    ids: List[str] = []
+    for m in _HF_ID.finditer(re.sub(r"(?<=[A-Za-z0-9_.])[\u2010-\u2015\u2212\ufe63\uff0d](?=[A-Za-z0-9_.])", "-", user_text or "")):
+        rid = m.group(1).rstrip(".")
+        if not re.search(r"\.(?:com|org|io|net|py|js|html|md|txt|json)$", rid, re.I) and rid.lower() not in [i.lower() for i in ids]:
+            ids.append(rid)
+    for rid in re.findall(r"(?m)^- ([^\s(]+/[^\s(]+) \(task:", hf_block or ""):
+        if rid.lower() not in [i.lower() for i in ids]:
+            ids.append(rid)
+    ids = ids[:limit]
+    if not ids:
+        return []
+    http = get_shared_http()
+
+    async def one(rid):
+        try:
+            r = await http.get(f"https://huggingface.co/api/models/{rid}", timeout=4.0, follow_redirects=True,
+                               params=[("expand[]", f) for f in ("safetensors", "downloads", "likes", "pipeline_tag", "cardData", "tags", "library_name", "gated", "lastModified")])
+            if r.status_code != 200:
+                return None
+            j = r.json() or {}
+        except Exception:
+            return None
+        rid = j.get("id") or rid
+        card = j.get("cardData") or {}
+        params = (j.get("safetensors") or {}).get("total")
+        lic = card.get("license") or next((t.split(":", 1)[1] for t in (j.get("tags") or []) if t.startswith("license:")), None)
+        facts = [f"task: {j.get('pipeline_tag') or 'n/a'}", f"downloads (last 30 days): {j.get('downloads', 0):,}", f"likes: {j.get('likes', 0):,}"]
+        if lic:
+            facts.append(f"license: {lic}")
+        if params:
+            facts.append(f"parameters: {params / 1e9:.2f}B" if params >= 1e9 else f"parameters: {params / 1e6:.0f}M")
+        if j.get("library_name"):
+            facts.append(f"library: {j['library_name']}")
+        if j.get("gated"):
+            facts.append("gated: access request required")
+        if j.get("lastModified"):
+            facts.append(f"last modified: {j['lastModified'][:10]}")
+        return {"title": rid, "url": f"https://huggingface.co/{rid}", "site": "huggingface.co", "snippet": "; ".join(facts), "hub": True}
+    return [x for x in await asyncio.gather(*(one(i) for i in ids)) if x]
+
+
 _HF_ID = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]{1,40}/[A-Za-z0-9][\w.-]{1,95})(?![\w/])")
 
 
@@ -4467,7 +4557,7 @@ async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
     return None
 
 
-def drop_web_cites_on_resource_lines(text: str, res_urls: List[str]) -> str:
+def drop_web_cites_on_resource_lines(text: str, res_urls: List[str], keep: Optional[List[int]] = None) -> str:
     """On a line that already links a verified registry page, a bare web citation [k] is replaced by that page, so each pill points to the
     page that backs the named model, repo or package rather than to a general article."""
     if not res_urls:
@@ -4475,7 +4565,7 @@ def drop_web_cites_on_resource_lines(text: str, res_urls: List[str]) -> str:
     out = []
     for line in (text or "").split("\n"):
         if any("(" + u + ")" in line for u in res_urls):
-            line = re.sub(r"\s?(?<![\[\w])\[\s?\d{1,2}\s?\](?!\()", "", line)
+            line = re.sub(r"\s?(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", lambda m: m.group(0) if int(m.group(1)) in (keep or []) else "", line)
         out.append(line)
     return "\n".join(out)
 
@@ -6208,6 +6298,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+        USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version)
         lowered_text = user_text.lower()
 
@@ -6336,6 +6427,20 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
             should_run_rag = False
         cited_sources: List[Dict[str, Any]] = []
+        hub_src: List[Dict[str, Any]] = []
+        if hf_block or (resource_q and _HF_ID.search(user_text)):
+            try:
+                hub_src = await asyncio.wait_for(hub_repo_sources(user_text, hf_block), timeout=6.0)
+            except asyncio.TimeoutError:
+                hub_src = []
+        if hub_src:
+            cited_sources = list(hub_src)
+            allowed_urls.extend(s["url"] for s in hub_src)
+            messages.append({"role": "system", "content": "VERIFIED HUGGING FACE HUB SOURCES (fetched live from huggingface.co just now; these are the primary sources for every claim about these repos):\n"
+                + "\n".join(f"[{i}] {s['title']} ({s['url']}): {s['snippet']}" for i, s in enumerate(hub_src, 1))
+                + "\nUse these details (task, downloads, likes, license, parameters, library) when describing each repo, and cite the matching [k] right after the sentence. "
+                "Cite a general web page only for a claim none of these hub sources covers. Never say the sources lack model details when a hub source above lists them."})
+            trace_log.append(f"Hub Repo Details ({len(hub_src)})")
         t_rag = time.monotonic()
         if should_run_rag:
             for u in allowed_urls[:2]:
@@ -6373,8 +6478,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             allowed_urls.append(item["url"])
             if live_sources:
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
-                cited_sources = live_sources[:max_src]
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}" for i, s in enumerate(live_sources[:max_src], 1)]
+                off = len(hub_src)
+                cited_sources = list(hub_src) + live_sources[:max_src]
+                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}" for i, s in enumerate(live_sources[:max_src], off + 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
                     "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
                     "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]):\n" + "\n\n".join(fmt)})
@@ -6589,7 +6695,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             try:
                 raw, res_urls, res_missing = await asyncio.wait_for(verify_named_resources(raw, user_text), timeout=8.0)
                 allowed_urls.extend(res_urls)
-                raw = drop_web_cites_on_resource_lines(raw, res_urls)
+                raw = drop_web_cites_on_resource_lines(raw, res_urls, [i for i, c in enumerate(cited_sources, 1) if c.get("hub")])
             except Exception as e:
                 print(f"[resources] verify failed: {type(e).__name__}", flush=True)
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
@@ -6610,7 +6716,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
             def _cite(m: "re.Match") -> str:
                 k = int(m.group(1))
-                return f"[{renum[k]}]({cited_sources[renum[k] - 1]['url']})" if k in renum else m.group(0)
+                if k not in renum:
+                    return m.group(0)
+                src = cited_sources[renum[k] - 1]
+                return f"[{src['title'] if src.get('hub') else renum[k]}]({src['url']})"
             raw = re.sub(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", _cite, raw)
         if cited_sources and order and not any(c["url"] in raw for c in cited_sources[:5]):
             raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
@@ -6645,7 +6754,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 pass
         brand_label = f"Daedalus {version}"
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
-        if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID:
+        if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
