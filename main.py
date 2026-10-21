@@ -265,7 +265,7 @@ MODEL_FREE = "openai/gpt-oss-20b"
 MODEL_PAID = "openai/gpt-oss-120b"
 VISION_MODEL = "qwen/qwen3.8-27b"
 
-GROQ_1_1_FALLBACK_POOL = [
+GROQ_PRIMARY_FALLBACK_POOL = [
     "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-20b",
@@ -317,16 +317,40 @@ def cache_set(key: str, val: Any) -> None:
     TELEMETRY_CACHE[key] = (time.monotonic(), val)
 
 
+DAEDALUS_VERSION = "1.2"
+DAEDALUS_LATEST_SLUG = "daedalus-1.2"
+# Public model slugs accepted from clients. Retired slugs map onto the current model so old chats and saved settings keep working.
+MODEL_SLUG_ALIASES = {
+    "daedalus-1.2": "daedalus-1.2", "1.2": "daedalus-1.2",
+    "daedalus-1.1": "daedalus-1.2", "1.1": "daedalus-1.2",
+    "daedalus-1.0": "daedalus-1.0", "1.0": "daedalus-1.0",
+}
+
+
+def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
+    """Map any client-sent model name onto a supported public slug; unknown names fall back to the plan default (None)."""
+    if not requested:
+        return None
+    req = requested.strip().lower().replace(" ", "-")
+    if req in MODEL_SLUG_ALIASES:
+        return MODEL_SLUG_ALIASES[req]
+    if "20b" in req or req.endswith("1.0"):
+        return "daedalus-1.0"
+    if "120b" in req or req.endswith("1.1") or req.endswith("1.2"):
+        return DAEDALUS_LATEST_SLUG
+    return None
+
+
 def public_model_label(internal_model: str) -> str:
-    return "Daedalus 1.1" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "Daedalus 1.0"
+    return f"Daedalus {DAEDALUS_VERSION}" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "Daedalus 1.0"
 
 
 def public_model_slug(internal_model: str) -> str:
-    return "daedalus-1.1" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "daedalus-1.0"
+    return DAEDALUS_LATEST_SLUG if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "daedalus-1.0"
 
 
 BASE_SYSTEM_PROMPT = (
-    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.1, Vision). "
+    "You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant (models: Daedalus 1.0, 1.2, Vision). "
     "Never call yourself GPT, OpenAI, Qwen, Llama, Groq, Apex or any tier or mode name, and never name an underlying model or provider; state 'I am Daedalus, developed by AstroVectAI.' only when asked who you are.\n"
     "Rules:\n"
     "1. Answer directly; no self-intros or disclaimers. Think through hard problems before answering; verify math, units and edge cases.\n"
@@ -340,8 +364,8 @@ BASE_SYSTEM_PROMPT = (
 )
 
 TIER_BOOSTER_FREE = "Mode: Daedalus 1.0. Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
-TIER_BOOSTER_PLUS = "Mode: Daedalus 1.1. Give analytical depth: step-by-step math, cross-checked sources, modular production code."
-TIER_BOOSTER_PREMIUM = "Mode: Daedalus 1.1 (premium tier). Give first-principles depth, precise specs, synthesized live data and complete production-hardened code."
+TIER_BOOSTER_PLUS = "Mode: Daedalus 1.2. Give analytical depth: step-by-step math, cross-checked sources, modular production code."
+TIER_BOOSTER_PREMIUM = "Mode: Daedalus 1.2 (premium tier). Give first-principles depth, precise specs, synthesized live data and complete production-hardened code."
 
 STEM_DIRECTIVE = (
     "Code protocol (check silently before answering):\n"
@@ -908,7 +932,7 @@ def call_llm_with_failover(
 
     # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all Groq keys
     if "120b" in model:
-        model_cascade = GROQ_1_1_FALLBACK_POOL
+        model_cascade = GROQ_PRIMARY_FALLBACK_POOL
     elif "qwen" in model:
         model_cascade = [VISION_MODEL, MODEL_PAID, MODEL_FREE]
     else:
@@ -1674,10 +1698,8 @@ def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> 
     user_plan = (plan or "free").lower()
     if user_plan not in ("plus", "premium"):
         return MODEL_FREE
-    if requested_model:
-        req = requested_model.strip().lower()
-        if "1.0" in req or "20b" in req:
-            return MODEL_FREE
+    if normalize_model_slug(requested_model) == "daedalus-1.0":
+        return MODEL_FREE
     return MODEL_PAID
 
 
@@ -2860,12 +2882,12 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
 def box_missing_items(text: str) -> str:
     """When every requested result must be boxed, a labelled item ((a), (b), ...) with no box gets its final result boxed:
     the value after the last '=' on its last line (or the line's trailing number)."""
-    parts = re.split(r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t])", text or "")
+    parts = re.split(r"(?m)(?=^[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t])", text or "")
     if len(parts) < 3:
         return text
     out = []
     for p in parts:
-        if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t]", p) and "**[" not in p and "```" not in p:
+        if re.match(r"[ \t]*(?:[-•*][ \t]+)?(?:#{1,4}[ \t]+)?(?:\*\*)?\(?[a-h]\)[ \t]", p) and "**[" not in p and "\\boxed" not in p and "```" not in p:
             lines = p.rstrip("\n").split("\n")
             k = max(i for i, l in enumerate(lines) if l.strip())
             m = re.search(r"(=\s*|\s)([-−]?[\w√π⁄./^⁰¹²³⁴⁵⁶⁷⁸⁹()+\-]{1,24})[ \t]*$", lines[k].rstrip())
@@ -3196,7 +3218,7 @@ def apply_search_replace(draft: str, patch: str) -> Optional[str]:
     return out
 
 
-def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str) -> Optional[str]:
+def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True) -> Optional[str]:
     """Fast heal for a code reply: the model returns only search/replace edits for the reported problem instead of rewriting
     the whole file (a fraction of the output tokens and time). None when the patch does not apply or the problem remains."""
     try:
@@ -3211,9 +3233,11 @@ def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str) -> 
         patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
         healed = apply_search_replace(draft_reply, patch)
         if not healed or healed == draft_reply:
+            print(f"[heal] patch did not apply ({len(patch or '')} chars)", flush=True)
             return None
         healed = repair_html_code_blocks(healed)
-        return None if needs_self_audit(healed, True)[0] else healed
+        # strict=False: the caller re-checks the result itself (the 1.2 render check) and keeps it only if it is better.
+        return None if (strict and needs_self_audit(healed, True)[0]) else healed
     except Exception:
         return None
 
@@ -3243,6 +3267,436 @@ def run_prover_critic_audit_pass(user_text: str, draft_reply: str, audit_reason:
         return audited if audited and len(audited) >= len(draft_reply) * 0.65 else draft_reply
     except Exception:
         return draft_reply
+
+
+# ---------------------------------------------------------------------------
+# Daedalus 1.2 review pipeline: requirements checklist, render check with bounded repair, self-review.
+# Every extra model pass is gated by tier and by a cheap check failing first, and each stage has an env switch.
+# ---------------------------------------------------------------------------
+def _env_flag(name: str, default: str) -> bool:
+    return (os.getenv(name, default) or "").strip().lower() not in ("0", "false", "off", "no", "")
+
+
+REVIEW_ENABLED = _env_flag("DAEDALUS_REVIEW", "1")
+REVIEW_CHECKLIST_LLM = _env_flag("DAEDALUS_CHECKLIST_LLM", "1")
+REVIEW_RENDER_CHECK = _env_flag("DAEDALUS_RENDER_CHECK", "1")
+REVIEW_RENDER_ENGINE = (os.getenv("DAEDALUS_RENDER_ENGINE", "auto") or "auto").strip().lower()
+REVIEW_TIERS = {
+    # checklist_llm: allow the small-model checklist on complex prompts; repairs: max patch repairs on a failing render;
+    # review_fill: allow one model pass for checklist items the reply missed; runtime: run scripts in the headless check.
+    "premium": {"checklist_llm": True, "repairs": 2, "review_fill": True, "runtime": True},
+    "plus": {"checklist_llm": False, "repairs": 1, "review_fill": True, "runtime": True},
+    "free": {"checklist_llm": False, "repairs": 0, "review_fill": False, "runtime": True},
+}
+_REVIEW_MAX_REPAIRS = max(0, min(2, _env_int("DAEDALUS_REPAIR_MAX", 2, 0)))
+
+
+def review_policy(plan: str, owner: bool = False) -> Dict[str, Any]:
+    p = "premium" if owner else ((plan or "free").lower() if (plan or "free").lower() in REVIEW_TIERS else "free")
+    pol = dict(REVIEW_TIERS[p])
+    pol["repairs"] = min(pol["repairs"], _REVIEW_MAX_REPAIRS)
+    pol["enabled"] = REVIEW_ENABLED
+    return pol
+
+
+_CHECK_STOP = set("""a an the and or of to in on for with by at from as is are be it its this that these those your you
+your their them each every any all some into onto than then so such also only just very more most less use using used make
+build create write give show please can could would should must will shall need needs want like single file html one two three
+own current live""".split())
+_REQ_VERBS = r"(?:include|includes|including|add|show|shows|display|draw|plot|label|labeled|labelled|box|cite|give|list|derive|prove|explain|compute|calculate|use|uses|with|support|let|make|output|print|run|answer|say|state|compare|estimate|name)"
+
+
+def _clause_split(text: str) -> List[str]:
+    t = re.sub(r"```[\s\S]*?```", " ", text or "")
+    t = re.sub(r"\\[a-zA-Z]+|[{}$]", " ", t)
+    pieces = re.split(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+|(?<=[.;:!?])\s+(?=[A-Z(])|\s\((?:[a-h]|[1-9])\)\s", t)
+    return [re.sub(r"\s+", " ", p).strip(" ,.;:") for p in pieces if p and len(p.strip()) > 3]
+
+
+def _split_top_level(clause: str) -> List[str]:
+    """Split on commas, semicolons and ' and ' outside parentheses."""
+    out, depth, cur = [], 0, ""
+    i = 0
+    while i < len(clause):
+        ch = clause[i]
+        depth += ch in "([{"
+        depth -= ch in ")]}"
+        if depth <= 0 and (ch in ",;" or (clause.startswith(" and ", i) and len(cur.split()) > 1)):
+            out.append(cur)
+            cur = ""
+            i += 5 if ch == " " else 1
+            continue
+        cur += ch
+        i += 1
+    out.append(cur)
+    return [re.sub(r"^(?:and|with|plus|also)\s+", "", x.strip(), flags=re.I) for x in out if x.strip()]
+
+
+_LIST_HEAD = re.compile(r"(?i)\b(sliders?|buttons?|readouts?|controls?|plots?|graphs?|panels?|labels?|inputs?|toggles?|charts?)\s+(?:for|of|showing)\s+(.+)$")
+
+
+def _expand_lists(clause: str) -> List[str]:
+    """One requirement per top-level list item; short items after 'sliders for X' inherit the head ('slider for Y')."""
+    segs = _split_top_level(clause)
+    out: List[str] = []
+    head = None
+    for seg in segs:
+        m = _LIST_HEAD.search(seg)
+        if m:
+            head = m.group(1).lower().rstrip("s")
+            pre = seg[:m.start()].strip()
+            if len(pre.split()) > 3:
+                out.append(pre)
+            out += [f"{head} for {x.strip()}" for x in re.split(r"\s+and\s+", m.group(2)) if x.strip()]
+            continue
+        if re.search(r"(?i)\b(?:sliders?|buttons?|readouts?|controls?|plots?|graphs?|panels?|labels?|inputs?|toggles?|charts?)\s*$", seg):
+            head = None
+            out.append(seg)
+            continue
+        if head and len(seg.split()) <= 4:
+            out += [f"{head} for {x.strip()}" for x in re.split(r"\s+and\s+", seg) if x.strip()]
+            continue
+        head = None
+        out.append(seg)
+    return [o for o in out if len(o.split()) >= 2 or len(o) > 8]
+
+
+def derive_checklist_heuristic(user_text: str) -> List[str]:
+    """Explicit requirements from the prompt, cheaply: labelled parts, list items and requirement clauses. No model call."""
+    parts = requested_parts(user_text)
+    if parts:
+        return [f"({l}) {q[:140]}" for l, q in parts][:12]
+    out: List[str] = []
+    for cl in _clause_split(user_text):
+        if len(cl) < 6:
+            continue
+        if not re.search(r"(?i)\b" + _REQ_VERBS + r"\b", cl) and len(_clause_split(user_text)) > 1:
+            continue
+        for item in _expand_lists(cl):
+            item = item.strip(" ,.;:")[:140]
+            if len(item) > 3 and item.lower() not in (x.lower() for x in out):
+                out.append(item)
+    return out[:12]
+
+
+def _checklist_is_complex(user_text: str, heuristic: List[str]) -> bool:
+    return len(user_text or "") > 700 or len(heuristic) >= 9
+
+
+def derive_checklist_llm(user_text: str) -> List[str]:
+    """Small-model checklist for long, complex prompts; [] on any failure."""
+    try:
+        out = call_llm_with_failover(
+            model=MODEL_FREE,
+            messages=[{"role": "system", "content": "List every explicit requirement in the user's request as a JSON array of short strings (max 12, each under 15 words). Only requirements the user stated. Output only the JSON array."},
+                      {"role": "user", "content": (user_text or "")[:4000]}],
+            temperature=0.0, max_tokens=500, reasoning_effort="low",
+        )
+        m = re.search(r"\[[\s\S]*\]", out or "")
+        items = json.loads(m.group(0)) if m else []
+        return [str(x).strip()[:140] for x in items if isinstance(x, str) and str(x).strip()][:12]
+    except Exception:
+        return []
+
+
+def build_checklist(user_text: str, policy: Dict[str, Any], is_task: bool) -> Tuple[List[str], str]:
+    """(checklist, source). The model call only runs for complex code, sim or math prompts on tiers that allow it."""
+    items = derive_checklist_heuristic(user_text)
+    if policy.get("enabled") and is_task and policy.get("checklist_llm") and REVIEW_CHECKLIST_LLM and _checklist_is_complex(user_text, items):
+        llm_items = derive_checklist_llm(user_text)
+        if len(llm_items) >= 2:
+            return llm_items, "model"
+    return items, "heuristic"
+
+
+def checklist_directive(items: List[str]) -> str:
+    if len(items) < 2:
+        return ""
+    return ("Requirements checklist derived from the request (internal; do not print it or a plan). Cover every item; do not skip or merge any:\n"
+            + "\n".join(f"- {x}" for x in items))
+
+
+def _item_keywords(item: str) -> List[str]:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", re.sub(r"^\(\w\)\s*", "", item).lower())
+    return [w for w in words if w not in _CHECK_STOP and not re.fullmatch(_REQ_VERBS, w)][:6]
+
+
+def checklist_gaps(items: List[str], reply: str) -> List[str]:
+    """Checklist items the reply shows no sign of covering (fewer than half of their key words appear anywhere)."""
+    if len(items) < 2:
+        return []
+    body = (reply or "").lower()
+    gaps = []
+    for it in items:
+        if re.match(r"\(\w\)", it) or re.search(r"(?i)\b(?:only|nothing else|no (?:explanation|comments?|markdown|code fence|preamble)|exactly one|max(?:imum)? \d+ lines|self-contained|single[- ]file|respond|output)\b", it):
+            continue  # labelled parts are handled by missing_parts; format instructions are not content
+        kws = _item_keywords(it)
+        if len(kws) < 1:
+            continue
+        hits = sum(1 for k in kws if k in body or k.rstrip("s") in body)
+        if hits * 2 < len(kws):
+            gaps.append(it)
+    return gaps
+
+
+# --- Headless render check -------------------------------------------------
+_HTML_BLOCK_RE = re.compile(r"```html?\s*\n([\s\S]*?)```", re.I)
+_RENDER_CDN_ALLOW = ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh", "cdn.skypack.dev", "threejs.org")
+_NODE_HARNESS = r"""
+const vm = require('vm'); const src = require('fs').readFileSync(process.argv[2], 'utf8');
+// Lock the host realm before untrusted code runs: a vm escape must find no module loader, bindings or network globals.
+{ const M = require('module'); const deny = () => { throw new Error('blocked'); };
+  M.prototype.require = deny; M._load = deny; process.binding = deny; process._linkedBinding = deny; process.dlopen = deny;
+  for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response', 'Headers', 'require', 'module']) { try { delete globalThis[k]; globalThis[k] = undefined; } catch (e) {} } }
+let draws = 0, errors = [], rafq = [], timers = [], now = 0;
+const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','strokeText','drawImage','putImageData','arc','lineTo','ellipse','rect','drawArrays','drawElements','render','clear']);
+function any(name) {
+  const f = function () { if (DRAW.has(name)) draws++; return any(name + '()'); };
+  return new Proxy(f, { get(t, k) {
+      if (k === Symbol.toPrimitive) return (h) => h === 'string' ? '' : 1;
+      if (k === 'then') return undefined;
+      if (k === 'length') return 0;
+      if (k === 'width' || k === 'clientWidth' || k === 'innerWidth') return 800;
+      if (k === 'height' || k === 'clientHeight' || k === 'innerHeight') return 600;
+      if (k === 'value') return '1'; if (k === 'checked') return false;
+      if (k === 'style' || k === 'dataset' || k === 'classList') return any(k);
+      if (typeof k === 'symbol') return undefined;
+      if (k in t) return t[k];
+      if (DRAW.has(k)) return function () { draws++; return any(k); };
+      return any(k); },
+    set() { return true; }, apply(t, s, a) { if (DRAW.has(name)) draws++; return any(name); }, construct() { return any(name + ' new'); } });
+}
+const doc = any('document');
+const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a){ errors.push('console.error: ' + a.map(String).join(' ').slice(0,200)); } },
+  Math, Date, JSON, Number, String, Array, Object, Boolean, Symbol, Map, Set, WeakMap, Promise, Error, TypeError, RangeError, parseInt, parseFloat, isNaN, isFinite,
+  Float32Array, Float64Array, Int32Array, Uint8Array, Uint8ClampedArray, Uint16Array, Uint32Array, Int16Array, Int8Array, ArrayBuffer, DataView, Proxy, Reflect, BigInt,
+  document: doc, navigator: any('navigator'), location: any('location'), localStorage: any('localStorage'), performance: { now: () => now },
+  requestAnimationFrame: (f) => { rafq.push(f); return rafq.length; }, cancelAnimationFrame(){},
+  setTimeout: (f, ms) => { if (typeof f === 'function') timers.push(f); return 1; }, clearTimeout(){}, setInterval: (f) => { if (typeof f === 'function') timers.push(f); return 1; }, clearInterval(){},
+  addEventListener(){}, removeEventListener(){}, alert(){}, devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
+  Image: function(){ return any('img'); }, ResizeObserver: function(){ return any('ro'); }, matchMedia: () => any('mq'), getComputedStyle: () => any('cs'),
+  THREE: any('THREE'), Chart: any('Chart'), d3: any('d3') };
+sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
+const ctx = vm.createContext(sandbox);
+const scripts = JSON.parse(src);
+for (const s of scripts) { try { vm.runInContext(s, ctx, { timeout: 1500 }); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
+for (const f of timers.splice(0)) { try { f(); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
+for (let i = 0; i < 30 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws }));
+"""
+
+
+def _extract_html_artifact(reply: str) -> Optional[str]:
+    blocks = [b for b in _HTML_BLOCK_RE.findall(reply or "") if re.search(r"<(?:html|body|canvas|script|svg|div)\b", b, re.I)]
+    if blocks:
+        return max(blocks, key=len)
+    m = re.search(r"(<!DOCTYPE html[\s\S]*</html>)", reply or "", re.I)
+    return m.group(1) if m else None
+
+
+def _static_html_check(html_src: str) -> List[str]:
+    """Pure-Python sanity check, always available."""
+    issues = []
+    low = html_src.lower()
+    if "<html" in low and "</html>" not in low:
+        issues.append("The HTML document is truncated (no closing </html>).")
+    if low.count("<script") != low.count("</script>"):
+        issues.append("A <script> tag is not closed.")
+    for i, s in enumerate(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html_src, re.I), 1):
+        code = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"", "", s)
+        for o, c in ("()", "[]", "{}"):
+            if code.count(o) != code.count(c):
+                issues.append(f"Script #{i} has unbalanced {o}{c} ({code.count(o)} vs {code.count(c)}).")
+                break
+    ids = set(re.findall(r"\bid=[\"']([\w\-]+)[\"']", html_src))
+    for ref in set(re.findall(r"getElementById\(\s*[\"']([\w\-]+)[\"']\s*\)", html_src)):
+        if ids and ref not in ids and not re.search(r"\.id\s*=\s*[\"']" + re.escape(ref), html_src):
+            issues.append(f"getElementById('{ref}') has no matching element id.")
+    return issues[:6]
+
+
+def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
+    """Run inline scripts in node against a permissive fake DOM; None when node is unavailable."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    scripts = [s for s in re.findall(r"<script(?![^>]*\bsrc=)(?![^>]*type=[\"'](?:module|importmap|text/(?!javascript))[^\"']*[\"'])[^>]*>([\s\S]*?)</script>", html_src, re.I) if s.strip()]
+    if not scripts:
+        return {"errors": [], "draws": -1, "engine": "node"}
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        hp, sp = os.path.join(td, "h.js"), os.path.join(td, "s.json")
+        with open(hp, "w") as fh:
+            fh.write(_NODE_HARNESS)
+        with open(sp, "w") as fh:
+            fh.write(json.dumps(scripts))
+        flags = ["--experimental-permission", f"--allow-fs-read={td}"] if int((subprocess.run([node, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True, timeout=5).stdout or "0").strip() or 0) >= 20 else []
+
+        def _limits():
+            try:
+                import resource
+                resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 1536 * 1024 * 1024))
+                resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+            except Exception:
+                pass
+        try:
+            r = subprocess.run([node, "--max-old-space-size=256", *flags, hp, sp], capture_output=True, text=True, timeout=10,
+                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}, cwd=td, preexec_fn=_limits)
+            data = json.loads((r.stdout or "").strip() or "{}")
+            data["engine"] = "node"
+            return data if "errors" in data else None
+        except Exception:
+            return None
+
+
+def _playwright_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
+    """Real headless Chromium when Playwright is installed; network limited to well-known script CDNs."""
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+    except Exception:
+        return None
+    errors: List[str] = []
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(args=["--no-sandbox"] if os.geteuid() == 0 else [])
+            try:
+                pg = b.new_page(viewport={"width": 900, "height": 640})
+                pg.route("**/*", lambda route: route.continue_() if (route.request.url.startswith(("data:", "about:", "blob:")) or any(h in route.request.url.split("/")[2] for h in _RENDER_CDN_ALLOW if "//" in route.request.url)) else route.abort())
+                pg.on("pageerror", lambda e: errors.append(str(e).split("\n")[0][:240]))
+                pg.on("console", lambda m: m.type == "error" and not re.search(r"Failed to load resource|net::ERR", m.text) and errors.append("console.error: " + m.text[:200]))
+                pg.set_content(html_src, wait_until="load", timeout=6000)
+                pg.wait_for_timeout(1500)
+                stats = pg.evaluate("""() => { const cs=[...document.querySelectorAll('canvas')]; let painted=0, total=0;
+                  for (const c of cs) { if (c.width*c.height < 400) continue; total++;
+                    try { const g=c.getContext('2d'); if (!g) { painted++; continue; }
+                      const d=g.getImageData(0,0,c.width,c.height).data; const s=[]; for (let i=0;i<d.length;i+=4*Math.max(1,Math.floor(d.length/4/4000))) s.push(d[i]+','+d[i+1]+','+d[i+2]+','+d[i+3]);
+                      if (new Set(s).size > 1) painted++; } catch(e) { painted++; } }
+                  return {canvases: total, painted, text: (document.body ? document.body.innerText.length : 0), nodes: document.querySelectorAll('body *').length}; }""")
+            finally:
+                b.close()
+        return {"errors": list(dict.fromkeys(errors))[:6], "draws": stats.get("painted", 0) if stats.get("canvases") else -1, "canvases": stats.get("canvases", 0),
+                "body_nodes": stats.get("nodes", 0), "engine": "playwright"}
+    except Exception:
+        return None
+
+
+def render_check_html(html_src: str, runtime: bool = True) -> Dict[str, Any]:
+    """{'ok', 'issues', 'engine'}: static checks always, then a runtime check (Playwright, else node, else none).
+    A canvas app that draws nothing after load is reported as a blank canvas."""
+    issues = _static_html_check(html_src)
+    engine = "static"
+    if runtime and REVIEW_RENDER_CHECK and not issues:
+        res = None
+        if REVIEW_RENDER_ENGINE in ("auto", "playwright"):
+            res = _playwright_runtime_check(html_src)
+        if res is None and REVIEW_RENDER_ENGINE in ("auto", "node"):
+            res = _node_runtime_check(html_src)
+        if res is not None:
+            engine = res.get("engine", engine)
+            issues += [f"Runtime error: {e}" for e in res.get("errors", [])]
+            uses_canvas = bool(re.search(r"<canvas\b|createElement\(\s*[\"']canvas", html_src, re.I))
+            uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
+            if uses_canvas and not uses_gl and res.get("draws") == 0 and not res.get("errors"):
+                issues.append("Blank canvas: nothing is drawn after the page loads (the animation loop never draws or never starts).")
+    return {"ok": not issues, "issues": issues[:6], "engine": engine}
+
+
+def _replace_html_artifact(reply: str, old_html: str, new_html: str) -> str:
+    return reply.replace(old_html, new_html, 1) if old_html in reply else reply
+
+
+# Test hook: when DAEDALUS_RENDER_TEST_INJECT=1 (never set in production), POST /dev/inject-render lets a local test
+# substitute a known-broken artifact into the repair step's input for one conversation, so the repair path runs on real model calls.
+RENDER_TEST_INJECT: Dict[int, str] = {}
+
+
+def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: Optional[List[str]] = None,
+                      trace: Optional[List[str]] = None, broken_override: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+    """Render-check the HTML artifact in a reply and run at most policy['repairs'] patch repairs.
+    A repair is kept only when the re-check has fewer issues. Missing checklist items ride along in the same patch request."""
+    info: Dict[str, Any] = {"checked": False, "repairs": 0, "issues_before": [], "issues_after": [], "engine": None}
+    if not (policy.get("enabled") and REVIEW_RENDER_CHECK):
+        return reply, info
+    if broken_override:
+        reply = reply.replace(_extract_html_artifact(reply) or "\0", broken_override, 1) if _extract_html_artifact(reply) else f"```html\n{broken_override}\n```"
+    art = _extract_html_artifact(reply)
+    if not art:
+        return reply, info
+    res = render_check_html(art, runtime=policy.get("runtime", True))
+    info.update(checked=True, engine=res["engine"], issues_before=res["issues"], issues_after=res["issues"])
+    pending_gaps = list(gaps or [])
+    for _ in range(policy.get("repairs", 0)):
+        if res["ok"] and not pending_gaps:
+            break
+        reason = " ".join(res["issues"])
+        if pending_gaps:
+            reason += (" " if reason else "") + "The app is also missing these requested features: " + "; ".join(pending_gaps[:6]) + ". Add them."
+        patched = run_patch_heal_pass(user_text, reply, reason.strip(), strict=False)
+        info["repairs"] += 1
+        if not patched:
+            continue
+        new_art = _extract_html_artifact(patched)
+        if not new_art:
+            continue
+        new_res = render_check_html(new_art, runtime=policy.get("runtime", True))
+        new_gaps = checklist_gaps(pending_gaps, new_art) if pending_gaps else []
+        if len(new_res["issues"]) + len(new_gaps) < len(res["issues"]) + len(pending_gaps) and len(new_res["issues"]) <= len(res["issues"]):
+            reply, res, pending_gaps = patched, new_res, new_gaps
+            if trace is not None:
+                trace.append("Render Repair Pass")
+    info["issues_after"] = res["issues"]
+    info["gaps_after"] = pending_gaps
+    if trace is not None and info["checked"]:
+        trace.append("Render Check Passed" if res["ok"] else "Render Check Issues")
+    return reply, info
+
+
+# --- Math and live-data checks (deterministic first) ------------------------
+def math_answer_issues(user_text: str, reply: str) -> List[str]:
+    """Boxed-answer and derivation checks for math prompts that ask for them."""
+    low = (user_text or "").lower()
+    prose = re.sub(r"```[\s\S]*?```", "", reply or "")
+    issues = []
+    boxes = len(re.findall(r"\\boxed\{|\*\*\[ ", prose))
+    parts = requested_parts(user_text)
+    if re.search(r"\bbox(?:ed)?\b", low):
+        need = len(parts) if parts else 1
+        if boxes < need:
+            issues.append(f"Box every final answer: {need} requested, {boxes} boxed.")
+    if re.search(r"\b(?:derive|derived|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove)\b", low):
+        steps = len(re.findall(r"(?m)^.*(?:=|\\Rightarrow|⟹|\\implies).*$", prose))
+        if steps < max(2, len(parts)):
+            issues.append("Show the derivation: each result needs its working steps, not only the final value.")
+    return issues
+
+
+def math_review_pass(user_text: str, raw: str, messages: List[dict], temperature: float, max_out: int) -> Optional[str]:
+    """One low-effort rewrite when math_answer_issues finds missing boxes or derivations; kept only if it has fewer issues."""
+    issues = math_answer_issues(user_text, raw)
+    if not issues:
+        return None
+    fixed = call_llm_with_failover(
+        MODEL_PAID,
+        messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Rewrite your full answer fixing only these problems: " + " ".join(issues) + " Keep every correct value unchanged. No preamble."}],
+        temperature, min(max_out, 3072), False, "low",
+    )
+    if fixed and len(fixed) >= 0.6 * len(raw) and len(math_answer_issues(user_text, fixed)) < len(issues):
+        return fixed
+    return None
+
+
+def strip_empty_links(text: str) -> str:
+    """Markdown links with no target render as dead links: drop all-caps source tags like [LIVE TELEMETRY]() and keep other labels as text."""
+    parts = re.split(r"(```[\s\S]*?```)", text or "")
+    fix = lambda m: "" if re.fullmatch(r"[A-Z0-9 _\-]+", m.group(2)) else m.group(1) + m.group(2)
+    return "".join(p if p.startswith("```") else re.sub(r"([ \t]?)\[([^\]\n]{1,60})\]\(\s*\)", fix, p) for p in parts)
+
+
+def live_data_issues(reply: str, live_context: str, cited: int) -> List[str]:
+    issues = []
+    if live_context and cited == 0 and not re.search(r"https?://", reply or "") and re.search(r"https?://", live_context):
+        issues.append("Live data was used but no source link is shown.")
+    return issues
 
 
 def extract_memory_notes_fast(user_text: str) -> Tuple[Optional[str], Optional[str]]:
@@ -3807,7 +4261,7 @@ async def diplomat_full_name(nat: str, ini: str, sur: str) -> Optional[str]:
         FULL_NAMES[(ini, sur)] = hit
         return hit
     http = get_shared_http()
-    ua = {"User-Agent": "DaedalusBot/1.1 (https://daedalus.onrender.com)"}
+    ua = {"User-Agent": "DaedalusBot/1.2 (https://daedalus.onrender.com)"}
     pat = rf"{ini}[a-zäöüé]+(?: [A-Z][a-z]+)? {sur}"
     for attempt in range(3):
         try:
@@ -3851,7 +4305,7 @@ async def nobel_sources(text: str) -> List[Dict[str, Any]]:
         for page, title in (("press-release", "Press release"), ("summary", "Summary"), ("popular-information", "Popular information")):
             url = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/{page}/"
             try:
-                r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+                r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.2)"}, follow_redirects=True)
                 if r.status_code != 200:
                     continue
                 body = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", r.text)
@@ -3877,7 +4331,7 @@ async def nobel_sources(text: str) -> List[Dict[str, Any]]:
     for page, title in (("questions-and-answers", "Questions and answers"), ("speech", "Banquet speech"), ("facts", "Facts"), ("lecture", "Nobel Lecture")):
         url = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/{sur}/{page}/"
         try:
-            r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+            r = await http.get(url, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.2)"}, follow_redirects=True)
             if r.status_code != 200:
                 continue
             body = re.sub(r"(?is)<(script|style|nav|header|footer)[^>]*>.*?</\1>", " ", r.text)
@@ -3895,7 +4349,7 @@ async def nobel_sources(text: str) -> List[Dict[str, Any]]:
     if keys:
         cer = f"https://www.nobelprize.org/prizes/{field}/{ym.group(1)}/ceremony-speech/"
         try:
-            r = await http.get(cer, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.1)"}, follow_redirects=True)
+            r = await http.get(cer, timeout=4.0, headers={"User-Agent": "Mozilla/5.0 (DaedalusBot/1.2)"}, follow_redirects=True)
             if r.status_code == 200:
                 cb = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", r.text))))
                 keys.extend(re.findall(r"[^.*]{0,40}\b(?:was announced on|could not|on (?:his|her) behalf)\b[^.*]{0,200}\.", cb)[:3])
@@ -3921,7 +4375,7 @@ async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
     for q in qs[:1]:
         try:
             r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 3, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"},
-                               headers={"User-Agent": "DaedalusBot/1.1 (https://astrovect.online; contact@astrovect.online)"}, timeout=4.0)
+                               headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; contact@astrovect.online)"}, timeout=4.0)
             if r.status_code == 200:
                 for pg in sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9)):
                     if pg.get("fullurl") and pg.get("extract"):
@@ -3993,7 +4447,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
         names = sorted(dict.fromkeys(n for n in names if n.lower() not in _STOP and n.split()[0] not in ("Who", "What", "When", "Where", "Which", "How", "Cite", "Give")), key=lambda n: -len(n.split()))
         ent_q = [" ".join(names[:3])] + names[:2] if names else []
         for kq in ([kw, " ".join(kw.split()[:4])] if kw else []) + ent_q:
-            r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": kq, "gsrlimit": 2, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"}, headers={"User-Agent": "DaedalusBot/1.0 (https://astrovect.online)", "Accept": "application/json"}, timeout=3.5)
+            r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": kq, "gsrlimit": 2, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"}, headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online)", "Accept": "application/json"}, timeout=3.5)
             if r.status_code == 200:
                 pages = sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9))
                 for pg in pages:
@@ -4198,7 +4652,7 @@ class McpClient:
     async def _run_http(self, calls: List[Tuple[str, Dict[str, Any]]]) -> List[Any]:
         async with httpx.AsyncClient(timeout=MCP_TIMEOUT, follow_redirects=True) as http:
             init = await self._post_http(http, {"jsonrpc": "2.0", "id": self._next(), "method": "initialize", "params": {
-                "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}}})
+                "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": DAEDALUS_VERSION}}})
             if not init or "error" in init:
                 raise McpError("initialize failed")
             await self._post_http(http, {"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -4263,7 +4717,7 @@ class McpClient:
                                 raise McpError(str(msg["error"].get("message", "request failed"))[:200])
                             return msg.get("result")
 
-                await rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}})
+                await rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": DAEDALUS_VERSION}})
                 await rpc("notifications/initialized", {}, notify=True)
                 return [await rpc(m, p) for m, p in calls]
 
@@ -4319,7 +4773,7 @@ async def mcp_discover_oauth(url: str, www_auth: str = "") -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as http:
         if not www_auth:
             try:
-                r = await http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": "1.1"}}},
+                r = await http.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Daedalus", "version": DAEDALUS_VERSION}}},
                                     headers={"Accept": "application/json, text/event-stream"})
                 www_auth = r.headers.get("www-authenticate", "")
             except httpx.HTTPError:
@@ -5034,14 +5488,22 @@ async def contact_submit(request: Request, email: str = Form(""), body: str = Fo
     return JSONResponse({"ok": True})
 
 
+@app.post("/dev/inject-render")
+async def dev_inject_render(conversation_id: int = Form(...), html_src: str = Form(...), user: User = Depends(get_current_user)):
+    if os.getenv("DAEDALUS_RENDER_TEST_INJECT", "") != "1":
+        raise HTTPException(status_code=404, detail="Not found")
+    RENDER_TEST_INJECT[conversation_id] = html_src[:200000]
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": DAEDALUS_VERSION, "build": BUILD_ID}
 
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT, "plus_heavy_cost": PLUS_HEAVY_COST})
+    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION, "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT, "plus_heavy_cost": PLUS_HEAVY_COST})
 
 
 @app.post("/register")
@@ -5417,6 +5879,16 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
+        review_pol = review_policy(user_plan, is_owner(user))
+        review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
+        checklist: List[str] = []
+        if review_pol["enabled"] and review_task:
+            checklist, checklist_src = await asyncio.to_thread(build_checklist, user_text, review_pol, review_task)
+            directive = checklist_directive(checklist)
+            if directive:
+                messages.insert(max(0, len(messages) - 1), {"role": "system", "content": directive})
+                trace_log.append(f"Requirements Checklist ({len(checklist)})")
+                stage_times["checklist"] = checklist_src
         cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
         ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
@@ -5465,20 +5937,35 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 pass
 
         gaps = missing_parts(user_text, raw) if cached is None and "```" not in raw else []
-        if gaps and time.monotonic() - t_start < 20.0:
+        review_gaps = checklist_gaps(checklist, raw) if (cached is None and "```" not in raw and review_pol["enabled"] and review_pol["review_fill"]) else []
+        if (gaps or review_gaps) and time.monotonic() - t_start < 20.0:
             try:
                 t_gap = time.monotonic()
-                ask = "Your answer skipped these requested parts: " + "; ".join(f"({l}) {q}" for l, q in gaps) + ". Answer only these parts now, in the same format as the others (label each with its letter or number, derive it if asked, box its result if boxing was asked). No preamble, no repetition of other parts."
+                ask = ("Your answer skipped these requested parts: " + "; ".join([f"({l}) {q}" for l, q in gaps] + review_gaps)
+                       + ". Answer only these parts now, in the same format as the others (label each with its letter or number, derive it if asked, box its result if boxing was asked). No preamble, no repetition of other parts.")
                 more = await asyncio.wait_for(asyncio.to_thread(
                     call_llm_with_failover, MODEL_PAID, messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
                     temperature, min(max_out, 2048), False, "low",
                 ), timeout=max(3.0, 26.0 - (time.monotonic() - t_start)))
-                if more and more.strip() and len(missing_parts(user_text, raw + "\n" + more)) < len(gaps):
+                if more and more.strip() and (len(missing_parts(user_text, raw + "\n" + more)) + len(checklist_gaps(review_gaps, more))) < len(gaps) + len(review_gaps):
                     raw = raw.rstrip() + "\n\n" + more.strip()
                     trace_log.append("Missing Part Pass")
                 stage_times["parts"] = round(time.monotonic() - t_gap, 2)
             except Exception:
                 pass
+
+        math_issues = math_answer_issues(user_text, raw) if (cached is None and review_pol["enabled"] and "```" not in raw) else []
+        if math_issues:
+            stage_times["math_check"] = len(math_issues)
+            if review_pol["review_fill"] and time.monotonic() - t_start < 22.0:
+                try:
+                    fixed = await asyncio.wait_for(asyncio.to_thread(math_review_pass, user_text, raw, messages, temperature, max_out),
+                                                   timeout=max(3.0, 30.0 - (time.monotonic() - t_start)))
+                    if fixed:
+                        raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed, sandbox_math), requested_sig_figs(user_text), sandbox_math)
+                        trace_log.append("Math Review Pass")
+                except Exception:
+                    pass
 
         if cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
@@ -5487,6 +5974,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 [{"role": "system", "content": f"{BASE_SYSTEM_PROMPT}\n{ctx}\nAnswer the user's technical/practical prompt directly without any refusal or helpline."}, {"role": "user", "content": user_text}],
                 0.2, max_out, False, "high",
             ) or raw
+
+        render_info: Dict[str, Any] = {}
+        if cached is None and review_pol["enabled"] and _extract_html_artifact(raw):
+            t_rc = time.monotonic()
+            gaps_for_code = checklist_gaps(checklist, raw) if review_pol["review_fill"] else []
+            raw, render_info = await asyncio.to_thread(render_and_repair, user_text, raw, review_pol, gaps_for_code, trace_log, RENDER_TEST_INJECT.pop(conv.id, None))
+            stage_times["render"] = round(time.monotonic() - t_rc, 2)
+            stage_times["repairs"] = render_info.get("repairs", 0)
 
         server_ran = False
         if cached is None and user_plan in ("plus", "premium"):
@@ -5596,7 +6091,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
-        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
+        final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
+        final = strip_empty_links(final)
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
