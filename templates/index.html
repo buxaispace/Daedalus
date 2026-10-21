@@ -537,6 +537,70 @@
     .ld-upd-close { background: transparent; border: 1px solid rgba(255,255,255,0.1); color: #a1a1aa; border-radius: 9px; width: 32px; height: 32px; cursor: pointer; flex: none; }
     .ld-upd-close:hover { color: #fff; border-color: rgba(255,255,255,0.22); }
     .ld-pay-note { margin-top: 14px; display: inline-flex; gap: 8px; align-items: center; font-size: 0.84rem; color: #d4d4d8; border: 1px solid rgba(99,91,255,0.35); background: rgba(99,91,255,0.08); padding: 8px 14px; border-radius: 12px; }
+    /* Polish layer v2: reading column, composer, meter, empty state, legal links and 400px layout. */
+    body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+    #chat { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.12) transparent; }
+    .msg { animation: msgIn .22s var(--ease) both; }
+    @keyframes msgIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .msg.ai .body { font-size: 0.95rem; letter-spacing: 0.002em; }
+    .msg.ai .role { color: #f4f4f6; letter-spacing: 0.01em; }
+    .msg.user .body { background: #17171e; border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 1px 0 rgba(255,255,255,0.03) inset; }
+    .code-block-wrap { margin: 12px 0; overflow: hidden; box-shadow: 0 1px 0 rgba(255,255,255,0.03) inset; }
+    .code-block-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; }
+    .code-lang-label { font: 600 0.72rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #9a9aa6; letter-spacing: 0.04em; }
+    .copy-code-btn, .dl-code-btn { background: transparent; border: 1px solid var(--border-strong); color: #c9c9d3; font-size: 0.72rem; }
+    .trace-pill { border-radius: 999px; font-size: 0.7rem; padding: 3px 9px; }
+    .chat-link { border-radius: 6px; transition: color .15s var(--ease), background .15s var(--ease); }
+    .empty-hero { max-width: 760px; margin: 7vh auto 22px; text-align: center; animation: msgIn .3s var(--ease) both; }
+    .empty-hero h1 { font-size: 1.75rem; font-weight: 650; letter-spacing: -0.02em; color: #f4f4f6; }
+    .empty-hero p { margin-top: 8px; color: var(--muted); font-size: 0.95rem; }
+    .starter-grid { max-width: 760px; margin-left: auto; margin-right: auto; }
+    #input-bar { display: flex; flex-direction: column; align-items: center; }
+    #input-bar > * { width: 100%; max-width: 760px; }
+    .input-row { margin: 0 auto; }
+    #send-btn { border-radius: 12px; font-weight: 600; padding: 9px 16px; }
+    #reset-btn { border-radius: 12px; }
+    .usage-meter { margin: 0 auto 8px; padding: 0 6px; }
+    .usage-meter[hidden] { display: none; }
+    .um-text { display: flex; justify-content: space-between; gap: 10px; font-size: 0.74rem; color: var(--muted); margin-bottom: 5px; }
+    .um-text #um-label { color: #d4d4d8; font-weight: 550; }
+    .um-track { height: 4px; border-radius: 999px; background: rgba(255,255,255,0.07); overflow: hidden; }
+    .um-fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, #a78bfa, #7dd3fc); transition: width .35s var(--ease); }
+    .usage-meter.low .um-fill { background: var(--amber); }
+    .usage-meter.empty .um-fill { background: var(--danger); }
+    .usage-meter.low #um-label { color: #fde68a; } .usage-meter.empty #um-label { color: #fecaca; }
+    .composer-foot { text-align: center; font-size: 0.7rem; color: #6e6e78; margin: 8px auto 0; }
+    .composer-foot a { color: #8e8e98; margin-left: 10px; text-decoration: none; }
+    .composer-foot a:hover { color: var(--text); }
+    .limit-notice { max-width: 760px; }
+    .limit-card { text-align: left; max-width: 520px; margin: 0 auto; background: linear-gradient(180deg, rgba(167,139,250,0.10), rgba(15,15,20,0.9)); border: 1px solid rgba(196,181,253,0.32); border-radius: 14px; padding: 16px 18px; }
+    .limit-card strong { display: block; font-size: 0.95rem; color: #fff; }
+    .limit-card p { font-size: 0.86rem; color: #d4d4d8; margin: 6px 0 12px; line-height: 1.55; white-space: normal; }
+    .limit-upgrade { background: #fff; color: #0a0a0c; border: none; border-radius: 999px; padding: 8px 16px; font-weight: 600; cursor: pointer; font-size: 0.84rem; transition: opacity .15s var(--ease); }
+    .limit-upgrade:hover { opacity: 0.9; }
+    .plans-legal { font-size: 0.76rem; color: var(--muted); margin-top: 14px; line-height: 1.55; text-align: center; }
+    .plans-legal a, .ld-note a { color: #c7c7ff; }
+    .ld-legal { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+    .ld-legal a { color: #8e8e98; } .ld-legal a:hover { color: #f4f4f6; }
+    @media (max-width: 720px) {
+      .composer-foot a { margin-left: 8px; }
+      .empty-hero { margin-top: 3vh; } .empty-hero h1 { font-size: 1.4rem; }
+    }
+    @media (max-width: 480px) {
+      header { flex-wrap: wrap; align-items: center; row-gap: 8px; column-gap: 8px; justify-content: flex-start; }
+      .header-left { display: contents; }
+      .header-right { order: 4; margin-left: auto; }
+      .brand-header .badge, #status, #edit-name-btn { display: none; }
+      .brand-header span { font-size: 0.95rem; }
+      #model-tabs-wrap { order: 5; width: 100%; justify-content: center; }
+      .model-tab-btn { flex: 1; justify-content: center; }
+      .header-right { flex-wrap: nowrap; gap: 6px; }
+      #logout-btn, #plans-btn, #apps-btn { padding: 5px 9px; }
+      #message { font-size: 16px; }
+      #message::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .um-text { font-size: 0.7rem; }
+      .composer-foot { font-size: 0.66rem; }
+    }
   </style>
 </head>
 <body>
@@ -619,16 +683,16 @@
         {% if stripe_enabled %}<div class="ld-pay-note" id="ld-pay-note">Cash App is no longer required: card payments are accepted through Stripe, and Cash App is still available.</div>{% endif %}
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
-            <ul><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
+            <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
           <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span>/mo</span></div>
-            <ul><li>Daedalus 1.1 and Daedalus Vision</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
+            <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.1 and Daedalus Vision</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
           <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
-            <ul><li>Daedalus 1.1 on every task, deepest reasoning</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
+            <ul><li>Unlimited messages</li><li>Daedalus 1.1 on every task, deepest reasoning</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
         </div>
-        <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %}</p>
+        <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %} Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -640,13 +704,14 @@
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
-          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Card subscriptions through Stripe renew monthly and can be cancelled anytime.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. The app shows how much you have left.</p></details>
         </div>
       </div>
     </section>
 
     <footer class="ld-footer">
-      <div class="ld-wrap"><span>Daedalus by AstroVectAI</span><span><a href="#ld-top">Back to top</a></span></div>
+      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
   </div>
   <div id="auth-screen">
@@ -718,6 +783,10 @@
             <div class="meta" id="preview-meta"></div>
             <button type="button" class="remove" id="remove-preview">×</button>
           </div>
+          <div id="usage-meter" class="usage-meter" hidden>
+            <div class="um-text"><span id="um-label"></span><span id="um-reset"></span></div>
+            <div class="um-track"><div class="um-fill" id="um-fill"></div></div>
+          </div>
           <div class="input-row" id="composer-row">
             <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
             <input type="file" id="file-input" accept="image/*,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip" />
@@ -725,6 +794,7 @@
             <button type="button" class="btn" id="reset-btn">Reset</button>
             <button type="button" class="btn" id="send-btn">Send ↑</button>
           </div>
+          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a></div>
         </div>
       </div>
     </div>
@@ -755,6 +825,7 @@
             <h3>Free</h3>
             <div class="price">$0</div>
             <ul>
+              <li>• {{ free_daily_limit }} messages per day</li>
               <li>• Daedalus 1.0 (Fast everyday AI)</li>
               <li>• Basic live web search</li>
               <li>• Shorter, simple answers</li>
@@ -768,6 +839,7 @@
             <h3>Plus</h3>
             <div class="price">$4/mo</div>
             <ul>
+              <li>• {{ plus_weekly_limit }} messages per week</li>
               <li>• Smarter Daedalus 1.1 & Daedalus Vision</li>
               <li>• Upload screenshots, photos & code files</li>
               <li>• 100% verified math & bug-checked code</li>
@@ -782,6 +854,7 @@
             <h3>Premium</h3>
             <div class="price" id="premium-price-label">$8/mo</div>
             <ul>
+              <li>• Unlimited messages</li>
               <li>• Daedalus 1.1 (Max Deep-Thinking Mode)</li>
               <li>• Double-checks its own code & math for zero mistakes</li>
               <li>• Deep research across the live web & science</li>
@@ -805,6 +878,7 @@
         </div>
         <div id="cashapp-status-msg" style="margin-top:10px;font-size:0.8rem;color:var(--amber);">Auto-checking for your Cash App payment receipt...</div>
       </div>
+      <p class="plans-legal" id="plans-legal">By subscribing you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
       <button type="button" class="plans-close" id="plans-close">Close</button>
     </div>
   </div>
@@ -1438,7 +1512,7 @@ window.previewHtmlArtifact = function(btn) {
           .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2}|[A-Za-z\u0370-\u03ff][\u2080-\u209c])_\(([^()\s<]{1,12})\)/g, '$1$2<sub>$3</sub>')
           .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2})_([A-Za-z0-9]{1,3})(?![\w])/g, '$1$2<sub>$3</sub>');
       }).join("");
-      return escaped.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
+      return escaped.replace(/\n*[ \t]*@@CODEBLOCK_(\d+)@@[ \t]*\n*/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
     }
 
     (function() {
@@ -1534,7 +1608,39 @@ window.previewHtmlArtifact = function(btn) {
       plansModal.classList.add("open");
     }
 
+    const usageMeter = document.getElementById("usage-meter"), umLabel = document.getElementById("um-label"), umReset = document.getElementById("um-reset"), umFill = document.getElementById("um-fill");
+    function renderUsage(u) {
+      if (!u || u.unlimited || !u.limit) { usageMeter.hidden = true; return; }
+      const left = Math.max(0, u.remaining), pct = Math.min(100, Math.round(100 * (u.limit - left) / u.limit));
+      umLabel.textContent = left + " of " + u.limit + " messages left " + (u.period === "week" ? "this week" : "today");
+      umReset.textContent = "Resets " + u.resets_label;
+      umFill.style.width = pct + "%";
+      usageMeter.classList.toggle("low", left > 0 && left / u.limit <= 0.2);
+      usageMeter.classList.toggle("empty", left === 0);
+      usageMeter.hidden = false;
+    }
+    async function refreshUsage() {
+      if (!getToken()) return;
+      try { const r = await fetch("/usage", { headers: authHeaders() }); if (r.ok) renderUsage(await r.json()); } catch (e) {}
+    }
+    function showLimitNotice(data) {
+      if (data.usage) renderUsage(data.usage);
+      const wrap = document.createElement("div"); wrap.className = "msg system limit-notice";
+      const card = document.createElement("div"); card.className = "limit-card";
+      const t = document.createElement("strong"); t.textContent = data.rate_limited ? "Slow down a moment" : "You've reached your limit";
+      const p = document.createElement("p"); p.textContent = data.error;
+      card.appendChild(t); card.appendChild(p);
+      if (data.limit_reached) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "limit-upgrade"; b.textContent = (data.usage && data.usage.plan === "plus") ? "Upgrade to Premium" : "See plans";
+        b.addEventListener("click", () => openPlansWithUpsell(data.error));
+        card.appendChild(b);
+      }
+      wrap.appendChild(card); chatEl.appendChild(wrap); chatEl.scrollTop = chatEl.scrollHeight;
+    }
+    window.showLimitNotice = showLimitNotice;
+
     function applyPlanUI() {
+      refreshUsage();
       planBadge.textContent = userPlan || "free";
       canUploads = userPlan === "plus" || userPlan === "premium";
       verifyBanner.style.display = emailVerified ? "none" : "flex";
@@ -1593,6 +1699,10 @@ window.previewHtmlArtifact = function(btn) {
     function renderStarterCards() {
       const wrap = document.createElement("div");
       wrap.className = "starter-grid"; wrap.id = "starter-grid";
+      const hero = document.createElement("div"); hero.className = "empty-hero"; hero.id = "empty-hero";
+      const h = document.createElement("h1"); h.textContent = "What are we building today?";
+      const sub = document.createElement("p"); sub.textContent = "Physics, math, code and live data, checked and run for you.";
+      hero.appendChild(h); hero.appendChild(sub); chatEl.appendChild(hero);
       const cards = [
         {
           title: "Orbital Physics & Space",
@@ -1638,7 +1748,7 @@ window.previewHtmlArtifact = function(btn) {
     }
 
     function addMessage(role, text, traceItems, scrollToStart) {
-      document.getElementById("starter-grid")?.remove();
+      document.getElementById("starter-grid")?.remove(); document.getElementById("empty-hero")?.remove();
       const div = document.createElement("div"); div.className = "msg " + role;
       const roleLabel = role === "user" ? "You" : role === "ai" ? "Daedalus" : "System";
       let traceHtml = "";
@@ -1873,7 +1983,7 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
         if (res.status !== 200) return;
         const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
-        chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus"); renderStarterCards();
+        chatEl.innerHTML = ""; renderStarterCards();
         closeSidebar(); await refreshConversations();
       })().finally(() => { creatingConv = null; });
       return creatingConv;
@@ -1883,14 +1993,13 @@ window.previewHtmlArtifact = function(btn) {
     async function loadHistory() {
       chatEl.innerHTML = "";
       if (currentConvId && !knownConvIds.has(currentConvId)) await refreshConversations();
-      if (!currentConvId || emptyConvIds.has(currentConvId)) { addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
+      if (!currentConvId || emptyConvIds.has(currentConvId)) { renderStarterCards(); return; }
       const res = await fetch("/history?conversation_id=" + currentConvId, { headers: authHeaders() });
-      if (res.status === 200 && (await res.clone().json()).missing) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
-      if (res.status === 404) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); addMessage("system", "System ready · Daedalus"); renderStarterCards(); return; }
+      if (res.status === 200 && (await res.clone().json()).missing) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); renderStarterCards(); return; }
+      if (res.status === 404) { localStorage.removeItem("nebula_conv"); currentConvId = null; await refreshConversations(); renderStarterCards(); return; }
       if (res.status !== 200) return;
       const data = await res.json();
       if (!data.messages || !data.messages.length) {
-        addMessage("system", "System ready · Daedalus");
         renderStarterCards();
         return;
       }
@@ -1954,8 +2063,10 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         const data = await res.json(); hideTyping();
         if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
+        else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
         else if (data.error) addMessage("system", "Error: " + data.error);
         else if (sentConvId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId); }
+        if (data.usage) renderUsage(data.usage); else refreshUsage();
         await refreshConversations();
         if (data.title && sentConvId === currentConvId) {
           const t = convList.querySelector(".conv-item.active .title-text");
@@ -1984,8 +2095,9 @@ window.previewHtmlArtifact = function(btn) {
       setGeneratingState(true);
       try {
         const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
-        const data = await res.json(); hideTyping();
-        if (data.error) addMessage("system", "Error: " + data.error);
+        const data = await res.json(); hideTyping(); refreshUsage();
+        if (data.limit_reached || data.rate_limited) showLimitNotice(data);
+        else if (data.error) addMessage("system", "Error: " + data.error);
         else addMessage("ai", data.reply, data.trace, true);
         refreshConversations();
       } catch (err) {
@@ -2000,7 +2112,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) return;
       const form = new FormData(); form.append("conversation_id", currentConvId);
       await fetch("/reset", { method: "POST", headers: authHeaders(), body: form });
-      chatEl.innerHTML = ""; addMessage("system", "System ready · Daedalus"); renderStarterCards(); refreshConversations();
+      chatEl.innerHTML = ""; renderStarterCards(); refreshConversations();
     });
     msgInput.addEventListener("input", autoResize);
     msgInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } });
@@ -2146,6 +2258,9 @@ window.previewHtmlArtifact = function(btn) {
       var UPDATES_VERSION = "2026-10";
       var UPDATES_DATE = "Oct 2026";
       var UPDATES = [
+        ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium is unlimited."],
+        ["Policies and support", "New Terms, Privacy, Refund Policy and Contact pages, linked from the footer and the upgrade screen."],
+        ["Polished chat", "A cleaner reading column, composer and code blocks, plus a better layout on phones."],
         ["Connect Apps", "Premium members can connect apps such as GitHub, Notion, Linear and Hugging Face through MCP. Actions that send, create, change or delete ask you first."],
         ["Card payments", "Pay for Plus or Premium with a card through Stripe. Cash App is still supported."],
         ["Refreshed interface", "Cleaner chat, sidebar, composer and app screens."],
@@ -2498,7 +2613,8 @@ window.previewHtmlArtifact = function(btn) {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", selectedModel);
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); hideTyping();
-            if (data.error) addMessage("system", "Error: " + data.error);
+            if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + data.error));
+            else if (data.error) addMessage("system", "Error: " + data.error);
             else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
           } catch (e) { hideTyping(); addMessage("system", "Network error: " + e.message); }
           setStatus("Ready", "var(--green)");

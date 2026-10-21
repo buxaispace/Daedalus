@@ -43,7 +43,7 @@ from PIL import Image
 from jose import jwt
 from passlib.context import CryptContext
 from sqlalchemy import (
-    create_engine, Column, Integer, String, Text, DateTime, Date, Boolean, ForeignKey, text,
+    create_engine, Column, Integer, String, Text, DateTime, Date, Boolean, ForeignKey, text, UniqueConstraint,
 )
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 
@@ -1396,6 +1396,179 @@ class Message(Base):
     conversation = relationship("Conversation", back_populates="messages")
 
 
+# ---------------------------------------------------------------------------
+# Usage limits. Free: a daily message limit that resets at midnight America/New_York. Plus: a weekly pool that
+# resets Monday 00:00 America/New_York, where heavy requests (simulations, games, live previews) cost more units.
+# Premium: no message cap. Every plan keeps a short per-minute burst limit for abuse and rate protection.
+# ---------------------------------------------------------------------------
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default)).strip()))
+    except ValueError:
+        return default
+
+
+FREE_DAILY_LIMIT = _env_int("FREE_DAILY_LIMIT", 25)
+PLUS_WEEKLY_LIMIT = _env_int("PLUS_WEEKLY_LIMIT", 400)
+PLUS_HEAVY_COST = _env_int("PLUS_HEAVY_COST", 2)
+BURST_PER_MINUTE = _env_int("BURST_PER_MINUTE", 20)
+USAGE_TZ_NAME = "America/New_York"
+HEAVY_REQUEST = re.compile(r"\b(?:simulat\w*|animat\w*|game|live preview|preview|canvas|three\.?js|webgl|interactive|visuali[sz]\w*|pendulum|physics engine|particle|html (?:page|app|file)|web ?app|landing page|website)\b", re.IGNORECASE)
+
+
+
+OWNER_EMAILS = {e.strip().lower() for e in os.getenv("OWNER_EMAILS", "buxsoftware@gmail.com").split(",") if e.strip()}
+
+
+def is_owner(user: Optional["User"]) -> bool:
+    """Owner accounts are matched on the stored, verified account email only; nothing client-supplied is trusted."""
+    return bool(user and user.email_verified and (user.email or "").strip().lower() in OWNER_EMAILS)
+
+class UsageCounter(Base):
+    __tablename__ = "usage_counters"
+    __table_args__ = (UniqueConstraint("user_id", "period_key", name="uq_usage_user_period"),)
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    period_key = Column(String(32), nullable=False)
+    units = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def _usage_tz():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(USAGE_TZ_NAME)
+
+
+def usage_window(plan: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """The current counting window for a plan, or None when the plan has no message cap (Premium)."""
+    plan = (plan or "free").lower()
+    local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if plan == "premium":
+        return None
+    if plan == "plus":
+        start = midnight - timedelta(days=local.weekday())
+        nxt = (start + timedelta(days=7)).replace(tzinfo=None).replace(tzinfo=_usage_tz())
+        return {"period": "week", "key": "w:" + start.date().isoformat(), "limit": PLUS_WEEKLY_LIMIT, "resets_at": nxt}
+    nxt = (midnight + timedelta(days=1)).replace(tzinfo=None).replace(tzinfo=_usage_tz())
+    return {"period": "day", "key": "d:" + midnight.date().isoformat(), "limit": FREE_DAILY_LIMIT, "resets_at": nxt}
+
+
+def request_cost(plan: str, text_in: str) -> int:
+    if (plan or "free").lower() == "plus" and HEAVY_REQUEST.search(text_in or ""):
+        return PLUS_HEAVY_COST
+    return 1
+
+
+def _usage_row(db: Session, user_id: int, key: str) -> Optional["UsageCounter"]:
+    return db.query(UsageCounter).filter(UsageCounter.user_id == user_id, UsageCounter.period_key == key).first()
+
+
+def usage_status(db: Session, user: User) -> Dict[str, Any]:
+    plan = (user.plan or "free").lower()
+    if is_owner(user):
+        return {"plan": plan, "unlimited": True, "owner": True}
+    win = usage_window(plan)
+    if win is None:
+        return {"plan": plan, "unlimited": True}
+    row = _usage_row(db, user.id, win["key"])
+    used = int(row.units) if row else 0
+    reset = win["resets_at"]
+    return {
+        "plan": plan, "unlimited": False, "period": win["period"], "limit": win["limit"], "used": min(used, win["limit"]),
+        "remaining": max(0, win["limit"] - used), "resets_at": reset.astimezone(timezone.utc).isoformat(),
+        "resets_label": reset.strftime("%a %b %-d, %-I:%M %p") + " ET",
+        "heavy_cost": PLUS_HEAVY_COST if plan == "plus" else 1,
+    }
+
+
+def usage_charge(db: Session, user: User, cost: int) -> Tuple[bool, int]:
+    """Charge `cost` units to the user's current window. Returns (allowed, units_charged). Premium is never capped.
+    A heavy request that would overshoot the pool still runs when at least one unit remains, using what is left."""
+    if is_owner(user):
+        return True, 0
+    plan = (user.plan or "free").lower()
+    win = usage_window(plan)
+    if win is None:
+        return True, 0
+    row = _usage_row(db, user.id, win["key"])
+    if row is None:
+        row = UsageCounter(user_id=user.id, period_key=win["key"], units=0)
+        db.add(row)
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            row = _usage_row(db, user.id, win["key"])
+    used = int(row.units or 0)
+    if used >= win["limit"]:
+        return False, 0
+    charge = min(max(1, cost), win["limit"] - used)
+    db.query(UsageCounter).filter(UsageCounter.id == row.id).update({UsageCounter.units: UsageCounter.units + charge, UsageCounter.updated_at: datetime.now(timezone.utc)}, synchronize_session=False)
+    db.commit()
+    return True, charge
+
+
+def usage_refund(db: Session, user: User, units: int) -> None:
+    """Give units back when a request failed on our side, so errors never eat into a user's allowance."""
+    if units <= 0:
+        return
+    win = usage_window(user.plan or "free")
+    if win is None:
+        return
+    try:
+        db.rollback()
+        db.query(UsageCounter).filter(UsageCounter.user_id == user.id, UsageCounter.period_key == win["key"], UsageCounter.units >= units).update({UsageCounter.units: UsageCounter.units - units}, synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def usage_limit_response(db: Session, user: User) -> JSONResponse:
+    st = usage_status(db, user)
+    if st.get("plan") == "plus":
+        msg = f"You've used this week's Plus pool of {st['limit']} messages. It refills {st['resets_label']}. Premium has no message limit."
+    else:
+        msg = f"You've used today's {st['limit']} free messages. They reset {st['resets_label']}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
+    return JSONResponse({"error": msg, "limit_reached": True, "usage": st}, status_code=429)
+
+
+_BURST_LOG: Dict[str, List[float]] = {}
+_BURST_LOCK = threading.Lock()
+
+
+def burst_allowed(key: str, per_minute: Optional[int] = None) -> bool:
+    """Sliding 60-second window per user (or per IP for public forms). Applies to every plan, including Premium."""
+    cap = per_minute or BURST_PER_MINUTE
+    now = time.monotonic()
+    with _BURST_LOCK:
+        hits = [t for t in _BURST_LOG.get(key, []) if now - t < 60.0]
+        if len(hits) >= cap:
+            _BURST_LOG[key] = hits
+            return False
+        hits.append(now)
+        _BURST_LOG[key] = hits
+        if len(_BURST_LOG) > 20000:
+            for k in [k for k, v in _BURST_LOG.items() if not v or now - v[-1] > 60.0]:
+                _BURST_LOG.pop(k, None)
+        return True
+
+
+def burst_response() -> JSONResponse:
+    return JSONResponse({"error": "You're sending messages very quickly. Please wait a few seconds and try again.", "rate_limited": True}, status_code=429)
+
+
+class ContactMessage(Base):
+    __tablename__ = "contact_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=True)
+    email = Column(String(255), nullable=False)
+    topic = Column(String(60), nullable=True)
+    body = Column(Text, nullable=False)
+    user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 @app.on_event("startup")
 def on_startup():
     if not engine:
@@ -1483,6 +1656,11 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
     user = db.query(User).filter(User.id == uid).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    if is_owner(user):
+        if (user.plan or "").lower() != "premium" or user.plan_expires_at is not None:
+            user.plan, user.plan_expires_at = "premium", None
+            db.commit()
+        return user
     check_and_enforce_plan_expiration(db, user)
     return user
 
@@ -3122,6 +3300,9 @@ def user_public(user: User) -> dict:
         "default_model": public_model_slug(resolve_model_for_user(plan)),
         "can_switch_models": plan in ("plus", "premium"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
+        "free_daily_limit": FREE_DAILY_LIMIT,
+        "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
+        "owner": is_owner(user),
     }
 
 
@@ -3918,7 +4099,7 @@ class McpConnection(Base):
 
 
 def mcp_allowed(user: "User") -> bool:
-    return MCP_ENABLED and (user.plan or "free").lower() in MCP_TIERS
+    return MCP_ENABLED and (is_owner(user) or (user.plan or "free").lower() in MCP_TIERS)
 
 
 def _mcp_require(user: "User") -> None:
@@ -4635,6 +4816,224 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
     return JSONResponse({"deleted": bool(n)})
 
 
+# ---------------------------------------------------------------------------
+# Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
+# ---------------------------------------------------------------------------
+CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "contact@astrovect.online").strip()
+LEGAL_UPDATED = "October 20, 2026"
+
+_LEGAL_SHELL = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} | Daedalus by AstroVectAI</title><meta name="description" content="{title} for Daedalus by AstroVectAI.">
+<link rel="canonical" href="https://astrovect.online{path}">
+<style>
+:root {{ --bg:#0a0a0c; --panel:#111116; --border:rgba(255,255,255,0.08); --text:#ececf1; --muted:#9a9aa6; --accent:#ffffff; }}
+* {{ box-sizing:border-box; margin:0; padding:0; }}
+body {{ background:var(--bg); color:var(--text); font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; }}
+a {{ color:#c7c7ff; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+.top {{ border-bottom:1px solid var(--border); position:sticky; top:0; background:rgba(10,10,12,0.85); backdrop-filter:blur(10px); z-index:2; }}
+.wrap {{ max-width:780px; margin:0 auto; padding:0 22px; }}
+.top .wrap {{ display:flex; align-items:center; justify-content:space-between; height:58px; }}
+.brand {{ color:var(--text); font-weight:650; letter-spacing:-0.01em; }} .brand span {{ color:var(--muted); font-weight:500; }}
+.back {{ font-size:0.86rem; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:6px 14px; }}
+main {{ padding:44px 0 30px; }}
+h1 {{ font-size:2rem; letter-spacing:-0.02em; line-height:1.2; }}
+.updated {{ color:var(--muted); font-size:0.85rem; margin:8px 0 28px; }}
+.lead {{ font-size:1.02rem; color:#d6d6de; margin-bottom:26px; }}
+h2 {{ font-size:1.1rem; margin:30px 0 8px; letter-spacing:-0.01em; }}
+p, li {{ color:#c9c9d3; font-size:0.95rem; }} p + p {{ margin-top:10px; }}
+ul {{ padding-left:20px; margin:8px 0; }} li {{ margin:5px 0; }}
+.card {{ background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:22px; margin-top:18px; }}
+label {{ display:block; font-size:0.82rem; color:var(--muted); margin:14px 0 6px; }}
+input, select, textarea {{ width:100%; background:#0c0c10; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:11px 12px; font:inherit; font-size:0.93rem; outline:none; transition:border-color .15s; }}
+input:focus, select:focus, textarea:focus {{ border-color:rgba(255,255,255,0.35); }}
+textarea {{ min-height:140px; resize:vertical; }}
+.btn {{ margin-top:16px; background:var(--accent); color:#0a0a0c; border:none; border-radius:999px; padding:11px 22px; font-weight:600; cursor:pointer; font:inherit; font-weight:600; }}
+.btn:disabled {{ opacity:.6; cursor:default; }}
+.hp {{ position:absolute; left:-9999px; }}
+#form-status {{ margin-top:12px; font-size:0.9rem; }}
+footer {{ border-top:1px solid var(--border); margin-top:40px; padding:24px 0 40px; color:#6e6e78; font-size:0.84rem; }}
+footer .wrap {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
+footer nav a {{ color:var(--muted); margin-left:16px; }} footer nav a:first-child {{ margin-left:0; }}
+footer nav a[aria-current] {{ color:var(--text); }}
+</style></head><body>
+<div class="top"><div class="wrap"><a class="brand" href="/">Daedalus <span>by AstroVectAI</span></a><a class="back" href="/">Back to Daedalus</a></div></div>
+<main><div class="wrap"><h1>{title}</h1><div class="updated">Last updated {updated}</div>{body}</div></main>
+<footer><div class="wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav>{nav}</nav></div></footer>
+{script}
+</body></html>"""
+
+_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact")]
+
+
+def _mailto() -> str:
+    e = html.escape(CONTACT_EMAIL)
+    return f'<a href="mailto:{e}">{e}</a>'
+
+
+def _legal_terms() -> str:
+    return f"""
+<p class="lead">These terms cover your use of Daedalus, the AI assistant at astrovect.online run by AstroVectAI ("we", "us"). By creating an account or using Daedalus you agree to them. If you do not agree, please do not use the service.</p>
+<h2>1. Your account</h2>
+<p>You need an account to use Daedalus. Give accurate details, keep your password private, and tell us if you think someone else has accessed your account. You are responsible for activity on your account. If you are under the age of majority where you live, you may only use Daedalus with permission from a parent or guardian, and a parent or guardian must make any purchase.</p>
+<h2>2. Acceptable use</h2>
+<p>Please use Daedalus lawfully and respectfully. You may not use it to:</p>
+<ul><li>break the law or help anyone else break it;</li><li>create malware, attack or probe systems you do not own, or get around security;</li><li>harass, threaten, defraud or impersonate anyone, or produce sexual content involving minors;</li><li>generate spam or run automated scraping, reselling or bulk access to the service;</li><li>overload the service or get around plan limits, rate limits or payment checks;</li><li>upload content you do not have the right to share.</li></ul>
+<h2>3. AI output</h2>
+<p>Daedalus generates answers with AI models. Answers can be wrong, incomplete, outdated or biased, even when they sound confident or cite sources. Code it writes may contain bugs or security problems. Daedalus does not give professional advice: nothing it says is medical, legal, financial, tax or safety advice, and you should check anything important with a qualified person or an original source. You are responsible for how you use what it produces.</p>
+<h2>4. Your content</h2>
+<p>You keep ownership of what you type or upload and of the answers you receive, to the extent the law allows. You give us permission to store and process that content only to run Daedalus for you, as described in the <a href="/privacy">Privacy Policy</a>.</p>
+<h2>5. Plans, billing and usage limits</h2>
+<ul><li><strong>Free</strong> includes {FREE_DAILY_LIMIT} messages per day, resetting at midnight Eastern Time.</li>
+<li><strong>Plus</strong> ($4 per month) includes a weekly pool of {PLUS_WEEKLY_LIMIT} message units, resetting Monday at 00:00 Eastern Time. Heavier requests such as simulations, games and live previews use {PLUS_HEAVY_COST} units.</li>
+<li><strong>Premium</strong> ($8 per month) has no message limit. Short per-minute rate limits still apply to every plan to keep the service fast and to prevent abuse.</li>
+<li><strong>Card payments</strong> are processed by Stripe and renew monthly until you cancel. You can cancel anytime; cancelling stops future charges and your plan stays active until the end of the period you paid for.</li>
+<li><strong>Cash App payments</strong> buy a 30-day pass. Passes do not renew automatically.</li></ul>
+<p>Prices and features can change. We will tell you before a price change affects a renewal. Refunds are covered by our <a href="/refund">Refund Policy</a>.</p>
+<h2>6. Connected apps</h2>
+<p>Premium members can connect third-party apps and servers through Connect Apps. Those services are run by other companies under their own terms. Daedalus asks for your approval before it takes actions that send, create, change or delete data, and you are responsible for the actions you approve.</p>
+<h2>7. Suspension and termination</h2>
+<p>You can stop using Daedalus at any time and ask us to delete your account. We may suspend or close an account that breaks these terms, puts the service or other users at risk, or is used for fraud or payment abuse. Where reasonable, we will tell you why. If we close your account without cause, we will refund the unused part of any paid period.</p>
+<h2>8. Availability and changes</h2>
+<p>We work to keep Daedalus available, but it is provided "as is" and "as available" without warranties of any kind. Features, models and limits may change, and the service may occasionally be down for maintenance or because of problems with our providers.</p>
+<h2>9. Limitation of liability</h2>
+<p>To the fullest extent the law allows, AstroVectAI is not liable for indirect, incidental or consequential losses, or for losses caused by relying on AI output. Our total liability for any claim is limited to the amount you paid us in the three months before the claim.</p>
+<h2>10. Changes to these terms</h2>
+<p>We may update these terms. If a change is significant, we will give notice in the app or by email before it takes effect. Continuing to use Daedalus after that means you accept the updated terms.</p>
+<h2>11. Contact</h2>
+<p>Questions about these terms: {_mailto()} or the <a href="/contact">contact page</a>.</p>"""
+
+
+def _legal_privacy() -> str:
+    return f"""
+<p class="lead">This policy explains what Daedalus collects, why, who it is shared with, and the choices you have. We keep it short because we collect as little as we can.</p>
+<h2>What we store</h2>
+<ul><li><strong>Account details:</strong> your email address, display name, an encrypted (hashed) password, your plan, and your birthday if you choose to add it.</li>
+<li><strong>Chats:</strong> your conversations, uploaded files and images, and any memory notes Daedalus saves to personalise answers.</li>
+<li><strong>Usage counts:</strong> how many messages you have used in the current day or week, so plan limits work.</li>
+<li><strong>Payment records:</strong> your plan, its expiry date, Stripe customer and subscription IDs, and Cash App payment codes.</li>
+<li><strong>Connected apps:</strong> the servers you connect and their access credentials, stored encrypted.</li>
+<li><strong>Contact messages:</strong> anything you send us through the contact form.</li></ul>
+<h2>Payments</h2>
+<p>Card payments are handled entirely by Stripe and Cash App payments by Cash App. <strong>We never see or store your card number.</strong> We only receive confirmation that a payment succeeded, plus the IDs needed to manage your subscription.</p>
+<h2>Who we share data with</h2>
+<p>We share data only with the services needed to run Daedalus:</p>
+<ul><li><strong>Groq</strong>, which runs the AI models. Your messages and the context needed to answer them are sent to Groq to generate replies.</li>
+<li><strong>Stripe</strong> and <strong>Cash App</strong>, for payments.</li>
+<li><strong>Render</strong>, which hosts the website and database.</li>
+<li><strong>Email delivery</strong>, used to send verification emails.</li>
+<li><strong>Web sources</strong> such as search and data APIs, which receive search queries (not your account details) when Daedalus looks something up.</li>
+<li><strong>Apps you connect</strong> through Connect Apps, which receive the requests you approve.</li></ul>
+<p><strong>We do not sell your personal data</strong> and do not use it for advertising.</p>
+<h2>How we use it</h2>
+<p>To provide and improve Daedalus, keep accounts secure, enforce plan limits, prevent abuse, process payments and answer support requests.</p>
+<h2>How long we keep it</h2>
+<p>We keep your data while your account is open. You can delete individual chats at any time. When you ask us to delete your account, we delete your account, chats, memory and usage records within 30 days, except records we must keep for legal or tax reasons.</p>
+<h2>Your choices</h2>
+<p>You can ask for a copy of your data, a correction, or deletion of your account by contacting {_mailto()} or using the <a href="/contact">contact form</a> from the email address on your account.</p>
+<h2>Security</h2>
+<p>Connections are encrypted with HTTPS, passwords are hashed, and connected app credentials are encrypted at rest. No system is perfectly secure, so please use a strong, unique password.</p>
+<h2>Children</h2>
+<p>Daedalus is not directed at children under 13, and we do not knowingly collect their data. If you believe a child under 13 has an account, contact us and we will delete it.</p>
+<h2>Changes</h2>
+<p>If we change this policy in a meaningful way, we will let you know in the app or by email.</p>"""
+
+
+def _legal_refund() -> str:
+    return f"""
+<p class="lead">We want you to be happy with Daedalus. Here is how refunds and cancellations work.</p>
+<h2>Refunds within 7 days</h2>
+<p>If you are not happy with your first purchase of Plus or Premium, ask for a refund within <strong>7 days of that first purchase</strong>. If the plan has barely been used, we will refund it in full. Refunds go back to the original payment method: card refunds through Stripe usually arrive within 5 to 10 business days, and Cash App refunds are sent back to the Cash App account that paid.</p>
+<h2>After 7 days</h2>
+<p>After the first 7 days, or for later renewals, payments are not refundable and we do not give partial refunds for unused time. You keep access until the end of the period you paid for.</p>
+<h2>Cancelling a card subscription</h2>
+<p>Card subscriptions renew monthly. You can cancel anytime. Cancelling stops all future charges, and your plan stays active until the end of the current billing month.</p>
+<h2>Cash App passes</h2>
+<p>Cash App payments buy a 30-day pass that does not renew, so there is nothing to cancel. The 7-day refund rule above applies to your first pass.</p>
+<h2>Upgrades</h2>
+<p>When you move from Plus to Premium, you only pay the difference for the current period, so there is nothing to refund on the Plus portion.</p>
+<h2>Exceptions</h2>
+<p>If you were charged by mistake, charged twice, or could not use Daedalus because of an outage on our side, contact us and we will make it right. Accounts closed for breaking the <a href="/terms">Terms</a> are not eligible for refunds.</p>
+<h2>How to ask</h2>
+<p>Email {_mailto()} or use the <a href="/contact">contact form</a> with the email address on your account and the date of the payment.</p>"""
+
+
+def _legal_contact() -> str:
+    return f"""
+<p class="lead">Questions, billing problems, bug reports, data or deletion requests: we read every message. Email {_mailto()} or use the form below.</p>
+<div class="card">
+<form id="contact-form" novalidate>
+<label for="c-name">Name (optional)</label><input id="c-name" name="name" maxlength="120" autocomplete="name">
+<label for="c-email">Your email</label><input id="c-email" name="email" type="email" maxlength="255" required autocomplete="email">
+<label for="c-topic">Topic</label><select id="c-topic" name="topic"><option>General question</option><option>Billing or refund</option><option>Bug report</option><option>Privacy or account deletion</option><option>Other</option></select>
+<label for="c-body">Message</label><textarea id="c-body" name="body" maxlength="5000" required></textarea>
+<input class="hp" tabindex="-1" autocomplete="off" name="website" aria-hidden="true">
+<button class="btn" type="submit" id="c-send">Send message</button>
+<div id="form-status" role="status"></div>
+</form></div>
+<p style="margin-top:18px">For billing questions, include the email on your account and the payment date. We usually reply within 2 business days.</p>"""
+
+
+_CONTACT_SCRIPT = """<script>
+(function () {
+  var f = document.getElementById("contact-form"), st = document.getElementById("form-status"), b = document.getElementById("c-send");
+  f.addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    var em = f.email.value.trim(), body = f.body.value.trim();
+    if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(em)) { st.style.color = "#fca5a5"; st.textContent = "Please enter a valid email address."; return; }
+    if (body.length < 5) { st.style.color = "#fca5a5"; st.textContent = "Please write a short message."; return; }
+    b.disabled = true; st.style.color = "#9a9aa6"; st.textContent = "Sending...";
+    try {
+      var r = await fetch("/contact", { method: "POST", body: new FormData(f) }); var d = await r.json();
+      if (r.ok && d.ok) { f.reset(); st.style.color = "#86efac"; st.textContent = "Thanks, your message was received. We will reply by email."; }
+      else { st.style.color = "#fca5a5"; st.textContent = d.error || "Could not send your message. Please try again."; }
+    } catch (e) { st.style.color = "#fca5a5"; st.textContent = "Network error. Please try again."; }
+    b.disabled = false;
+  });
+})();
+</script>"""
+
+
+def _render_legal(path: str, title: str, body: str, script: str = "") -> HTMLResponse:
+    nav = "".join(f'<a href="{p}"{" aria-current=page" if p == path else ""}>{n}</a>' for p, n in _LEGAL_NAV)
+    return HTMLResponse(_LEGAL_SHELL.format(title=title, path=path, updated=LEGAL_UPDATED, body=body, nav=nav, script=script))
+
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms_page():
+    return _render_legal("/terms", "Terms of Service", _legal_terms())
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy_page():
+    return _render_legal("/privacy", "Privacy Policy", _legal_privacy())
+
+
+@app.get("/refund", response_class=HTMLResponse)
+async def refund_page():
+    return _render_legal("/refund", "Refund Policy", _legal_refund())
+
+
+@app.get("/contact", response_class=HTMLResponse)
+async def contact_page():
+    return _render_legal("/contact", "Contact", _legal_contact(), _CONTACT_SCRIPT)
+
+
+@app.post("/contact")
+async def contact_submit(request: Request, email: str = Form(""), body: str = Form(""), name: Optional[str] = Form(None), topic: Optional[str] = Form(None), website: Optional[str] = Form(None), db: Session = Depends(get_db)):
+    if website:
+        return JSONResponse({"ok": True})
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[0].strip()
+    if not burst_allowed(f"contact:{ip}", 3):
+        return JSONResponse({"error": "Too many messages in a short time. Please wait a minute."}, status_code=429)
+    email, body = (email or "").strip()[:255], (body or "").strip()[:5000]
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) or len(body) < 5:
+        return JSONResponse({"error": "Please enter a valid email and a message."}, status_code=400)
+    db.add(ContactMessage(name=(name or "").strip()[:120] or None, email=email, topic=(topic or "").strip()[:60] or None, body=body))
+    db.commit()
+    return JSONResponse({"ok": True})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -4642,7 +5041,7 @@ async def health():
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "stripe_enabled": stripe_enabled()})
+    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT, "plus_heavy_cost": PLUS_HEAVY_COST})
 
 
 @app.post("/register")
@@ -4706,8 +5105,15 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
 
 
 @app.get("/me")
-async def me(user: User = Depends(get_current_user)):
-    return JSONResponse(user_public(user))
+async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    data = user_public(user)
+    data["usage"] = usage_status(db, user)
+    return JSONResponse(data)
+
+
+@app.get("/usage")
+async def usage(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return JSONResponse(usage_status(db, user))
 
 
 @app.post("/update-profile")
@@ -4797,6 +5203,15 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         else:
             mcp_resume["denied"] = mcp_resume["call"]["id"]
         message = mcp_resume["user_text"]
+    charged = 0
+    if mcp_resume is None:
+        if not message.strip():
+            return JSONResponse({"error": "Empty message"}, status_code=400)
+        if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
+            return burst_response()
+        ok, charged = usage_charge(db, user, request_cost(user.plan, message))
+        if not ok:
+            return usage_limit_response(db, user)
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
@@ -5203,9 +5618,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "trace": trace_log})
+        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "trace": trace_log, "usage": usage_status(db, user)})
     except Exception as e:
         print(f"Chat error: {e}")
+        usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered a temporary issue processing that request. Please try again."}, status_code=500)
 
 
@@ -5243,6 +5659,8 @@ class PreviewFixRequest(BaseModel):
 async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_user)):
     """One-shot repair of an HTML preview that threw at runtime: the error goes back to the model, the fixed file comes back."""
     require_verified(user)
+    if not is_owner(user) and not burst_allowed(f"fix:{user.id}"):
+        return burst_response()
     code, err = (req.code or "")[:60000], (req.error or "")[:600]
     if not code.strip() or not err.strip():
         return JSONResponse({"error": "code and error are required"}, status_code=400)
@@ -5267,6 +5685,11 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
     user_plan = (user.plan or "free").lower()
     if not can_use_uploads(user_plan):
         return JSONResponse({"error": "File and image uploads require Plus ($4/mo) or Premium ($8/mo)."}, status_code=403)
+    if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
+        return burst_response()
+    ok, charged = usage_charge(db, user, request_cost(user_plan, caption or ""))
+    if not ok:
+        return usage_limit_response(db, user)
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = []
@@ -5386,6 +5809,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "trace": trace_log})
     except Exception as e:
         print(f"Upload error: {e}")
+        usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered an issue analyzing that file. Please try again."}, status_code=500)
 
 
