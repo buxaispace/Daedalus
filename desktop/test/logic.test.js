@@ -5,6 +5,7 @@ const { scaleMap, imageToScreen } = require("../agent/scale");
 const { diffElements, formatElementList } = require("../agent/diff");
 const { needsConfirm } = require("../agent/confirm");
 const { chooseSnapshot, stabilizeIds } = require("../agent/perceive");
+const { priorTurns } = require("../agent/loop");
 
 const map = scaleMap({ imageWidth: 1024, imageHeight: 576, screenWidth: 1920, screenHeight: 1080, originX: 0, originY: 0 });
 assert.strictEqual(map.scaleX, 1920 / 1024);
@@ -57,5 +58,13 @@ assert.strictEqual(second[0].id, "e2");
 const browserEl = [{ id: "b4", key: "#send", source: "browser", role: "button", name: "Send" }];
 stabilizeIds(browserEl, idMap);
 assert.strictEqual(browserEl[0].id, "b4");
+
+const turns = priorTurns([
+  { role: "user", content: "open the browser" },
+  { role: "assistant", content: "<!--COMPUTER_USE-->\nOpened it." },
+  { role: "system", content: "ignore" },
+]);
+assert.strictEqual(turns.length, 2);
+assert.strictEqual(turns[1].content, "Opened it.");
 
 console.log("desktop logic tests passed");

@@ -478,6 +478,12 @@ BASE_SYSTEM_PROMPT = (
     "5. Never output tool-call tags."
 )
 
+DESKTOP_CAPABILITY_NOTE = (
+    "You are running inside the Daedalus desktop app on the user's computer. "
+    "You can control that computer, including apps, the browser, files, and the keyboard and mouse. "
+    "Never say that you cannot control the computer."
+)
+
 TIER_BOOSTER_FREE = "Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
 TIER_BOOSTER_PLUS = "Give analytical depth: step-by-step math and modular production code."
 TIER_BOOSTER_PREMIUM = "Give first-principles depth, precise specs and complete production-hardened code."
@@ -1704,6 +1710,13 @@ OWNER_EMAILS = {e.strip().lower() for e in os.getenv("OWNER_EMAILS", "buxsoftwar
 def is_owner(user: Optional["User"]) -> bool:
     """Owner accounts are matched on the stored, verified account email only; nothing client-supplied is trusted."""
     return bool(user and user.email_verified and (user.email or "").strip().lower() in OWNER_EMAILS)
+
+
+def access_plan(user: Optional["User"]) -> str:
+    """Plan that gates models and computer use. The verified owner account can test Pilot and Commander."""
+    if is_owner(user):
+        return "commander"
+    return (getattr(user, "plan", None) or "free").lower()
 
 class UsageCounter(Base):
     __tablename__ = "usage_counters"
@@ -3229,8 +3242,8 @@ def _condense_old_turn(text: str, limit: int) -> str:
     return c if len(c) <= limit else c[:limit].rstrip() + " [...]"
 
 
-def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "") -> List[dict]:
-    user_plan = (user.plan or "free").lower()
+def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "", desktop: bool = False) -> List[dict]:
+    user_plan = access_plan(user)
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
     rows = list(reversed(rows))
     now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
@@ -3239,6 +3252,8 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
         f"{BASE_SYSTEM_PROMPT}\n{version_identity(version or served_version(user_plan, None))}\n{get_tier_directive_for_plan(user_plan, version)}\n"
         f"Now: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
     )
+    if desktop:
+        system += "\n" + DESKTOP_CAPABILITY_NOTE
     history = [{"role": "system", "content": system}]
     cleaned_rows = []
     i = 0
@@ -3261,7 +3276,7 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     picked: List[dict] = []
     used = 0
     for rev_idx, m in enumerate(reversed(cleaned_rows)):
-        raw_c = m.content.replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
+        raw_c = strip_computer_use_mark(m.content).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
         if rev_idx < 2:
             c = raw_c[:6500]
         else:
@@ -4802,7 +4817,7 @@ async def send_verify_email(email_addr: str, token: str) -> bool:
 
 
 def user_public(user: User) -> dict:
-    plan = (user.plan or "free").lower()
+    plan = access_plan(user)
     days_left = get_days_left_on_plan(user)
     is_active_plus = plan == "plus" and (days_left is None or days_left > 0)
     return {
@@ -7035,16 +7050,197 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
     if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
         return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
-    clean_msgs = [{"role": m.role, "content": strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content} for m in rows]
+    clean_msgs = [{"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)} for m in rows]
     return JSONResponse({"messages": clean_msgs})
 
 
+COMPUTER_USE_MARK = "<!--COMPUTER_USE-->"
+_CU_VERBS = re.compile(
+    r"\b(?:open|launch|close|quit|click|double-click|right-click|tap|press|type|enter|scroll|drag|switch|navigate|browse|install|resize|minimize|maximize|paste|search)\b",
+    re.IGNORECASE,
+)
+_CU_NOUNS = re.compile(
+    r"\b(?:computer|desktop|laptop|screen|window|app|application|program|browser|tab|file|folder|directory|button|menu|taskbar|notepad|chrome|edge|firefox|explorer|calculator|terminal|powershell|keyboard|mouse)\b",
+    re.IGNORECASE,
+)
+_CU_QUESTION = re.compile(
+    r"^(?:what|why|how|when|who|where|which|explain|describe|compare|calculate|compute|prove|derive|write|code|is|are)\b",
+    re.IGNORECASE,
+)
+_CU_INFO = re.compile(
+    r"\b(?:what|why|how|when|who|where|explain|calculate|compute|prove|derive|write|code|news|latest|price|weather|history|difference)\b",
+    re.IGNORECASE,
+)
+_CONTROL_COMPUTER_TOOL = [{
+    "type": "function",
+    "function": {
+        "name": "control_computer",
+        "description": "Operate the user's computer, an installed app, the browser, or files on their machine. Do not call this for questions, explanations, math, or code the user will read.",
+        "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"], "additionalProperties": False},
+    },
+}]
+
+
+def strip_computer_use_mark(content: str) -> str:
+    text = content or ""
+    if text.startswith(COMPUTER_USE_MARK):
+        return text[len(COMPUTER_USE_MARK):].lstrip("\n")
+    return text
+
+
+def _form_flag(value: Optional[str]) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def computer_use_heuristic(text: str, prior_computer: bool) -> str:
+    """yes, no, or maybe from action and target classes. A full prompt phrase is never required."""
+    raw = (text or "").strip()
+    if not raw:
+        return "no"
+    visible = re.sub(r"```[\s\S]*?```", " ", raw)
+    verb = bool(_CU_VERBS.search(visible))
+    noun = bool(_CU_NOUNS.search(visible))
+    question = raw.endswith("?") or bool(_CU_QUESTION.search(visible.strip()))
+    if verb and noun:
+        return "yes"
+    if prior_computer and not question:
+        if verb:
+            return "yes"
+        if len(visible) <= 180:
+            return "maybe"
+    if verb and not question and not _CU_INFO.search(visible):
+        return "maybe"
+    return "no"
+
+
+def computer_use_model_choice(text: str, prior_note: str = "") -> Optional[bool]:
+    """Ask the chat model to choose the control_computer tool. None when that call cannot be made."""
+    if not groq_clients:
+        return None
+    note = (prior_note + "\n") if prior_note else ""
+    messages = [
+        {"role": "system", "content": "Decide whether the latest message needs you to operate the user's computer. Call control_computer only when it does. Otherwise reply with the single word no and do not call a tool."},
+        {"role": "user", "content": (note + (text or ""))[:2000]},
+    ]
+    try:
+        comp = groq_clients[0].with_options(max_retries=0, timeout=3.0).chat.completions.create(
+            model=MODEL_FREE, messages=messages, tools=_CONTROL_COMPUTER_TOOL, tool_choice="auto", temperature=0, max_tokens=40,
+        )
+        msg = comp.choices[0].message
+        return any(getattr(getattr(tc, "function", None), "name", "") == "control_computer" for tc in (msg.tool_calls or []))
+    except Exception as exc:
+        print(f"[computer-intent] {type(exc).__name__}", flush=True)
+        return None
+
+
+def decide_computer_use(text: str, prior_computer: bool, chooser=None) -> bool:
+    verdict = computer_use_heuristic(text, prior_computer)
+    if verdict == "no":
+        return False
+    pick = computer_use_model_choice if chooser is None else chooser
+    chosen = pick(text, "The previous turn controlled the computer." if prior_computer else "")
+    if chosen is None:
+        return verdict == "yes"
+    return bool(chosen)
+
+
+def computer_use_allowed(user: Optional["User"]) -> bool:
+    return access_plan(user) in AGENT_PLAN_CONFIG
+
+
+def computer_use_upgrade_reply() -> str:
+    return "Controlling the computer is included with Pilot and Commander."
+
+
+def computer_use_website_reply() -> str:
+    return "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)"
+
+
+def _prior_computer_use(db: Session, conversation_id: int) -> bool:
+    row = db.query(Message).filter(Message.conversation_id == conversation_id, Message.role == "assistant").order_by(Message.id.desc()).first()
+    return bool(row and str(row.content or "").startswith(COMPUTER_USE_MARK))
+
+
+def computer_use_transcript(db: Session, conv: "Conversation") -> List[dict]:
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(10).all()
+    rows = list(reversed(rows))
+    if rows and rows[-1].role == "user":
+        rows = rows[:-1]
+    out = []
+    for row in rows:
+        text = strip_computer_use_mark(row.content or "").strip()
+        role = row.role if row.role in ("user", "assistant") else ""
+        if text and role:
+            out.append({"role": role, "content": text[:4000]})
+    return out[-8:]
+
+
+def format_computer_transcript(summary: str, steps: List[dict]) -> str:
+    visible = sanitize_response((summary or "").strip()) or "Finished."
+    lines = [visible]
+    if steps:
+        lines.append("")
+        lines.append("Steps:")
+        for step in steps[:40]:
+            kind = str(step.get("kind") or "step")[:40]
+            ms = int(step.get("ms") or 0)
+            text = str(step.get("text") or "").replace("\n", " ")[:240]
+            clock = f" {ms}ms" if ms else ""
+            lines.append("• " + kind + clock + ((": " + text) if text else ""))
+    return COMPUTER_USE_MARK + "\n" + "\n".join(lines).strip()
+
+
+def agent_slug_for_turn(user: "User") -> str:
+    """Computer-use turns use the plan agent model. Pilot uses Sol and Commander uses Astra."""
+    plan = access_plan(user)
+    return (AGENT_PLAN_CONFIG.get(plan) or AGENT_PLAN_CONFIG["pilot"])["slug"]
+
+
+async def _finish_title(conv: "Conversation", title_task) -> None:
+    if title_task is None:
+        return
+    try:
+        nice = await asyncio.wait_for(title_task, timeout=2.5)
+        if nice:
+            conv.title = nice
+    except Exception:
+        pass
+
+
+async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation", user_text: str, desktop_flag: bool, title_task):
+    await _finish_title(conv, title_task)
+    if not desktop_flag:
+        reply = computer_use_website_reply()
+        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"reply": reply, "desktop_required": True, "download": "/desktop/download", "title": conv.title, "usage": usage_status(db, user)})
+    if not computer_use_allowed(user):
+        reply = computer_use_upgrade_reply()
+        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"reply": reply, "computer_upgrade": True, "title": conv.title, "usage": usage_status(db, user)})
+    block = agent_tokens_block_reason(db, user)
+    if block:
+        return JSONResponse({"error": block, "limit_reached": True, "usage": usage_status(db, user)}, status_code=429)
+    return JSONResponse({
+        "computer_use": True,
+        "conversation_id": conv.id,
+        "task": user_text,
+        "model": agent_slug_for_turn(user),
+        "history": computer_use_transcript(db, conv),
+        "title": conv.title,
+        "usage": usage_status(db, user),
+    })
+
+
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
-    chat_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
-        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
     model = chat_slug
     mcp_resume: Optional[Dict[str, Any]] = None
     if mcp_decision:
@@ -7090,7 +7286,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if c_note and c_note not in (conv.chat_memory or ""):
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
-        user_plan = (user.plan or "free").lower()
+        user_plan = access_plan(user)
+        desktop_flag = _form_flag(desktop_app)
+        if mcp_resume is None and not _AGENT_BLOCK.search(user_text) and decide_computer_use(user_text, _prior_computer_use(db, conv.id)):
+            conv_id = conv.id
+            usage_refund(db, user, charged)
+            conv = get_user_conversation(db, user, conv_id)
+            return await begin_computer_use_turn(db, user, conv, user_text, desktop_flag, title_task)
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
         stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
@@ -7104,7 +7306,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
         USE_OPENROUTER.set(version == "1.2")
-        messages = build_messages_for_conversation(db, user, conv, complexity, version)
+        messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
@@ -7671,12 +7873,12 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
 
 @app.post("/upload")
 async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    up_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    up_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
-        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
     model = up_slug
     require_verified(user)
-    user_plan = (user.plan or "free").lower()
+    user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
         return JSONResponse({"error": "File and image uploads require Plus ($4/mo) or Premium ($8/mo)."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
@@ -8153,7 +8355,7 @@ _AGENT_TOOLS = [
 
 
 def _agent_cfg_for_user(user: User, requested: Optional[str]) -> Dict[str, Any]:
-    plan = (user.plan or "free").lower()
+    plan = access_plan(user)
     if plan not in AGENT_PLAN_CONFIG:
         raise HTTPException(status_code=403, detail="Desktop computer use is included with Pilot and Commander.")
     slug = normalize_model_slug(requested) or AGENT_PLAN_CONFIG[plan]["slug"]
@@ -8233,10 +8435,55 @@ def _sse(obj: Dict[str, Any]) -> str:
     return "data: " + json.dumps(obj) + "\n\n"
 
 
+@app.post("/chat/computer-result")
+async def chat_computer_result(conversation_id: int = Form(...), summary: str = Form(""), steps: str = Form("[]"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the final computer-use answer on the same conversation so the next message keeps that context."""
+    require_verified(user)
+    if not computer_use_allowed(user):
+        return JSONResponse({"error": "Desktop computer use is included with Pilot and Commander.", "computer_upgrade": True}, status_code=403)
+    conv = get_user_conversation(db, user, conversation_id)
+    try:
+        parsed = json.loads(steps or "[]")
+    except ValueError:
+        parsed = []
+    clean = []
+    if isinstance(parsed, list):
+        for row in parsed[:40]:
+            if not isinstance(row, dict):
+                continue
+            try:
+                ms = int(row.get("ms") or 0)
+            except (TypeError, ValueError):
+                ms = 0
+            clean.append({"kind": str(row.get("kind") or "step")[:40], "ms": max(0, ms), "text": str(row.get("text") or "")[:400]})
+    body = format_computer_transcript(str(summary or "")[:4000], clean)
+    db.add(Message(conversation_id=conv.id, role="assistant", content=body))
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"reply": strip_computer_use_mark(body), "title": conv.title, "usage": usage_status(db, user)})
+
+
+@app.get("/desktop/download")
+async def desktop_download():
+    """Zip of the desktop app without installed dependencies. Computer use on the website points here."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in {"node_modules", "__pycache__", ".git"}]
+            for name in filenames:
+                if name.endswith(".pyc"):
+                    continue
+                full = os.path.join(dirpath, name)
+                archive.write(full, os.path.join("desktop", os.path.relpath(full, root)))
+    payload = buf.getvalue()
+    return Response(content=payload, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=Daedalus-Desktop.zip"})
+
+
 @app.get("/agent/config")
 async def agent_config(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
-    plan = (user.plan or "free").lower()
+    plan = access_plan(user)
     if plan not in AGENT_PLAN_CONFIG:
         return JSONResponse({"enabled": False, "plan": plan, "error": "Desktop computer use is included with Pilot and Commander."}, status_code=403)
     cfg = AGENT_PLAN_CONFIG[plan]

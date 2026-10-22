@@ -6,10 +6,11 @@ const { needsConfirm, describeAction } = require("./confirm");
 const { perform, loadNut } = require("./act");
 const { streamTurn } = require("./proxy");
 
-const state = { stop: false, running: false };
+const state = { stop: false, running: false, userStop: false };
 
 function requestStop() {
   state.stop = true;
+  state.userStop = true;
 }
 
 function isStopped() {
@@ -24,12 +25,31 @@ function assistantToolCalls(toolCalls) {
   }));
 }
 
+function priorTurns(history) {
+  if (!Array.isArray(history)) return [];
+  const turns = [];
+  for (let i = 0; i < history.length && turns.length < 8; i += 1) {
+    const row = history[i];
+    if (!row || (row.role !== "user" && row.role !== "assistant")) continue;
+    const content = String(row.content || "").replace(/^<!--COMPUTER_USE-->\s*/, "").slice(0, 4000);
+    if (content) turns.push({ role: row.role, content: content });
+  }
+  return turns;
+}
+
 async function runTask(options) {
   loadNut();
   state.stop = false;
+  state.userStop = false;
   state.running = true;
-  const messages = [];
-  const log = options.log || function () {};
+  const steps = [];
+  let summary = "";
+  const log = function (row) {
+    steps.push(row);
+    if (row && row.kind === "done" && row.text) summary = String(row.text);
+    if (options.log) options.log(row);
+  };
+  const messages = priorTurns(options.history);
   let lastElements = [];
   const idByKey = new Map();
   let map = null;
@@ -155,12 +175,19 @@ async function runTask(options) {
         if (after.unhelpful && !after.elements.length) wantShot = true;
       }
     }
-    if (state.stop) log({ step: step, kind: "stopped", ms: 0, text: "Stopped." });
+    if (state.userStop) log({ step: step, kind: "stopped", ms: 0, text: "Stopped." });
     else if (step >= 40) log({ step: step, kind: "stopped", ms: 0, text: "Stopped after 40 steps." });
+    const outcome = {
+      summary: summary || (state.userStop ? "Stopped." : (step >= 40 ? "Stopped after 40 steps." : "Finished.")),
+      steps: steps,
+      stopped: !!state.userStop,
+    };
+    return outcome;
   } finally {
     state.running = false;
     state.stop = false;
+    state.userStop = false;
   }
 }
 
-module.exports = { runTask, requestStop, isStopped, state };
+module.exports = { runTask, requestStop, isStopped, state, priorTurns };

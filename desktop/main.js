@@ -35,6 +35,7 @@ function createMainWindow() {
     icon: path.join(__dirname, "assets", "icon.png"),
     autoHideMenuBar: false,
     webPreferences: {
+      preload: path.join(__dirname, "chat-preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -79,6 +80,7 @@ function sendStatus(status) {
 }
 
 function sendLog(row) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:step", row);
   if (agentWindow && !agentWindow.isDestroyed()) agentWindow.webContents.send("agent:log", row);
 }
 
@@ -209,9 +211,10 @@ async function navigate(url) {
 }
 
 function askConfirm(summary) {
-  createAgentWindow();
-  agentWindow.show();
-  agentWindow.webContents.send("agent:confirm", { summary: summary });
+  const target = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  if (!target) return Promise.resolve(false);
+  target.show();
+  target.webContents.send("desktop:confirm", { summary: summary });
   return new Promise((resolve) => { confirmWait = resolve; });
 }
 
@@ -225,19 +228,23 @@ function stopAgent() {
   sendStatus({ running: false });
 }
 
-async function startAgent(task) {
+async function startAgent(payload) {
   if (state.running) return { error: "Computer use is already running." };
+  const task = typeof payload === "string" ? payload : String((payload && payload.task) || "");
+  const history = payload && typeof payload === "object" ? payload.history : [];
+  const model = payload && typeof payload === "object" ? payload.model : "";
   const session = await refreshPlan();
   if (!session.signedIn) return { error: "Sign in on astrovect.online first. The desktop app uses that account." };
   if (!session.enabled) return { error: "Computer use is included with Pilot and Commander." };
   if (mcpSession) mcpSession.close();
   mcpSession = await connectAll(mcpFile(), (line) => sendLog({ kind: "mcp", ms: 0, text: line }));
   try {
-    await runTask({
+    const result = await runTask({
       task: task,
+      history: history,
       origin: session.origin,
       token: session.token,
-      model: session.slug,
+      model: model || session.slug,
       tools: mcpSession.tools,
       uiaScript: uiaScript(),
       perceive: perceive,
@@ -249,9 +256,9 @@ async function startAgent(task) {
       log: sendLog,
     });
     await refreshPlan();
-    return { ok: true };
+    return result || { ok: true, summary: "Finished.", steps: [] };
   } catch (err) {
-    return { error: err.message };
+    return { error: err.message, summary: err.message, steps: [] };
   }
 }
 
@@ -260,7 +267,6 @@ function installMenu() {
     {
       label: "Daedalus",
       submenu: [
-        { label: "Computer use", click: () => createAgentWindow() },
         { label: "Stop computer use", accelerator: "Alt+Shift+S", click: () => stopAgent() },
         { type: "separator" },
         { role: "quit" },
@@ -275,7 +281,6 @@ function installMenu() {
 app.whenReady().then(() => {
   installMenu();
   createMainWindow();
-  createAgentWindow();
   const registered = globalShortcut.register("Alt+Shift+S", () => stopAgent());
   if (!registered) sendLog({ kind: "error", ms: 0, text: "The stop hotkey Alt+Shift+S could not be registered. The Stop button still works." });
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
@@ -291,6 +296,7 @@ app.on("window-all-closed", () => {
 });
 
 ipcMain.handle("agent:start", (_event, task) => startAgent(String(task || "")));
+ipcMain.handle("desktop:run", (_event, payload) => startAgent(payload || {}));
 ipcMain.handle("agent:stop", () => { stopAgent(); return { ok: true }; });
 ipcMain.handle("agent:confirm-answer", (_event, ok) => {
   if (confirmWait) {
