@@ -35,7 +35,7 @@ from typing import List, Optional, Dict, Any, Tuple
 
 import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -364,8 +364,51 @@ MODEL_SLUG_ALIASES = {
     "daedalus-1.2": "daedalus-1.2", "1.2": "daedalus-1.2",
     "daedalus-1.1": "daedalus-1.1", "1.1": "daedalus-1.1",
     "daedalus-1.0": "daedalus-1.0", "1.0": "daedalus-1.0",
+    "daedalus-sol": "daedalus-sol", "sol": "daedalus-sol", "pilot": "daedalus-sol",
+    "gpt-6.1-sol": "daedalus-sol", "openai/gpt-6.1-sol": "daedalus-sol",
+    "daedalus-astra": "daedalus-astra", "astra": "daedalus-astra", "commander": "daedalus-astra",
+    "gpt-6-astra": "daedalus-astra", "openai/gpt-6-astra": "daedalus-astra",
 }
-PUBLIC_MODEL_SLUGS = ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2")
+PUBLIC_MODEL_SLUGS = ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra")
+# Pilot and Commander sit above Premium. For the shared 1.0/1.1/1.2 stack they use the Premium tier;
+# Free, Plus and Premium themselves are never rewritten by this map.
+HIGHER_PAID_PLANS = ("pilot", "commander")
+
+
+def _plan_tier(plan: str) -> str:
+    p = (plan or "free").lower()
+    return "premium" if p in HIGHER_PAID_PLANS else p
+
+
+# Per-plan budgets for the OpenRouter agent models. Prices are USD per million tokens.
+# Daily caps are chosen so thirty days at the cap stays inside the monthly price:
+#   Pilot / Sol:     200_000 * $2 + 40_000 * $10 = $0.80/day, $24 of the $29 price.
+#   Commander / Astra: 120_000 * $10 + 24_000 * $50 = $2.40/day, $72 of the $99 price.
+AGENT_PLAN_CONFIG = {
+    "pilot": {
+        "price_usd_month": 29,
+        "slug": "daedalus-sol",
+        "label": "Pilot",
+        "model": "openai/gpt-6.1-sol",
+        "prompt_usd_per_million": 2.0,
+        "completion_usd_per_million": 10.0,
+        "daily_prompt_tokens": 200_000,
+        "daily_completion_tokens": 40_000,
+    },
+    "commander": {
+        "price_usd_month": 99,
+        "slug": "daedalus-astra",
+        "label": "Commander",
+        "model": "openai/gpt-6-astra",
+        "prompt_usd_per_million": 10.0,
+        "completion_usd_per_million": 50.0,
+        "daily_prompt_tokens": 120_000,
+        "daily_completion_tokens": 24_000,
+    },
+}
+AGENT_SLUG_TO_PLAN = {cfg["slug"]: name for name, cfg in AGENT_PLAN_CONFIG.items()}
+AGENT_VERSION_BY_SLUG = {"daedalus-sol": "sol", "daedalus-astra": "astra"}
+_SUBSCRIPTION_PLANS = ("plus", "premium", "pilot", "commander")
 
 
 def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
@@ -397,12 +440,20 @@ def request_model_label(plan: str, requested_model: Optional[str], internal_mode
 
 def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
     """1.1 is the pre-1.2 120B route: same model, without the 1.2 checklist, render repair and self-review passes."""
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     return (p == "plus" and normalize_model_slug(requested_model) != "daedalus-1.0") or (p == "premium" and normalize_model_slug(requested_model) == "daedalus-1.1")
 
 
 def served_version(plan: str, requested_model: Optional[str]) -> str:
-    """Public version that answers this request: free plans and a 1.0 pick get 1.0, a paid 1.1 pick gets 1.1, otherwise 1.2."""
+    """Public version that answers this request: free plans and a 1.0 pick get 1.0, a paid 1.1 pick gets 1.1, otherwise 1.2.
+    Pilot and Commander are supersets of Premium, so a 1.0, 1.1, or 1.2 pick uses that same ladder
+    (1.2 stays on GLM-5.3 Flash). Sol and Astra are only used when this plan includes that agent model."""
+    slug = normalize_model_slug(requested_model)
+    plan_l = (plan or "free").lower()
+    if slug in AGENT_VERSION_BY_SLUG and slug in allowed_models_for_plan(plan_l):
+        return AGENT_VERSION_BY_SLUG[slug]
+    if not slug and plan_l in AGENT_PLAN_CONFIG:
+        return AGENT_VERSION_BY_SLUG[AGENT_PLAN_CONFIG[plan_l]["slug"]]
     if resolve_model_for_user(plan, requested_model) == MODEL_FREE:
         return "1.0"
     if (plan or "free").lower() == "plus":
@@ -411,7 +462,8 @@ def served_version(plan: str, requested_model: Optional[str]) -> str:
 
 
 def version_identity(version: str) -> str:
-    return (f"Identity: you are Daedalus {version} by AstroVectAI. When asked your name, model or version, answer exactly that you are Daedalus {version} by AstroVectAI; "
+    shown = {"sol": "Pilot", "astra": "Commander"}.get(version, version)
+    return (f"Identity: you are Daedalus {shown} by AstroVectAI. When asked your name, model or version, answer exactly that you are Daedalus {shown} by AstroVectAI; "
             "never claim to be any other Daedalus version.")
 
 
@@ -432,6 +484,12 @@ BASE_SYSTEM_PROMPT = (
     "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
     "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts, stats, or names of models, repos, packages or datasets. If unsure, say so.\n"
     "5. Never output tool-call tags."
+)
+
+DESKTOP_CAPABILITY_NOTE = (
+    "You are running inside the Daedalus desktop app on the user's computer. "
+    "You can control that computer, including apps, the browser, files, and the keyboard and mouse. "
+    "Never say that you cannot control the computer."
 )
 
 TIER_BOOSTER_FREE = "Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
@@ -1023,6 +1081,66 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
     except Exception as e:
         print(f"[openrouter] {type(e).__name__}", flush=True)
         return None
+
+
+class AgentModelError(Exception):
+    """A Pilot or Commander OpenRouter call failed. Callers must not substitute another model."""
+
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
+
+
+def agent_model_for_version(version: str) -> str:
+    if version == "astra":
+        return AGENT_PLAN_CONFIG["commander"]["model"]
+    return AGENT_PLAN_CONFIG["pilot"]["model"]
+
+
+def _openrouter_key() -> str:
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        raise AgentModelError("OPENROUTER_API_KEY is not configured on the server.", 503)
+    return key
+
+
+def _openrouter_headers() -> Dict[str, str]:
+    return {
+        "Authorization": f"Bearer {_openrouter_key()}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online",
+        "X-Title": "Daedalus by AstroVectAI",
+    }
+
+
+def call_openrouter_text(version: str, messages: List[dict], temperature: float, max_tokens: int) -> Tuple[str, Dict[str, int]]:
+    """Chat completion on Sol or Astra. Reads OPENROUTER_API_KEY and never substitutes a Groq model."""
+    model = agent_model_for_version(version)
+    body = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max(1, min(int(max_tokens or 1024), 32000)),
+        "provider": {"data_collection": "deny"},
+    }
+    try:
+        r = httpx.post(OPENROUTER_URL, json=body, headers=_openrouter_headers(), timeout=httpx.Timeout(90.0, connect=5.0))
+    except AgentModelError:
+        raise
+    except Exception as e:
+        raise AgentModelError(f"The {model} request failed ({type(e).__name__}).", 502)
+    if r.status_code != 200:
+        raise AgentModelError(f"The {model} request failed ({r.status_code}).", 502)
+    try:
+        j = r.json()
+    except ValueError:
+        raise AgentModelError(f"{model} returned a response that was not JSON.", 502)
+    ch = (j.get("choices") or [{}])[0]
+    out = ((ch.get("message") or {}).get("content") or "").strip()
+    if not out:
+        raise AgentModelError(f"{model} returned an empty reply.", 502)
+    usage = j.get("usage") or {}
+    return out, {"prompt_tokens": int(usage.get("prompt_tokens") or 0), "completion_tokens": int(usage.get("completion_tokens") or 0)}
 
 
 def _strict_groq_120b(msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> Optional[str]:
@@ -1642,6 +1760,13 @@ def is_owner(user: Optional["User"]) -> bool:
     """Owner accounts are matched on the stored, verified account email only; nothing client-supplied is trusted."""
     return bool(user and user.email_verified and (user.email or "").strip().lower() in OWNER_EMAILS)
 
+
+def access_plan(user: Optional["User"]) -> str:
+    """Plan that gates models and computer use. The verified owner account can test Pilot and Commander."""
+    if is_owner(user):
+        return "commander"
+    return (getattr(user, "plan", None) or "free").lower()
+
 class UsageCounter(Base):
     __tablename__ = "usage_counters"
     __table_args__ = (UniqueConstraint("user_id", "period_key", name="uq_usage_user_period"),)
@@ -1658,11 +1783,14 @@ def _usage_tz():
 
 
 def usage_window(plan: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """The current counting window for a plan, or None when the plan has no message cap (Premium)."""
+    """The current counting window for a plan, or None when the plan has no message cap (Premium, Pilot, Commander).
+    Pilot and Commander are capped in tokens by AGENT_PLAN_CONFIG, not in messages."""
     plan = (plan or "free").lower()
     local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     if plan == "premium":
+        return None
+    if plan in AGENT_PLAN_CONFIG:
         return None
     if plan == "plus":
         start = midnight - timedelta(days=local.weekday())
@@ -1682,10 +1810,92 @@ def _usage_row(db: Session, user_id: int, key: str) -> Optional["UsageCounter"]:
     return db.query(UsageCounter).filter(UsageCounter.user_id == user_id, UsageCounter.period_key == key).first()
 
 
+def _agent_period_key(kind: str, now: Optional[datetime] = None) -> str:
+    local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"a{kind}:{midnight.date().isoformat()}"
+
+
+def _agent_reset_at(now: Optional[datetime] = None) -> datetime:
+    local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight + timedelta(days=1)).replace(tzinfo=None).replace(tzinfo=_usage_tz())
+
+
+def _agent_used(db: Session, user_id: int, kind: str) -> int:
+    row = _usage_row(db, user_id, _agent_period_key(kind))
+    return int(row.units) if row else 0
+
+
+def agent_usage_public(db: Session, user: User) -> Dict[str, Any]:
+    """Daily input and output token counters for Pilot and Commander."""
+    plan = (user.plan or "free").lower()
+    cfg = AGENT_PLAN_CONFIG[plan]
+    prompt_used = _agent_used(db, user.id, "p")
+    completion_used = _agent_used(db, user.id, "c")
+    prompt_left = max(0, cfg["daily_prompt_tokens"] - prompt_used)
+    completion_left = max(0, cfg["daily_completion_tokens"] - completion_used)
+    reset = _agent_reset_at()
+    return {
+        "plan": plan, "unlimited": False, "period": "day", "unit": "input tokens",
+        "limit": cfg["daily_prompt_tokens"], "used": min(prompt_used, cfg["daily_prompt_tokens"]),
+        "remaining": prompt_left,
+        "completion_limit": cfg["daily_completion_tokens"], "completion_used": min(completion_used, cfg["daily_completion_tokens"]),
+        "completion_remaining": completion_left,
+        "resets_at": reset.astimezone(timezone.utc).isoformat(),
+        "resets_label": reset.strftime("%a %b %-d, %-I:%M %p") + " ET",
+        "label": f"{prompt_left:,} of {cfg['daily_prompt_tokens']:,} input tokens left today ({completion_left:,} output tokens left)",
+        "model": cfg["model"], "heavy_cost": 1,
+    }
+
+
+def agent_tokens_block_reason(db: Session, user: User) -> Optional[str]:
+    plan = (user.plan or "free").lower()
+    cfg = AGENT_PLAN_CONFIG.get(plan)
+    if not cfg or is_owner(user):
+        return None
+    status = agent_usage_public(db, user)
+    if status["remaining"] <= 0 or status["completion_remaining"] <= 0:
+        return (f"You've used today's {cfg['label']} token budget "
+                f"({cfg['daily_prompt_tokens']:,} input and {cfg['daily_completion_tokens']:,} output). "
+                f"It resets {status['resets_label']}.")
+    return None
+
+
+def agent_tokens_charge(db: Session, user: User, prompt_tokens: int, completion_tokens: int) -> None:
+    """Record tokens actually billed by OpenRouter. Message caps are separate and are not touched."""
+    if is_owner(user) or (user.plan or "free").lower() not in AGENT_PLAN_CONFIG:
+        return
+    now = datetime.now(timezone.utc)
+    for kind, amount in (("p", int(prompt_tokens or 0)), ("c", int(completion_tokens or 0))):
+        if amount <= 0:
+            continue
+        key = _agent_period_key(kind)
+        row = _usage_row(db, user.id, key)
+        if row is None:
+            row = UsageCounter(user_id=user.id, period_key=key, units=0)
+            db.add(row)
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+                row = _usage_row(db, user.id, key)
+        if row is None:
+            continue
+        db.query(UsageCounter).filter(UsageCounter.id == row.id).update(
+            {UsageCounter.units: UsageCounter.units + amount, UsageCounter.updated_at: now}, synchronize_session=False)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def usage_status(db: Session, user: User) -> Dict[str, Any]:
     plan = (user.plan or "free").lower()
     if is_owner(user):
         return {"plan": plan, "unlimited": True, "owner": True}
+    if plan in AGENT_PLAN_CONFIG:
+        return agent_usage_public(db, user)
     win = usage_window(plan)
     if win is None:
         return {"plan": plan, "unlimited": True}
@@ -1842,7 +2052,7 @@ def create_access_token(user_id: int) -> str:
 
 
 def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
-    if (user.plan or "free").lower() in ("plus", "premium") and user.plan_expires_at is not None:
+    if (user.plan or "free").lower() in _SUBSCRIPTION_PLANS and user.plan_expires_at is not None:
         exp = user.plan_expires_at
         if exp.tzinfo is None:
             exp = exp.replace(tzinfo=timezone.utc)
@@ -1855,7 +2065,7 @@ def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
 
 
 def get_days_left_on_plan(user: User) -> Optional[int]:
-    if (user.plan or "free").lower() not in ("plus", "premium") or user.plan_expires_at is None:
+    if (user.plan or "free").lower() not in _SUBSCRIPTION_PLANS or user.plan_expires_at is None:
         return None
     exp = user.plan_expires_at
     if exp.tzinfo is None:
@@ -1892,8 +2102,13 @@ PLAN_MODEL_ACCESS = {
     "free": ("daedalus-1.0",),
     "plus": ("daedalus-1.0", "daedalus-1.1"),
     "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
+    "pilot": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
+    "commander": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
 }
-MODEL_REQUIRED_PLAN = {"daedalus-1.0": "free", "daedalus-1.1": "plus", "daedalus-1.2": "premium"}
+MODEL_REQUIRED_PLAN = {
+    "daedalus-1.0": "free", "daedalus-1.1": "plus", "daedalus-1.2": "premium",
+    "daedalus-sol": "pilot", "daedalus-astra": "commander",
+}
 
 
 def allowed_models_for_plan(plan: str) -> Tuple[str, ...]:
@@ -1909,6 +2124,10 @@ def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str
     slug = normalize_model_slug(requested_model) or default_model_for_plan(plan)
     if slug in allowed_models_for_plan(plan):
         return slug, None
+    if slug in AGENT_SLUG_TO_PLAN:
+        need = MODEL_REQUIRED_PLAN[slug]
+        label = AGENT_PLAN_CONFIG[need]["label"]
+        return default_model_for_plan(plan), f"{label} is a {need.title()} model. Upgrade to {need.title()} to use it."
     need = MODEL_REQUIRED_PLAN[slug]
     early = " early access" if slug == "daedalus-1.2" else ""
     return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()}{early} model. Upgrade to {need.title()} to use it."
@@ -1916,7 +2135,7 @@ def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str
 
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
     user_plan = (plan or "free").lower()
-    if user_plan not in ("plus", "premium"):
+    if user_plan not in ("plus", "premium", "pilot", "commander"):
         return MODEL_FREE
     if normalize_model_slug(requested_model) == "daedalus-1.0":
         return MODEL_FREE
@@ -1924,29 +2143,29 @@ def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> 
 
 
 def get_reasoning_effort_for_plan(plan: str) -> str:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     return "high" if p == "premium" else ("medium" if p == "plus" else "low")
 
 
 def get_history_limit_for_plan(plan: str) -> int:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     return 14 if p == "premium" else (10 if p == "plus" else 6)
 
 
 def get_temperature_for_plan(plan: str) -> float:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     return 0.14 if p == "premium" else (0.22 if p == "plus" else 0.45)
 
 
 def get_tier_directive_for_plan(plan: str, version: str = "") -> str:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     if version == "1.0":
         return TIER_BOOSTER_FREE
     return TIER_BOOSTER_PREMIUM if p == "premium" else (TIER_BOOSTER_PLUS if p == "plus" else TIER_BOOSTER_FREE)
 
 
 def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     if p == "premium":
         return 16384 if is_coding else 8192
     if p == "plus":
@@ -1955,19 +2174,19 @@ def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
 
 
 def route_model_for_task(plan: str, requested_model: Optional[str], complexity: str) -> str:
-    """Trivial chit-chat always goes to the fast 20B model (separate quota pool); everything else honours the plan."""
-    p = (plan or "free").lower()
+    """Trivial chit-chat on the fast model stays there. Daedalus 1.1 and 1.2 never drop to a smaller model."""
+    p = _plan_tier(plan)
     if complexity == "trivial" and resolve_model_for_user(plan, requested_model) == MODEL_FREE:
         return MODEL_FREE
     if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
     if p == "plus" and normalize_model_slug(requested_model) in (None, "daedalus-1.1"):
         return MODEL_PAID
-    return resolve_model_for_user(p, requested_model)
+    return resolve_model_for_user(plan, requested_model)
 
 
 def get_reasoning_effort_for_task(plan: str, complexity: str) -> str:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     if complexity == "trivial":
         return "low"
     if complexity == "hard":
@@ -1998,7 +2217,7 @@ def get_temperature_for_task(plan: str, is_coding: bool, complexity: str) -> flo
 
 
 def can_use_uploads(plan: str) -> bool:
-    return (plan or "free").lower() in ("plus", "premium")
+    return _plan_tier(plan) in ("plus", "premium")
 
 
 def summarize_title(text: str) -> Optional[str]:
@@ -3061,7 +3280,7 @@ def strip_hidden_ctx_for_ui(content: str) -> str:
 
 
 def get_history_token_budget_for_plan(plan: str) -> int:
-    p = (plan or "free").lower()
+    p = _plan_tier(plan)
     return 8000 if p == "premium" else (4000 if p == "plus" else 2000)
 
 
@@ -3072,8 +3291,8 @@ def _condense_old_turn(text: str, limit: int) -> str:
     return c if len(c) <= limit else c[:limit].rstrip() + " [...]"
 
 
-def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "") -> List[dict]:
-    user_plan = (user.plan or "free").lower()
+def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "", desktop: bool = False) -> List[dict]:
+    user_plan = access_plan(user)
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
     rows = list(reversed(rows))
     now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
@@ -3082,6 +3301,8 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
         f"{BASE_SYSTEM_PROMPT}\n{version_identity(version or served_version(user_plan, None))}\n{get_tier_directive_for_plan(user_plan, version)}\n"
         f"Now: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
     )
+    if desktop:
+        system += "\n" + DESKTOP_CAPABILITY_NOTE
     history = [{"role": "system", "content": system}]
     cleaned_rows = []
     i = 0
@@ -3104,7 +3325,7 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     picked: List[dict] = []
     used = 0
     for rev_idx, m in enumerate(reversed(cleaned_rows)):
-        raw_c = m.content.replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
+        raw_c = strip_computer_use_mark(m.content).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
         if rev_idx < 2:
             c = raw_c[:6500]
         else:
@@ -3701,7 +3922,7 @@ _REVIEW_MAX_REPAIRS = max(0, min(2, _env_int("DAEDALUS_REPAIR_MAX", 2, 0)))
 
 
 def review_policy(plan: str, owner: bool = False) -> Dict[str, Any]:
-    p = "premium" if owner else ((plan or "free").lower() if (plan or "free").lower() in REVIEW_TIERS else "free")
+    p = "premium" if owner else (_plan_tier(plan) if _plan_tier(plan) in REVIEW_TIERS else "free")
     pol = dict(REVIEW_TIERS[p])
     pol["repairs"] = min(pol["repairs"], _REVIEW_MAX_REPAIRS)
     pol["enabled"] = REVIEW_ENABLED
@@ -4712,7 +4933,7 @@ async def send_verify_email(email_addr: str, token: str) -> bool:
 
 
 def user_public(user: User) -> dict:
-    plan = (user.plan or "free").lower()
+    plan = access_plan(user)
     days_left = get_days_left_on_plan(user)
     is_active_plus = plan == "plus" and (days_left is None or days_left > 0)
     return {
@@ -4730,7 +4951,9 @@ def user_public(user: User) -> dict:
         "models": list(PUBLIC_MODEL_SLUGS),
         "allowed_models": list(allowed_models_for_plan(plan)),
         "model_required_plan": MODEL_REQUIRED_PLAN,
-        "can_switch_models": plan in ("plus", "premium"),
+        "can_switch_models": plan in ("plus", "premium", "pilot", "commander"),
+        "agent_enabled": plan in AGENT_PLAN_CONFIG,
+        "agent_model": (AGENT_PLAN_CONFIG.get(plan) or {}).get("model"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
         "free_daily_limit": FREE_DAILY_LIMIT,
         "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
@@ -4784,6 +5007,10 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                     if not any(w in combined.lower() for w in ["sent you", "received", "paid you", "you got"]):
                         continue
 
+                    if expected_plan == "commander" and re.search(r"\$\s*(?:99|[1-9]\d{2,})(?:\.\d{2})?\b", combined):
+                        return "commander"
+                    if expected_plan == "pilot" and re.search(r"\$\s*(?:29|[3-9]\d|[1-9]\d{2,})(?:\.\d{2})?\b", combined):
+                        return "pilot"
                     if re.search(r"\$\s*(?:8|9|[1-9]\d)(?:\.\d{2})?\b", combined):
                         return "premium"
                     if min_expected_dollars <= 4 and re.search(r"\$\s*[4567](?:\.\d{2})?\b", combined):
@@ -6792,7 +7019,19 @@ async def health():
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION, "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT, "plus_heavy_cost": PLUS_HEAVY_COST})
+    return templates.TemplateResponse("index.html", {
+        "request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION,
+        "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
+        "plus_heavy_cost": PLUS_HEAVY_COST,
+        "pilot_price": AGENT_PLAN_CONFIG["pilot"]["price_usd_month"],
+        "commander_price": AGENT_PLAN_CONFIG["commander"]["price_usd_month"],
+        "pilot_model": AGENT_PLAN_CONFIG["pilot"]["model"],
+        "commander_model": AGENT_PLAN_CONFIG["commander"]["model"],
+        "pilot_prompt_cap": f"{AGENT_PLAN_CONFIG['pilot']['daily_prompt_tokens']:,}",
+        "pilot_completion_cap": f"{AGENT_PLAN_CONFIG['pilot']['daily_completion_tokens']:,}",
+        "commander_prompt_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_prompt_tokens']:,}",
+        "commander_completion_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_completion_tokens']:,}",
+    })
 
 
 @app.post("/register")
@@ -6936,16 +7175,197 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
     if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
         return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
-    clean_msgs = [{"role": m.role, "content": strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content} for m in rows]
+    clean_msgs = [{"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)} for m in rows]
     return JSONResponse({"messages": clean_msgs})
 
 
+COMPUTER_USE_MARK = "<!--COMPUTER_USE-->"
+_CU_VERBS = re.compile(
+    r"\b(?:open|launch|close|quit|click|double-click|right-click|tap|press|type|enter|scroll|drag|switch|navigate|browse|install|resize|minimize|maximize|paste|search)\b",
+    re.IGNORECASE,
+)
+_CU_NOUNS = re.compile(
+    r"\b(?:computer|desktop|laptop|screen|window|app|application|program|browser|tab|file|folder|directory|button|menu|taskbar|notepad|chrome|edge|firefox|explorer|calculator|terminal|powershell|keyboard|mouse)\b",
+    re.IGNORECASE,
+)
+_CU_QUESTION = re.compile(
+    r"^(?:what|why|how|when|who|where|which|explain|describe|compare|calculate|compute|prove|derive|write|code|is|are)\b",
+    re.IGNORECASE,
+)
+_CU_INFO = re.compile(
+    r"\b(?:what|why|how|when|who|where|explain|calculate|compute|prove|derive|write|code|news|latest|price|weather|history|difference)\b",
+    re.IGNORECASE,
+)
+_CONTROL_COMPUTER_TOOL = [{
+    "type": "function",
+    "function": {
+        "name": "control_computer",
+        "description": "Operate the user's computer, an installed app, the browser, or files on their machine. Do not call this for questions, explanations, math, or code the user will read.",
+        "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"], "additionalProperties": False},
+    },
+}]
+
+
+def strip_computer_use_mark(content: str) -> str:
+    text = content or ""
+    if text.startswith(COMPUTER_USE_MARK):
+        return text[len(COMPUTER_USE_MARK):].lstrip("\n")
+    return text
+
+
+def _form_flag(value: Optional[str]) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def computer_use_heuristic(text: str, prior_computer: bool) -> str:
+    """yes, no, or maybe from action and target classes. A full prompt phrase is never required."""
+    raw = (text or "").strip()
+    if not raw:
+        return "no"
+    visible = re.sub(r"```[\s\S]*?```", " ", raw)
+    verb = bool(_CU_VERBS.search(visible))
+    noun = bool(_CU_NOUNS.search(visible))
+    question = raw.endswith("?") or bool(_CU_QUESTION.search(visible.strip()))
+    if verb and noun:
+        return "yes"
+    if prior_computer and not question:
+        if verb:
+            return "yes"
+        if len(visible) <= 180:
+            return "maybe"
+    if verb and not question and not _CU_INFO.search(visible):
+        return "maybe"
+    return "no"
+
+
+def computer_use_model_choice(text: str, prior_note: str = "") -> Optional[bool]:
+    """Ask the chat model to choose the control_computer tool. None when that call cannot be made."""
+    if not groq_clients:
+        return None
+    note = (prior_note + "\n") if prior_note else ""
+    messages = [
+        {"role": "system", "content": "Decide whether the latest message needs you to operate the user's computer. Call control_computer only when it does. Otherwise reply with the single word no and do not call a tool."},
+        {"role": "user", "content": (note + (text or ""))[:2000]},
+    ]
+    try:
+        comp = groq_clients[0].with_options(max_retries=0, timeout=3.0).chat.completions.create(
+            model=MODEL_FREE, messages=messages, tools=_CONTROL_COMPUTER_TOOL, tool_choice="auto", temperature=0, max_tokens=40,
+        )
+        msg = comp.choices[0].message
+        return any(getattr(getattr(tc, "function", None), "name", "") == "control_computer" for tc in (msg.tool_calls or []))
+    except Exception as exc:
+        print(f"[computer-intent] {type(exc).__name__}", flush=True)
+        return None
+
+
+def decide_computer_use(text: str, prior_computer: bool, chooser=None) -> bool:
+    verdict = computer_use_heuristic(text, prior_computer)
+    if verdict == "no":
+        return False
+    pick = computer_use_model_choice if chooser is None else chooser
+    chosen = pick(text, "The previous turn controlled the computer." if prior_computer else "")
+    if chosen is None:
+        return verdict == "yes"
+    return bool(chosen)
+
+
+def computer_use_allowed(user: Optional["User"]) -> bool:
+    return access_plan(user) in AGENT_PLAN_CONFIG
+
+
+def computer_use_upgrade_reply() -> str:
+    return "Controlling the computer is included with Pilot and Commander."
+
+
+def computer_use_website_reply() -> str:
+    return "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)"
+
+
+def _prior_computer_use(db: Session, conversation_id: int) -> bool:
+    row = db.query(Message).filter(Message.conversation_id == conversation_id, Message.role == "assistant").order_by(Message.id.desc()).first()
+    return bool(row and str(row.content or "").startswith(COMPUTER_USE_MARK))
+
+
+def computer_use_transcript(db: Session, conv: "Conversation") -> List[dict]:
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(10).all()
+    rows = list(reversed(rows))
+    if rows and rows[-1].role == "user":
+        rows = rows[:-1]
+    out = []
+    for row in rows:
+        text = strip_computer_use_mark(row.content or "").strip()
+        role = row.role if row.role in ("user", "assistant") else ""
+        if text and role:
+            out.append({"role": role, "content": text[:4000]})
+    return out[-8:]
+
+
+def format_computer_transcript(summary: str, steps: List[dict]) -> str:
+    visible = sanitize_response((summary or "").strip()) or "Finished."
+    lines = [visible]
+    if steps:
+        lines.append("")
+        lines.append("Steps:")
+        for step in steps[:40]:
+            kind = str(step.get("kind") or "step")[:40]
+            ms = int(step.get("ms") or 0)
+            text = str(step.get("text") or "").replace("\n", " ")[:240]
+            clock = f" {ms}ms" if ms else ""
+            lines.append("• " + kind + clock + ((": " + text) if text else ""))
+    return COMPUTER_USE_MARK + "\n" + "\n".join(lines).strip()
+
+
+def agent_slug_for_turn(user: "User") -> str:
+    """Computer-use turns use the plan agent model. Pilot uses Sol and Commander uses Astra."""
+    plan = access_plan(user)
+    return (AGENT_PLAN_CONFIG.get(plan) or AGENT_PLAN_CONFIG["pilot"])["slug"]
+
+
+async def _finish_title(conv: "Conversation", title_task) -> None:
+    if title_task is None:
+        return
+    try:
+        nice = await asyncio.wait_for(title_task, timeout=2.5)
+        if nice:
+            conv.title = nice
+    except Exception:
+        pass
+
+
+async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation", user_text: str, desktop_flag: bool, title_task):
+    await _finish_title(conv, title_task)
+    if not desktop_flag:
+        reply = computer_use_website_reply()
+        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"reply": reply, "desktop_required": True, "download": "/desktop/download", "title": conv.title, "usage": usage_status(db, user)})
+    if not computer_use_allowed(user):
+        reply = computer_use_upgrade_reply()
+        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"reply": reply, "computer_upgrade": True, "title": conv.title, "usage": usage_status(db, user)})
+    block = agent_tokens_block_reason(db, user)
+    if block:
+        return JSONResponse({"error": block, "limit_reached": True, "usage": usage_status(db, user)}, status_code=429)
+    return JSONResponse({
+        "computer_use": True,
+        "conversation_id": conv.id,
+        "task": user_text,
+        "model": agent_slug_for_turn(user),
+        "history": computer_use_transcript(db, conv),
+        "title": conv.title,
+        "usage": usage_status(db, user),
+    })
+
+
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
-    chat_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
-        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
     model = chat_slug
     mcp_resume: Optional[Dict[str, Any]] = None
     if mcp_decision:
@@ -6991,7 +7411,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if c_note and c_note not in (conv.chat_memory or ""):
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
-        user_plan = (user.plan or "free").lower()
+        user_plan = access_plan(user)
+        desktop_flag = _form_flag(desktop_app)
+        if mcp_resume is None and not _AGENT_BLOCK.search(user_text) and decide_computer_use(user_text, _prior_computer_use(db, conv.id)):
+            conv_id = conv.id
+            usage_refund(db, user, charged)
+            conv = get_user_conversation(db, user, conv_id)
+            return await begin_computer_use_turn(db, user, conv, user_text, desktop_flag, title_task)
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
         stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
@@ -7006,7 +7432,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
         STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
-        messages = build_messages_for_conversation(db, user, conv, complexity, version)
+        messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
@@ -7016,7 +7442,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
 
         async def _opt_math():
-            if user_plan in ("plus", "premium") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
+            if user_plan in ("plus", "premium", "pilot", "commander") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
                 mixed = bool(_LIVE_DATA_CLAUSE.search(user_text))
                 try:
                     return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=14.0 if mixed else 9.0)
@@ -7050,7 +7476,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             messages.append({"role": "system", "content": sandbox_math + "\n" + SANDBOX_DERIVATION_NOTE})
             trace_log.append("Verified Math Sandbox")
 
-        if stem_mode and user_plan in ("plus", "premium"):
+        if stem_mode and user_plan in ("plus", "premium", "pilot", "commander"):
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
 
         if live_telemetry:
@@ -7165,8 +7591,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append(f"Crawled URL ({page.get('site', 'web')})")
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
-            max_src = 8 if user_plan == "premium" else (6 if user_plan == "plus" else 3)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
+            max_src = 8 if user_plan in ("premium", "pilot", "commander") else (6 if user_plan == "plus" else 3)
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium", "pilot", "commander")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
             batches = [batches[-1], batches[-2]] + list(batches[:-2])
             live_sources, seen = [], set()
             for b in batches:
@@ -7204,7 +7630,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         review_pol = review_policy(user_plan, is_owner(user))
-        if is_legacy_11(user_plan, model):
+        if is_legacy_11(user_plan, model) or version in ("sol", "astra"):
             review_pol["enabled"] = False
         review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
         checklist: List[str] = []
@@ -7218,6 +7644,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
         ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
+        if version in ("sol", "astra"):
+            cacheable = False
         cache_key = response_cache_key(user_plan, f"{active_model}|{version}", user_text) if cacheable else None
         cached = response_cache_get(cache_key) if cache_key else None
         if cached is not None:
@@ -7225,20 +7653,28 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             trace_log.append("Instant Cache")
         else:
             t_main = time.monotonic()
-            STRICT_RAISE.set(True)
-            try:
-                raw = await asyncio.to_thread(
-                    call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
-                )
-            except DaedalusBusy:
+            if version in ("sol", "astra"):
+                block = agent_tokens_block_reason(db, user)
+                if block:
+                    raise AgentModelError(block, 429)
+                raw, agent_use = await asyncio.to_thread(call_openrouter_text, version, messages, temperature, min(max_out, 8192))
+                agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
+                served_models.append("openrouter:" + agent_model_for_version(version))
+            else:
+                STRICT_RAISE.set(True)
+                try:
+                    raw = await asyncio.to_thread(
+                        call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
+                    )
+                except DaedalusBusy:
+                    STRICT_RAISE.set(False)
+                    print(f"[strict] conv={conv.id} no allowed model available", flush=True)
+                    return JSONResponse({"reply": BUSY_MESSAGE, "title": conv.title, "model": f"Daedalus {version}", "model_requested": normalize_model_slug(model),
+                                         "trace": ["Busy: no full-size model available"], "usage": usage_status(db, user), "busy": True})
                 STRICT_RAISE.set(False)
-                print(f"[strict] conv={conv.id} no allowed model available", flush=True)
-                return JSONResponse({"reply": BUSY_MESSAGE, "title": conv.title, "model": f"Daedalus {version}", "model_requested": normalize_model_slug(model),
-                                     "trace": ["Busy: no full-size model available"], "usage": usage_status(db, user), "busy": True})
-            STRICT_RAISE.set(False)
             stage_times["main"] = round(time.monotonic() - t_main, 2)
             prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
-            if re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
+            if version not in ("sol", "astra") and re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
                 try:
                     redo = await asyncio.wait_for(asyncio.to_thread(
                         call_llm_with_failover, MODEL_PAID,
@@ -7255,7 +7691,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         # Typographic spaces (em, thin, narrow no-break) after part labels hide the labels from the part, box and dedupe checks.
         raw = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", raw))
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
-        if cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
+        if version not in ("sol", "astra") and cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
             try:
                 t_cont = time.monotonic()
                 cont = await asyncio.wait_for(asyncio.to_thread(
@@ -7274,7 +7710,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         gaps = missing_parts(user_text, raw) if cached is None and "```" not in raw else []
         review_gaps = checklist_gaps(checklist, raw) if (cached is None and "```" not in raw and review_pol["enabled"] and review_pol["review_fill"]) else []
-        if (gaps or review_gaps) and time.monotonic() - t_start < 20.0:
+        if version not in ("sol", "astra") and (gaps or review_gaps) and time.monotonic() - t_start < 20.0:
             try:
                 t_gap = time.monotonic()
                 ask = ("Your answer skipped these requested parts: " + "; ".join([f"({l}) {q}" for l, q in gaps] + review_gaps)
@@ -7307,7 +7743,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 except Exception as e:
                     print(f"[math_review] conv={conv.id} error: {e}", flush=True)
 
-        if cached is None and is_false_refusal(raw):
+        if version not in ("sol", "astra") and cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
             raw = await asyncio.to_thread(
                 call_llm_with_failover, MODEL_PAID,
@@ -7339,7 +7775,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if summary:
                 raw = summary + "\n\n" + raw.lstrip()
                 trace_log.append("Verified Numbers Summary")
-        if cached is None and phys_facts:
+        if version not in ("sol", "astra") and cached is None and phys_facts:
             bad_facts = physics_fact_mismatches(raw, phys_facts)
             if bad_facts:
                 t_pf = time.monotonic()
@@ -7351,7 +7787,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 print(f"[physics] mismatches={len(bad_facts)} fixed={raw is fixed_pf}", flush=True)
 
         server_ran = False
-        if cached is None and user_plan in ("plus", "premium"):
+        if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
             if render_info.get("checked") and not render_info.get("issues_after"):
                 audit_needed = False
@@ -7495,17 +7931,25 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     conv.title = nice
             except Exception:
                 pass
-        brand_label = f"Daedalus {version}"
+        brand_label = {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
         if version in ("1.1", "1.2") and served_models:
             trace_log.append("Provider: OpenRouter" if served_models[0].startswith("openrouter:") else "Provider: Groq")
+        if version in ("sol", "astra") and served_models:
+            trace_log.append("Provider: OpenRouter")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
+    except AgentModelError as e:
+        usage_refund(db, user, charged)
+        body = {"error": str(e), "usage": usage_status(db, user)}
+        if e.status == 429:
+            body["limit_reached"] = True
+        return JSONResponse(body, status_code=e.status)
     except Exception as e:
         print(f"Chat error: {e}")
         usage_refund(db, user, charged)
@@ -7568,12 +8012,12 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
 
 @app.post("/upload")
 async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    up_slug, gate_err = enforce_model_access((user.plan or "free").lower(), model)
+    up_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
-        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(user.plan)), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
     model = up_slug
     require_verified(user)
-    user_plan = (user.plan or "free").lower()
+    user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
         return JSONResponse({"error": "File and image uploads require Plus ($4/mo) or Premium ($8/mo)."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
@@ -7675,11 +8119,20 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
         active_model = route_model_for_task(user_plan, model, "hard")
-        raw = await asyncio.to_thread(
-            call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True), False, get_reasoning_effort_for_task(user_plan, "hard")
-        )
+        if version in ("sol", "astra"):
+            block = agent_tokens_block_reason(db, user)
+            if block:
+                raise AgentModelError(block, 429)
+            raw, agent_use = await asyncio.to_thread(
+                call_openrouter_text, version, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
+            )
+            agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
+        else:
+            raw = await asyncio.to_thread(
+                call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True), False, get_reasoning_effort_for_task(user_plan, "hard")
+            )
 
-        if code_payload and user_plan in ("plus", "premium"):
+        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
@@ -7693,12 +8146,18 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
-        brand_label = f"Daedalus {version}"
+        brand_label = {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
+    except AgentModelError as e:
+        usage_refund(db, user, charged)
+        body = {"error": str(e)}
+        if e.status == 429:
+            body["limit_reached"] = True
+        return JSONResponse(body, status_code=e.status)
     except Exception as e:
         print(f"Upload error: {e}")
         usage_refund(db, user, charged)
@@ -7721,8 +8180,8 @@ STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 STRIPE_API_BASE = os.getenv("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/")
 STRIPE_WEBHOOK_TOLERANCE = 300
-STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800}
-STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium"}
+STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800, "pilot": 2900, "commander": 9900}
+STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium", "pilot": "Daedalus Pilot", "commander": "Daedalus Commander"}
 
 
 class StripeEvent(Base):
@@ -7919,15 +8378,20 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     require_verified(user)
     check_and_enforce_plan_expiration(db, user)
     target_plan = plan.strip().lower()
-    if target_plan not in ("plus", "premium") or not CASHAPP_TAG:
+    if target_plan not in ("plus", "premium", "pilot", "commander") or not CASHAPP_TAG:
         return JSONResponse({"error": "Invalid plan or missing CASHAPP_TAG"}, status_code=400)
 
     current_plan = (user.plan or "free").lower()
     days_left = get_days_left_on_plan(user)
     is_active_plus_upgrade = (current_plan == "plus" and target_plan == "premium" and (days_left is None or days_left > 0))
 
-    amount = 4 if (target_plan == "plus" or is_active_plus_upgrade) else 8
-    prefix = "UPG4" if is_active_plus_upgrade else ("PLUS" if target_plan == "plus" else "PREM")
+    if target_plan == "pilot":
+        amount, prefix = 29, "PILOT"
+    elif target_plan == "commander":
+        amount, prefix = 99, "CMDR"
+    else:
+        amount = 4 if (target_plan == "plus" or is_active_plus_upgrade) else 8
+        prefix = "UPG4" if is_active_plus_upgrade else ("PLUS" if target_plan == "plus" else "PREM")
 
     user.payment_code = f"DAED-{prefix}-{user.id}-{secrets.token_hex(2).upper()}"
     user.pending_plan = target_plan
@@ -7953,10 +8417,15 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
 
     target_plan = (user.pending_plan or "plus").lower()
     is_prorated_upg = "UPG4-" in (user.payment_code or "")
-    min_dollars = 4 if (target_plan == "plus" or is_prorated_upg) else 8
+    if target_plan == "pilot":
+        min_dollars = 29
+    elif target_plan == "commander":
+        min_dollars = 99
+    else:
+        min_dollars = 4 if (target_plan == "plus" or is_prorated_upg) else 8
 
     matched = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, min_dollars)
-    if matched in ("plus", "premium"):
+    if matched in ("plus", "premium", "pilot", "commander"):
         now_utc = datetime.now(timezone.utc)
         if is_prorated_upg and user.plan_expires_at:
             user.plan = "premium"
@@ -7979,3 +8448,273 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
             "message": f"Upgraded to {user.plan.upper()}!",
         })
     return JSONResponse({"verified": False, "message": "Waiting for Cash App payment receipt... Make sure your code is in the 'For' note."})
+
+
+# ---------------------------------------------------------------------------
+# Pilot / Commander computer-use proxy. The desktop app never sees OPENROUTER_API_KEY.
+# One short cached system prompt is prepended on every call. Tool calls stream back.
+# ---------------------------------------------------------------------------
+AGENT_SYSTEM_PROMPT = (
+    "You are Daedalus, the desktop agent by AstroVectAI. Finish the user's task on their computer. "
+    "The element list is the source of truth. Prefer click, type, select and invoke with an element id. "
+    "key_combo and open_app run immediately. browser_navigate opens a URL in the Daedalus window. "
+    "When several steps are already determined, return them together as multiple tool calls in order. "
+    "After each action you will be told only what changed. Ask for a screenshot only when the element list is empty "
+    "or the screen is a game, canvas or image, or you cannot identify a control. Coordinate tools (move_mouse, "
+    "click or double_click or right_click with x,y, drag, scroll, type_text) use screenshot pixels, and only after a screenshot. "
+    "Call done when the task is finished. Purchases, sends and deletes are confirmed by the app before they run. "
+    "Refuse requests to break into accounts, steal credentials, write malware, or hide what you are doing. "
+    "Do not invent element ids. If a tool result says the user denied it, do not retry that action."
+)
+
+_AGENT_BLOCK = re.compile(
+    r"\b(?:malware|ransomware|keylogger|credential stuffing|phish(?:ing)?)\b"
+    r"|\b(?:steal|exfiltrate|harvest)\b.{0,40}\b(?:password|credential|cookie|session)s?\b"
+    r"|\b(?:hack into|break into|exploit)\b.{0,48}\b(?:account|server|network|mailbox|inbox)\b",
+    re.IGNORECASE,
+)
+
+_AGENT_TOOLS = [
+    {"type": "function", "function": {"name": "click", "description": "Activate an element by id, or click screenshot pixel x,y when a screenshot was provided.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}}, "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "double_click", "description": "Double-click an element id, or screenshot pixel x,y.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}}, "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "right_click", "description": "Right-click an element id, or screenshot pixel x,y.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}}, "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "type", "description": "Set the value of an element by id using the Value pattern or DOM value. Does not press Enter.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "select", "description": "Choose an option on a combobox or list by element id.", "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "option": {"type": "string"}}, "required": ["id", "option"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "invoke", "description": "Invoke an element by id (UIA Invoke, or a DOM click).", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "move_mouse", "description": "Move the pointer to screenshot pixels. Only after a screenshot.", "parameters": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "drag", "description": "Drag from screenshot pixel x1,y1 to x2,y2. Only after a screenshot.", "parameters": {"type": "object", "properties": {"x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}}, "required": ["x1", "y1", "x2", "y2"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "scroll", "description": "Scroll at screenshot pixel x,y by dy (positive is down).", "parameters": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "dy": {"type": "number"}}, "required": ["dy"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "type_text", "description": "Type text with the keyboard, not into a named element.", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "key_combo", "description": "Press a shortcut. keys is a list such as [\"ctrl\",\"c\"].", "parameters": {"type": "object", "properties": {"keys": {"type": "array", "items": {"type": "string"}}}, "required": ["keys"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "open_app", "description": "Launch an application by its Windows name.", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "browser_navigate", "description": "Open an http(s) URL in the Daedalus window.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"], "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "screenshot", "description": "Ask for a downscaled screenshot. Use only when the element list is empty or unhelpful.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}},
+    {"type": "function", "function": {"name": "done", "description": "The task is finished.", "parameters": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"], "additionalProperties": False}}},
+]
+
+
+def _agent_cfg_for_user(user: User, requested: Optional[str]) -> Dict[str, Any]:
+    plan = access_plan(user)
+    if plan not in AGENT_PLAN_CONFIG:
+        raise HTTPException(status_code=403, detail="Desktop computer use is included with Pilot and Commander.")
+    slug = normalize_model_slug(requested) or AGENT_PLAN_CONFIG[plan]["slug"]
+    if slug not in AGENT_SLUG_TO_PLAN or slug not in allowed_models_for_plan(plan):
+        slug = AGENT_PLAN_CONFIG[plan]["slug"]
+    cfg = dict(AGENT_PLAN_CONFIG[AGENT_SLUG_TO_PLAN[slug]])
+    cfg["cap_plan"] = plan
+    return cfg
+
+
+def _agent_messages(raw: List[dict]) -> List[dict]:
+    """Stable cached system prompt first, then the client transcript with any client system messages removed."""
+    system = {
+        "role": "system",
+        "content": [{"type": "text", "text": AGENT_SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+    }
+    out = [system]
+    for msg in (raw or [])[-24:]:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        if role not in ("user", "assistant", "tool"):
+            continue
+        clean = {"role": role}
+        if role == "assistant" and msg.get("tool_calls"):
+            clean["tool_calls"] = msg.get("tool_calls")
+        if role == "tool":
+            clean["tool_call_id"] = str(msg.get("tool_call_id") or "")[:80]
+        content = msg.get("content")
+        if isinstance(content, str):
+            clean["content"] = content[:24000]
+        elif isinstance(content, list):
+            parts = []
+            for part in content[:6]:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    parts.append({"type": "text", "text": str(part.get("text") or "")[:24000]})
+                elif part.get("type") == "image_url":
+                    url = ((part.get("image_url") or {}).get("url") or "")
+                    if isinstance(url, str) and url.startswith("data:image/") and len(url) < 1_800_000:
+                        parts.append({"type": "image_url", "image_url": {"url": url}})
+            if parts:
+                clean["content"] = parts
+        elif content is not None:
+            clean["content"] = str(content)[:8000]
+        out.append(clean)
+    return out
+
+
+def _agent_tools(extra: Optional[List[dict]]) -> List[dict]:
+    tools = list(_AGENT_TOOLS)
+    for tool in extra or []:
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") or {}
+        name = str(fn.get("name") or "")
+        if tool.get("type") == "function" and re.fullmatch(r"mcp_[A-Za-z0-9_]{1,80}", name):
+            tools.append({"type": "function", "function": {"name": name, "description": str(fn.get("description") or "")[:400], "parameters": fn.get("parameters") or {"type": "object", "properties": {}}}})
+    return tools[:40]
+
+
+def _agent_task_text(messages: List[dict]) -> str:
+    chunks = []
+    for msg in messages or []:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            chunks.append(content)
+        elif isinstance(content, list):
+            chunks.extend(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return "\n".join(chunks)[:8000]
+
+
+def _sse(obj: Dict[str, Any]) -> str:
+    return "data: " + json.dumps(obj) + "\n\n"
+
+
+@app.post("/chat/computer-result")
+async def chat_computer_result(conversation_id: int = Form(...), summary: str = Form(""), steps: str = Form("[]"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the final computer-use answer on the same conversation so the next message keeps that context."""
+    require_verified(user)
+    if not computer_use_allowed(user):
+        return JSONResponse({"error": "Desktop computer use is included with Pilot and Commander.", "computer_upgrade": True}, status_code=403)
+    conv = get_user_conversation(db, user, conversation_id)
+    try:
+        parsed = json.loads(steps or "[]")
+    except ValueError:
+        parsed = []
+    clean = []
+    if isinstance(parsed, list):
+        for row in parsed[:40]:
+            if not isinstance(row, dict):
+                continue
+            try:
+                ms = int(row.get("ms") or 0)
+            except (TypeError, ValueError):
+                ms = 0
+            clean.append({"kind": str(row.get("kind") or "step")[:40], "ms": max(0, ms), "text": str(row.get("text") or "")[:400]})
+    body = format_computer_transcript(str(summary or "")[:4000], clean)
+    db.add(Message(conversation_id=conv.id, role="assistant", content=body))
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"reply": strip_computer_use_mark(body), "title": conv.title, "usage": usage_status(db, user)})
+
+
+@app.get("/desktop/download")
+async def desktop_download():
+    """Zip of the desktop app without installed dependencies. Computer use on the website points here."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in {"node_modules", "__pycache__", ".git"}]
+            for name in filenames:
+                if name.endswith(".pyc"):
+                    continue
+                full = os.path.join(dirpath, name)
+                archive.write(full, os.path.join("desktop", os.path.relpath(full, root)))
+    payload = buf.getvalue()
+    return Response(content=payload, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=Daedalus-Desktop.zip"})
+
+
+@app.get("/agent/config")
+async def agent_config(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    plan = access_plan(user)
+    if plan not in AGENT_PLAN_CONFIG:
+        return JSONResponse({"enabled": False, "plan": plan, "error": "Desktop computer use is included with Pilot and Commander."}, status_code=403)
+    cfg = AGENT_PLAN_CONFIG[plan]
+    return {
+        "enabled": True, "plan": plan, "label": cfg["label"], "model": cfg["model"], "slug": cfg["slug"],
+        "prompt_usd_per_million": cfg["prompt_usd_per_million"], "completion_usd_per_million": cfg["completion_usd_per_million"],
+        "daily_prompt_tokens": cfg["daily_prompt_tokens"], "daily_completion_tokens": cfg["daily_completion_tokens"],
+        "usage": agent_usage_public(db, user),
+        "tools": [t["function"]["name"] for t in _AGENT_TOOLS],
+    }
+
+
+@app.post("/agent/turn")
+async def agent_turn(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Proxy one computer-use model turn. The OpenRouter key is read here and is not returned."""
+    require_verified(user)
+    raw_body = await request.body()
+    if len(raw_body) > 2_000_000:
+        return JSONResponse({"error": "Request is too large."}, status_code=413)
+    try:
+        payload = json.loads(raw_body or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "Expected JSON."}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Expected a JSON object."}, status_code=400)
+    try:
+        cfg = _agent_cfg_for_user(user, payload.get("model"))
+    except HTTPException as exc:
+        return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+    if _AGENT_BLOCK.search(_agent_task_text(payload.get("messages") or [])):
+        return JSONResponse({"error": "That task is not allowed."}, status_code=400)
+    block = agent_tokens_block_reason(db, user)
+    if block:
+        return JSONResponse({"error": block, "limit_reached": True, "usage": agent_usage_public(db, user)}, status_code=429)
+    try:
+        headers = _openrouter_headers()
+    except AgentModelError as e:
+        return JSONResponse({"error": str(e)}, status_code=e.status)
+    cap = AGENT_PLAN_CONFIG[cfg["cap_plan"]]
+    remaining_out = max(1, cap["daily_completion_tokens"] - _agent_used(db, user.id, "c"))
+    messages = _agent_messages(payload.get("messages") or [])
+    body = {
+        "model": cfg["model"],
+        "messages": messages,
+        "tools": _agent_tools(payload.get("tools")),
+        "tool_choice": "auto",
+        "temperature": 0.1,
+        "max_tokens": min(1200, remaining_out),
+        "provider": {"data_collection": "deny"},
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+
+    async def generate():
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+                async with client.stream("POST", OPENROUTER_URL, json=body, headers=headers) as resp:
+                    if resp.status_code != 200:
+                        err = (await resp.aread())[:500].decode("utf-8", "replace")
+                        yield _sse({"error": f"Model request failed ({resp.status_code}).", "detail": err[:300]})
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        if data == "[DONE]":
+                            continue
+                        try:
+                            parsed = json.loads(data)
+                        except ValueError:
+                            continue
+                        got = parsed.get("usage") if isinstance(parsed, dict) else None
+                        if isinstance(got, dict):
+                            usage["prompt_tokens"] = int(got.get("prompt_tokens") or usage["prompt_tokens"])
+                            usage["completion_tokens"] = int(got.get("completion_tokens") or usage["completion_tokens"])
+                        yield "data: " + data + "\n\n"
+        except AgentModelError as e:
+            yield _sse({"error": str(e)})
+            return
+        except Exception as e:
+            yield _sse({"error": f"Model request failed ({type(e).__name__})."})
+            return
+        finally:
+            try:
+                agent_tokens_charge(db, user, usage["prompt_tokens"], usage["completion_tokens"])
+            except Exception:
+                db.rollback()
+        try:
+            yield _sse({"daedalus_usage": agent_usage_public(db, user), "model": cfg["model"]})
+        except Exception:
+            pass
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

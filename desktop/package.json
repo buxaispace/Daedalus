@@ -1,0 +1,64 @@
+{
+  "name": "daedalus-desktop",
+  "productName": "Daedalus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daedalus by AstroVectAI for Windows. Pilot and Commander include desktop computer use.",
+  "main": "main.js",
+  "author": "AstroVectAI",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64",
+    "test": "node test/logic.test.js"
+  },
+  "dependencies": {
+    "@nut-tree-fork/nut-js": "4.2.6"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "online.astrovect.daedalus",
+    "productName": "Daedalus",
+    "executableName": "Daedalus",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "agent/**/*",
+      "helpers/**/*",
+      "ui/**/*",
+      "assets/**/*",
+      "mcp.json",
+      "package.json"
+    ],
+    "asar": true,
+    "extraResources": [
+      {
+        "from": "helpers",
+        "to": "helpers"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "artifactName": "Daedalus-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Daedalus",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
