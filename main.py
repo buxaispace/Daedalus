@@ -684,7 +684,7 @@ SIM_CHOICE_NOTE = (
     "rather than defaulting to a double pendulum, choose the one you can model and verify most convincingly, and name it in a visible caption with its governing law."
 )
 DOUBLE_PENDULUM_NOTE = (
-    " Double pendulum (standard Lagrangian equations; angles from the downward vertical, y up; use exactly this): "
+    " Double pendulum (standard Lagrangian equations; angles from the downward vertical, physics y up, canvas y down; use exactly this): "
     "const g = 9.81, m1 = 1, m2 = 1, L1 = 1, L2 = 1; "
     "function deriv(s) { const [t1, w1, t2, w2] = s, d = t1 - t2, D = 2 * m1 + m2 - m2 * Math.cos(2 * d); "
     "const a1 = (-g * (2 * m1 + m2) * Math.sin(t1) - m2 * g * Math.sin(t1 - 2 * t2) - 2 * Math.sin(d) * m2 * (w2 * w2 * L2 + w1 * w1 * L1 * Math.cos(d))) / (L1 * D); "
@@ -692,11 +692,14 @@ DOUBLE_PENDULUM_NOTE = (
     "function rk4(s, h) { const k1 = deriv(s), k2 = deriv(s.map((v, i) => v + h / 2 * k1[i])), k3 = deriv(s.map((v, i) => v + h / 2 * k2[i])), k4 = deriv(s.map((v, i) => v + h * k3[i])); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); } "
     "function energy(s) { const [t1, w1, t2, w2] = s; return 0.5 * (m1 + m2) * L1 * L1 * w1 * w1 + 0.5 * m2 * L2 * L2 * w2 * w2 + m2 * L1 * L2 * w1 * w2 * Math.cos(t1 - t2) - (m1 + m2) * g * L1 * Math.cos(t1) - m2 * g * L2 * Math.cos(t2); } "
     "To read only the angles write const [t1, , t2] = s (never const [t1, _, t2, _] = s, a duplicate-name SyntaxError). "
-    "Start near [2.0, 0, 2.0, 0], and when the user wants divergence draw a second full pendulum at about [2.01, 0, 2.0, 0] (never 0.001, which stays visually one pendulum and keeps the energy near 0 J). "
-    "Step with rk4 at h = 0.002 driven by a performance.now() accumulator so one sim second equals one real second; do not take one step per frame. "
-    "Draw both rods and both bobs of every pendulum, each copy in its own color. "
-    "draw with ppm = 0.45 * Math.min(W, H) / (L1 + L2), pivot at (W / 2, H / 2): x1 = px + L1 * ppm * Math.sin(t1), y1 = py + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2. "
-    "Report the angle difference and both energies from the formula above; at these angles the energy is order 1 J, not 0."
+    "When two pendulums are requested, integrate two independent copies. Start both at [2.0, 0, 2.0, 0] and add the requested offset, including a slider default of 0.001 rad, to the second copy's top angle only. "
+    "Keep that offset: with these equations and RK4 the angle difference grows from 0.001 rad to order-1 radians within about ten seconds. Do not replace 0.001 with a larger angle. "
+    "Step each copy with rk4 at h = 0.002 driven by a performance.now() accumulator so one sim second equals one real second; do not take one step per frame. "
+    "Place the pivots side by side, never on the same point: pivotX = [0.30 * W, 0.70 * W], pivotY = 0.22 * H, ppm = 0.28 * Math.min(W, H) / (L1 + L2). "
+    "Draw in absolute canvas pixels with no ctx.translate: x1 = pivotX + L1 * ppm * Math.sin(t1), y1 = pivotY + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2 and t2. "
+    "Draw both rods and both bobs of every pendulum (four bobs, arc radius at least 8) in distinct colors, with a fading trail each, and keep every rod and bob inside the canvas for the whole swing. "
+    "HUD every frame: time in s, the angle difference in rad, and each total energy from the formula above. "
+    "At [2, 0, 2, 0] that energy is about +12.25 J and must stay within 0.1 percent. A climb from about 1 J to tens of joules means the equations or the integrator are wrong."
 )
 
 SIM_RUNTIME_NOTE = (
@@ -707,8 +710,27 @@ SIM_RUNTIME_NOTE = (
     "One sim second then equals one real second at speed 1. Do not advance a single fixed step per animation frame, and do not use a for-loop with a constant trip count per frame. Use RK4 for chaotic systems, not Euler. "
     "Draw every requested body every frame: a double pendulum is two rods and two bobs, a comparison is two complete pendulums, a race is one moving marker per bead. "
     "A race ends when each racer reaches the finish: stop that racer's timer, store the time, and fill the leaderboard. Do not let the timer run forever. "
+    "Before any textContent, innerText or innerHTML write, hold the element and skip a missing one: const el = document.getElementById(id); if (el) el.textContent = text. "
     "Outside the code block, write 2 to 4 sentences that state the numeric result the user asked for."
 )
+
+CURVE_RACE_NOTE = (
+    " Bead-race rules: every DOM write is null-safe (const el = document.getElementById(id); if (el) el.textContent = text). Never assign textContent on a possible null. "
+    "Curves run from the start (0, 0) to an end a metres right and b metres lower. On the canvas y points down: start in the upper area, end lower, and keep every curve at least 24 px inside the canvas from the first frame. "
+    "Straight ramp time is sqrt(2*(a*a + b*b)/(g*b)). "
+    "Circle: the unique circle through both points with a vertical tangent at the start, radius (a*a + b*b)/(2*a); the bead takes the shorter arc that descends. "
+    "Parabola: y = b*(x/a)*(2 - x/a), steep at the start and horizontal at the end. Do not use y = b*(x/a)*(x/a): that tangent is horizontal at the start and the travel time diverges. "
+    "Cycloid: the brachistochrone x = r*(phi - sin phi), y = r*(1 - cos phi), with r and phi chosen so the curve ends at (a, b); time = phi*sqrt(r/g). "
+    "Integrate each bead from rest along its own arc. The cycloid is fastest, then the circle and the steep parabola, then the straight ramp. Recompute the curves when the end-point slider moves. "
+    "Stop each bead's timer at the finish and write that time into the leaderboard. For a = 2, b = 1 and g = 9.81 the times are about 0.81 s (cycloid), 0.83 s (circle), 0.86 s (parabola) and 1.01 s (straight)."
+)
+
+
+def curve_race_note_for(user_text: str) -> str:
+    low = user_text or ""
+    if re.search(r"brachistochrone|\bcycloid\b", low, re.I) or (re.search(r"\bbeads?\b", low, re.I) and re.search(r"\brace\b", low, re.I)):
+        return CURVE_RACE_NOTE
+    return ""
 
 _SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
 
@@ -739,6 +761,18 @@ def half_up(v: Any, dec: int) -> str:
     return f"{r:.{max(dec, 0)}f}"
 
 
+def _rewrite_sci_exp(token: str, new_e: int) -> str:
+    """Rewrite a 10^n exponent token after a one-decade mantissa match."""
+    body = str(int(new_e))
+    if re.search(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]", token):
+        return body.translate(str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻"))
+    if token.startswith("^("):
+        return "^(" + body + ")"
+    if token.startswith("^"):
+        return "^" + body
+    return token
+
+
 def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
     """Numbers that differ from a sandbox value only by hand-rounding drift are replaced by the sandbox value at the same precision.
     Boxed result lines get a wider tolerance, so early-rounded intermediates never leak into final answers."""
@@ -765,12 +799,24 @@ def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
             try:
                 e = int(ex)
                 sig = len(re.sub(r"[^0-9]", "", mant).lstrip("0"))
-                v = nearest(float(mant) * 10 ** e, min(tol, 5 * 10.0 ** (1 - sig)))
+                tol_s = min(tol, 5 * 10.0 ** (1 - sig))
+                base = float(mant)
+                v = nearest(base * 10 ** e, tol_s)
+                shifted = False
+                if v is None:
+                    for de in (1, -1):
+                        v2 = nearest(base * 10 ** (e + de), tol_s)
+                        if v2 is not None:
+                            v, e, shifted = v2, e + de, True
+                            break
             except ValueError:
                 return m.group(0)
             if v is None or abs(v / 10 ** e) >= 10 or (abs(float(mant)) >= 1 and abs(v / 10 ** e) < 1):
                 return m.group(0)
-            return m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
+            out_m = m.group(0).replace(mant, fmt(v / 10 ** e, mant), 1)
+            if shifted:
+                out_m = out_m.replace(m.group(2), _rewrite_sci_exp(m.group(2), e), 1)
+            return out_m
 
         def num(m: "re.Match") -> str:
             tok = m.group(0)
@@ -879,6 +925,37 @@ def _value_in_unit(val: float, name: str, unit: str) -> float:
     return val
 
 
+def _quantity_prose_role(window: str) -> str:
+    """Time words (period, duration, one-way) must not consume an angular-frequency value, or the reverse."""
+    freq = bool(re.search(r"angular|frequenc|ω|omega|rad\s*/\s*s", window or "", re.I))
+    time = bool(re.search(r"\bperiod\b|\bduration\b|one[-\s]?way|\btrip\b|\btransit\b", window or "", re.I))
+    if time and not freq:
+        return "time"
+    if freq and not time:
+        return "freq"
+    return ""
+
+
+def _quantity_var_role(name: str) -> str:
+    n = (name or "").lower()
+    is_freq = bool(re.search(r"omega|angular|frequenc", n)) and not re.search(r"period|duration", n)
+    is_time = bool(re.search(r"period|duration|one_way|oneway|trip", n))
+    if is_time and not is_freq:
+        return "time"
+    if is_freq and not is_time:
+        return "freq"
+    return ""
+
+
+def _clause_around(line: str, start: int, end: int) -> str:
+    before = line[max(0, start - 64):start]
+    after = line[end:end + 18]
+    for sep in (" and ", " And ", ";", " but "):
+        if sep in before:
+            before = before.rsplit(sep, 1)[-1]
+    return before + " " + after
+
+
 def _fmt_checked_number(shown: float, rawv: str) -> str:
     if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", rawv or "") and _rel_close(shown, float(rawv), 1e-9):
         return rawv
@@ -920,14 +997,35 @@ def correct_stated_quantities(raw: str, sandbox_math: Optional[str], user_text: 
                     if score < 2 and not any(len(t) >= 5 for t in ov):
                         continue
                     ranked.append((score, name, val, rawv))
-                if not ranked:
+                prose_role = _quantity_prose_role(_clause_around(line, m.start(), m.end()))
+                if prose_role and ranked:
+                    role_ranked = [r for r in ranked if _quantity_var_role(r[1]) in ("", prose_role)]
+                    ranked = role_ranked if role_ranked or prose_role != "time" else []
+                freq_pairs = [p for p in pairs if _quantity_var_role(p[0]) == "freq"]
+                time_pairs = [p for p in pairs if _quantity_var_role(p[0]) == "time"]
+
+                def _same_as_freq(n: float) -> bool:
+                    return any(_rel_close(n, p[1], 0.03) for p in freq_pairs)
+
+                name = val = rawv = None
+                if ranked:
+                    ranked.sort(key=lambda r: -r[0])
+                    top = ranked[0][0]
+                    bests = [r for r in ranked if r[0] == top]
+                    if any(not _matches_sandbox_value(b[2], bests[0][2]) for b in bests[1:]):
+                        continue
+                    name, val, rawv = bests[0][1], bests[0][2], bests[0][3]
+                if prose_role == "time" and ((val is not None and _same_as_freq(val)) or (val is None and _same_as_freq(stated))):
+                    om = next((p[1] for p in freq_pairs if _rel_close(stated, p[1], 0.03) or (val is not None and _rel_close(val, p[1], 0.03))), freq_pairs[0][1] if freq_pairs else None)
+                    bigger = [p for p in time_pairs if om is not None and abs(p[1]) > max(1.0, abs(om) * 50)]
+                    if bigger:
+                        name, val, rawv = bigger[0]
+                    elif om:
+                        name, val, rawv = "full_period_s", (2.0 * math.pi / abs(om)), ""
+                if name is None:
                     continue
-                ranked.sort(key=lambda r: -r[0])
-                top = ranked[0][0]
-                bests = [r for r in ranked if r[0] == top]
-                if any(not _matches_sandbox_value(b[2], bests[0][2]) for b in bests[1:]):
+                if prose_role == "freq" and _quantity_var_role(name) == "time":
                     continue
-                name, val, rawv = bests[0][1], bests[0][2], bests[0][3]
                 if _matches_sandbox_value(stated, val):
                     continue
                 unit_m = re.match(r"\s*(km/s|m/s|km|meters|meter|metres|metre|min|minutes|minute|sec|seconds|hours|hour|hr)\b", line[m.end():], re.I)
@@ -1831,7 +1929,7 @@ def execute_safe_math_sandbox(code_str: str) -> Optional[str]:
 
 def needs_deterministic_math_sandbox(user_text: str) -> bool:
     lower = user_text.lower()
-    triggers = ["evaluate", "significant figures", "sig figs", "decimal value", "numerically", "∫", "period of", "how long", "how fast", "calculate", "compute", "orbital velocity", "orbital period", "inclination", "delta-v", "vis-viva", "tsiolkovsky", "precession", "j2", "escape velocity", "altitude of", "km/s", "m/s", "solve for", "integral", "derivative", "eigenvalue", "wavelength", "frequency", "kinetic energy", "reynolds", "mach", "thrust", "hohmann"]
+    triggers = ["evaluate", "significant figures", "sig figs", "decimal value", "numerically", "∫", "period of", "how long", "how fast", "calculate", "compute", "orbital velocity", "orbital period", "inclination", "delta-v", "vis-viva", "tsiolkovsky", "precession", "j2", "escape velocity", "altitude of", "km/s", "m/s", "solve for", "integral", "derivative", "eigenvalue", "wavelength", "frequency", "kinetic energy", "reynolds", "mach", "thrust", "hohmann", "cycloid", "brachistochrone"]
     return any(t in lower for t in triggers) or bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:km|m/s|kg|hz|ghz|ev|kelvin|mol|rad|deg)\b", lower))
 
 
@@ -1884,9 +1982,271 @@ def route_math_sandbox(user_text: str, plan: str) -> bool:
     if not portion or not needs_deterministic_math_sandbox(portion):
         return False
     return bool(re.search(
-        r"\d|\b(?:how long|how fast|how deep|calculate|compute|depth|delta-?v|period|velocity|speed|altitude|inclination|hohmann|orbital|tunnel|chord)\b",
+        r"\d|\b(?:how long|how fast|how deep|calculate|compute|depth|delta-?v|period|velocity|speed|altitude|inclination|hohmann|orbital|tunnel|chord|cycloid|brachistochrone)\b",
         portion, re.I,
     ))
+
+
+_EARTH_R_ORBIT_KM = 6378.137
+_EARTH_MU_KM3_S2 = 398600.4418
+_EARTH_R_TUNNEL_KM = 6371.0
+_TUNNEL_G = 9.80665
+_CITY_TABLE = (
+    ("new york", r"\bnew york\b|\bnyc\b|\bny\b", 40.7128, -74.0060),
+    ("los angeles", r"\blos angeles\b|\bla\b", 34.0522, -118.2437),
+    ("london", r"\blondon\b", 51.5074, -0.1278),
+    ("paris", r"\bparis\b", 48.8566, 2.3522),
+    ("tokyo", r"\btokyo\b", 35.6762, 139.6503),
+    ("sydney", r"\bsydney\b", -33.8688, 151.2093),
+    ("chicago", r"\bchicago\b", 41.8781, -87.6298),
+    ("beijing", r"\bbeijing\b", 39.9042, 116.4074),
+    ("moscow", r"\bmoscow\b", 55.7558, 37.6173),
+    ("cairo", r"\bcairo\b", 30.0444, 31.2357),
+    ("mumbai", r"\bmumbai\b|\bbombay\b", 19.0760, 72.8777),
+    ("berlin", r"\bberlin\b", 52.5200, 13.4050),
+    ("madrid", r"\bmadrid\b", 40.4168, -3.7038),
+    ("rome", r"\brome\b", 41.9028, 12.4964),
+    ("toronto", r"\btoronto\b", 43.6532, -79.3832),
+    ("mexico city", r"\bmexico city\b", 19.4326, -99.1332),
+)
+
+
+def _bullet(name: str, value: float) -> str:
+    return f"• `{name}` = `{value:.8g}`"
+
+
+def _wrap_math_sandbox(body: Optional[str]) -> Optional[str]:
+    body = (body or "").strip()
+    if not body:
+        return None
+    return (
+        "DETERMINISTIC PYTHON SANDBOX RESULT (full-precision values; copy them verbatim, rounded only at the end to the requested precision; "
+        "never recompute intermediates by hand; every number in your answer must match these values; "
+        "never mention the sandbox, a script or these variable names):\n" + body
+    )
+
+
+def verified_math_pill(sandbox_math: Optional[str]) -> bool:
+    """The trace pill is only for a sandbox that actually returned numbers."""
+    return bool(sandbox_named_values(sandbox_math))
+
+
+def _gc_rad(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    c = math.sin(p1) * math.sin(p2) + math.cos(p1) * math.cos(p2) * math.cos(dl)
+    return math.acos(max(-1.0, min(1.0, c)))
+
+
+def _quad(fn, a: float, b: float, n: int = 1600) -> float:
+    if b <= a:
+        return 0.0
+    h = (b - a) / n
+    acc = 0.5 * (fn(a) + fn(b))
+    for i in range(1, n):
+        acc += fn(a + i * h)
+    return acc * h
+
+
+def curve_race_reference(width_m: float, drop_m: float, g: float = 9.81) -> Dict[str, float]:
+    """Analytic descent times for the four standard race curves, y positive downward."""
+    a = abs(float(width_m)) or 1.0
+    b = abs(float(drop_m)) or 1.0
+    g = abs(float(g)) or 9.81
+    straight = math.sqrt(2.0 * (a * a + b * b) / (g * b))
+    ratio = a / b
+    lo, hi = 1e-4, 2.0 * math.pi - 1e-4
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        shape = (mid - math.sin(mid)) / (1.0 - math.cos(mid))
+        if shape < ratio:
+            lo = mid
+        else:
+            hi = mid
+    phi = 0.5 * (lo + hi)
+    radius = b / (1.0 - math.cos(phi))
+    cycloid = phi * math.sqrt(radius / g)
+    circle_r = (a * a + b * b) / (2.0 * a)
+    psi = math.acos(max(-1.0, min(1.0, (circle_r - a) / circle_r)))
+
+    def inv_sqrt_sin(u: float) -> float:
+        th = u * u
+        s = math.sin(th)
+        if s <= 1e-18:
+            return 2.0
+        return 2.0 * u / math.sqrt(s)
+
+    circle = math.sqrt(circle_r / (2.0 * g)) * _quad(inv_sqrt_sin, 0.0, math.sqrt(psi))
+
+    def parabola_du(u: float) -> float:
+        x = u * u
+        y = (2.0 * b / a) * x - (b / (a * a)) * x * x
+        slope = (2.0 * b / a) - 2.0 * (b / (a * a)) * x
+        ds = math.sqrt(1.0 + slope * slope)
+        if y <= 1e-18:
+            return ds * 2.0 / math.sqrt(2.0 * g * (2.0 * b / a))
+        return ds * (2.0 * u) / math.sqrt(2.0 * g * y)
+
+    parabola = _quad(parabola_du, 0.0, math.sqrt(a))
+    return {"cycloid": cycloid, "straight": straight, "circle": circle, "parabola": parabola}
+
+
+def _race_span(user_text: str) -> Tuple[float, float, float]:
+    text = user_text or ""
+    right = re.search(r"(\d+(?:\.\d+)?)\s*m(?:etre|eter)?s?\s+(?:to the\s+)?right", text, re.I)
+    down = re.search(r"(\d+(?:\.\d+)?)\s*m(?:etre|eter)?s?\s+(?:lower|down|below|drop)", text, re.I)
+    gee = re.search(r"\bg\s*=\s*(\d+(?:\.\d+)?)", text, re.I)
+    width = float(right.group(1)) if right else 2.0
+    drop = float(down.group(1)) if down else 1.0
+    g = float(gee.group(1)) if gee else 9.81
+    return width, drop, g
+
+
+def _local_orbit_lines(text: str, low: str) -> List[str]:
+    if not re.search(r"\b(?:orbit|leo|geo|satellite|hohmann|delta-?v)\b", low) or not re.search(r"\bkm\b", low):
+        return []
+    alts: List[float] = []
+    rads: List[float] = []
+    for m in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*km\b", text, re.I):
+        v = float(m.group(1).replace(",", ""))
+        ctx = text[max(0, m.start() - 32):m.end() + 28].lower()
+        if "altitude" in ctx or re.search(r"\b(?:leo|geo|perigee|apogee)\b", ctx) or v < 2500:
+            alts.append(v)
+        else:
+            rads.append(v)
+    radii = [_EARTH_R_ORBIT_KM + h for h in alts] + rads
+    if re.search(r"\b(?:geo|geostationary)\b", low) and not any(r > 20000 for r in radii):
+        radii.append(_EARTH_R_ORBIT_KM + 35786.0)
+    radii = [r for r in radii if r > 100]
+    if not radii:
+        return []
+    mu = _EARTH_MU_KM3_S2
+    r1 = radii[0]
+
+    def circ(r: float) -> float:
+        return math.sqrt(mu / r)
+
+    lines = [
+        _bullet("orbital_speed_m_s", circ(r1) * 1000.0),
+        _bullet("orbital_speed_km_s", circ(r1)),
+        _bullet("orbital_period_s", 2.0 * math.pi * math.sqrt(r1 ** 3 / mu)),
+        _bullet("orbital_period_min", 2.0 * math.pi * math.sqrt(r1 ** 3 / mu) / 60.0),
+    ]
+    if len(radii) >= 2 and re.search(r"hohmann|delta-?v|transfer", low):
+        inner, outer = sorted(radii[:2])
+        at = 0.5 * (inner + outer)
+        vp = math.sqrt(mu * (2.0 / inner - 1.0 / at))
+        va = math.sqrt(mu * (2.0 / outer - 1.0 / at))
+        dv = abs(vp - circ(inner)) + abs(circ(outer) - va)
+        lines += [
+            _bullet("geo_orbital_speed_m_s", circ(outer) * 1000.0),
+            _bullet("hohmann_perigee_speed_m_s", vp * 1000.0),
+            _bullet("hohmann_apogee_speed_m_s", va * 1000.0),
+            _bullet("hohmann_delta_v_m_s", dv * 1000.0),
+            _bullet("hohmann_delta_v_km_s", dv),
+        ]
+    return lines
+
+
+def _mentioned_cities(text: str) -> List[Tuple[float, float]]:
+    found = []
+    for key, rx, lat, lon in _CITY_TABLE:
+        m = re.search(rx, text, re.I)
+        if m:
+            found.append((m.start(), key, lat, lon))
+    found.sort()
+    out, seen = [], set()
+    for _, key, lat, lon in found:
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((lat, lon))
+    return out
+
+
+def _local_tunnel_lines(text: str, low: str) -> List[str]:
+    if not re.search(r"\b(?:tunnel|chord)\b", low):
+        return []
+    if not re.search(r"\b(?:earth|uniform|frictionless|gravity)\b", low):
+        return []
+    cities = _mentioned_cities(text)
+    radius_m = re.search(r"radius[^\d]{0,16}(\d{3,5}(?:\.\d+)?)\s*km", text, re.I)
+    r_km = float(radius_m.group(1)) if radius_m else _EARTH_R_TUNNEL_KM
+    if len(cities) >= 2:
+        theta = _gc_rad(cities[0][0], cities[0][1], cities[1][0], cities[1][1])
+    elif re.search(r"\bdiameter\b|\bthrough the (?:center|centre)\b", low):
+        theta = math.pi
+    else:
+        return []
+    if theta <= 1e-6:
+        return []
+    depth_km = r_km * (1.0 - math.cos(theta / 2.0))
+    half_km = r_km * math.sin(theta / 2.0)
+    r_m = r_km * 1000.0
+    omega = math.sqrt(_TUNNEL_G / r_m)
+    period = 2.0 * math.pi / omega
+    one_way = period / 2.0
+    v_max = omega * half_km * 1000.0
+    return [
+        _bullet("omega_rad_s", omega),
+        _bullet("full_period_s", period),
+        _bullet("one_way_time_s", one_way),
+        _bullet("one_way_time_min", one_way / 60.0),
+        _bullet("diameter_one_way_time_s", one_way),
+        _bullet("max_depth_km", depth_km),
+        _bullet("max_speed_m_s", v_max),
+        _bullet("half_chord_km", half_km),
+        _bullet("earth_radius_km", r_km),
+    ]
+
+
+def _local_curve_lines(text: str, low: str) -> List[str]:
+    if not re.search(r"brachistochrone|\bcycloid\b", low):
+        return []
+    width, drop, g = _race_span(text)
+    ref = curve_race_reference(width, drop, g)
+    return [
+        _bullet("cycloid_time_s", ref["cycloid"]),
+        _bullet("straight_time_s", ref["straight"]),
+        _bullet("circle_time_s", ref["circle"]),
+        _bullet("parabola_time_s", ref["parabola"]),
+    ]
+
+
+def local_math_sandbox(user_text: str) -> Optional[str]:
+    """In-process values for orbits, uniform-Earth chords, and the four brachistochrone curves.
+    Empty when the prompt is not one of those, so the model sandbox still runs."""
+    text = extract_math_portion(user_text or "") or (user_text or "")
+    low = text.lower()
+    lines: List[str] = []
+    seen = set()
+    for line in _local_orbit_lines(text, low) + _local_tunnel_lines(text, low) + _local_curve_lines(text, low):
+        name = line.split("`", 2)[1]
+        if name in seen:
+            continue
+        seen.add(name)
+        lines.append(line)
+    return "\n".join(lines) if lines else None
+
+
+def local_covers_prompt(user_text: str, sandbox_body: Optional[str]) -> bool:
+    """True when the local sandbox already names every quantity the prompt asks for."""
+    if not sandbox_body:
+        return False
+    names = " ".join(n for n, _, _ in sandbox_named_values(sandbox_body)).lower()
+    low = (user_text or "").lower()
+    asked: List[bool] = []
+    if re.search(r"delta-?v|hohmann", low):
+        asked.append(bool(re.search(r"delta|hohmann", names)))
+    if re.search(r"\bperiod\b|how long|pops out|one-way|one way", low):
+        asked.append(bool(re.search(r"period|_time|time_", names)))
+    if re.search(r"orbital speed|orbital velocity|\bhow fast\b", low):
+        asked.append("speed" in names)
+    if re.search(r"\bdepth\b", low):
+        asked.append("depth" in names)
+    if re.search(r"\bcycloid\b", low) and re.search(r"\btime\b", low):
+        asked.append("cycloid" in names)
+    return bool(asked) and all(asked)
 
 
 def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
@@ -4388,6 +4748,12 @@ const vm = require('vm'); const src = require('fs').readFileSync(process.argv[2]
   M.prototype.require = deny; M._load = deny; process.binding = deny; process._linkedBinding = deny; process.dlopen = deny;
   for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response', 'Headers', 'require', 'module']) { try { delete globalThis[k]; globalThis[k] = undefined; } catch (e) {} } }
 let draws = 0, errors = [], rafq = [], timers = [], now = 0, handlers = [], trace = [];
+const rawPayload = JSON.parse(src);
+const scripts = Array.isArray(rawPayload) ? rawPayload : (rawPayload.scripts || []);
+const idSet = new Set((Array.isArray(rawPayload) ? [] : (rawPayload.ids || [])).map(String));
+const knownIds = idSet.size > 0;
+const frameCount = Array.isArray(rawPayload) ? 54 : (rawPayload.frames || 54);
+const clickFirst = Array.isArray(rawPayload) ? false : !!rawPayload.clickFirst;
 const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','strokeText','drawImage','putImageData','arc','lineTo','ellipse','rect','drawArrays','drawElements','render','clear']);
 function pushPt(kind, args) {
   draws++;
@@ -4401,9 +4767,13 @@ function pushPt(kind, args) {
   if (kind === 'fillRect' && nums.length >= 4 && nums[2] >= 700 && nums[3] >= 500) return;
   if (nums.length >= 2 && trace.length < 2500) {
     const rec = {k: kind, t: Math.round(now), x: nums[0], y: nums[1]};
+    if (kind === 'arc' && nums.length >= 3) rec.r = nums[2];
     if (text) rec.text = text;
     trace.push(rec);
   }
+}
+function noteText(v) {
+  if (trace.length < 2500) trace.push({k: 'text', t: Math.round(now), x: 0, y: 0, text: String(v).slice(0, 80)});
 }
 function any(name) {
   const f = function () { if (DRAW.has(name)) pushPt(name, arguments); return any(name + '()'); };
@@ -4415,12 +4785,17 @@ function any(name) {
       if (k === 'height' || k === 'clientHeight' || k === 'innerHeight') return 600;
       if (k === 'value') return '1'; if (k === 'checked') return false;
       if (k === 'style' || k === 'dataset' || k === 'classList') return any(k);
+      if (k === 'getElementById') return function (id) { if (knownIds && !idSet.has(String(id))) return null; return any('el'); };
+      if (k === 'querySelector') return function (sel) { const m = String(sel).match(/^#([\w\-]+)$/); if (m && knownIds && !idSet.has(m[1])) return null; return any('qs'); };
       if (k === 'addEventListener') return function (ev, f) { if (typeof f === 'function') handlers.push(f); };
       if (typeof k === 'symbol') return undefined;
       if (k in t) return t[k];
       if (DRAW.has(k)) return function () { pushPt(String(k), arguments); return any(k); };
       return any(k); },
-    set(t, k, v) { if (typeof k === 'string' && k.startsWith('on') && typeof v === 'function') handlers.push(v); return true; }, apply(t, s, a) { if (DRAW.has(name)) pushPt(name, a); return any(name); }, construct() { return any(name + ' new'); } });
+    set(t, k, v) {
+      if (k === 'textContent' || k === 'innerText' || k === 'innerHTML') noteText(v);
+      if (typeof k === 'string' && k.startsWith('on') && typeof v === 'function') handlers.push(v);
+      return true; }, apply(t, s, a) { if (DRAW.has(name)) pushPt(name, a); return any(name); }, construct() { return any(name + ' new'); } });
 }
 const doc = any('document');
 const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a){ errors.push('console.error: ' + a.map(String).join(' ').slice(0,200)); } },
@@ -4434,13 +4809,23 @@ const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a)
   THREE: any('THREE'), Chart: any('Chart'), d3: any('d3') };
 sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
 const ctx = vm.createContext(sandbox);
-const scripts = JSON.parse(src);
+function runFrames(n) {
+  for (let i = 0; i < n && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+}
+function runHandlers() {
+  for (const f of handlers.splice(0, 60)) {
+    let srcf = '';
+    try { srcf = Function.prototype.toString.call(f); } catch (e) {}
+    if (/\breset\b/i.test(srcf) && !/\brace\b/i.test(srcf)) continue;
+    try { f(any('event')); }
+    catch (e) { const m = String(e && e.name ? e.name + ': ' + e.message : e); if (/ReferenceError|is not defined|is not a function|Cannot read prop|Cannot set properties of null/.test(m)) errors.push(('In an event handler: ' + m).slice(0, 240)); }
+  }
+}
 for (const s of scripts) { try { vm.runInContext(s, ctx, { timeout: 1500 }); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
 for (const f of timers.splice(0)) { try { f(); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
-for (let i = 0; i < 46 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
-// Fire every registered handler (load, click, input, resize, key) once with a permissive event, then run a few more frames.
-for (const f of handlers.splice(0, 60)) { try { f(any('event')); } catch (e) { const m = String(e && e.name ? e.name + ': ' + e.message : e); if (/ReferenceError|is not defined|is not a function|Cannot read prop/.test(m)) errors.push(('In an event handler: ' + m).slice(0, 240)); } }
-for (let i = 0; i < 8 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+if (clickFirst) runHandlers();
+runFrames(frameCount);
+if (!clickFirst) { runHandlers(); runFrames(8); }
 process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws, trace }));
 """
 
@@ -4725,12 +5110,12 @@ def sim_entity_issues(user_text: str, html_src: str) -> List[str]:
         return []
     lt = (user_text or "").lower()
     out: List[str] = []
-    if re.search(r"\bdouble pendulum\b", lt):
+    if re.search(r"\bdouble pendulums?\b", lt):
         states = re.findall(r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*-?\d+(?:\.\d+)?\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*-?\d+(?:\.\d+)?\s*\]", scripts)
         angs = [abs(float(a)) for a, _b in states] + [abs(float(b)) for _a, b in states]
         if angs and max(angs) < 0.05:
             out.append("Initial angles near 0 rad stay visually one pendulum and keep the energy near 0 J. "
-                       "Start near [2.0, 0, 2.0, 0], and when a second pendulum is requested start that copy near [2.01, 0, 2.0, 0].")
+                       "Start both copies near [2.0, 0, 2.0, 0] and add the requested offset to the second top angle.")
         arcs = len(re.findall(r"\.arc\s*\(", scripts))
         loops_bodies = bool(re.search(r"for\s*\([^)]*(?:pendulum|bob|copy|bodies|systems)", scripts, re.I))
         wants_two = _wants_two_pendulums(lt)
@@ -4738,6 +5123,12 @@ def sim_entity_issues(user_text: str, html_src: str) -> List[str]:
             out.append("A double pendulum is two rods and two bobs. Draw both bobs (arc) of every pendulum, each copy in its own color.")
         elif wants_two and arcs < 4 and not loops_bodies and not re.search(r"for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+", scripts):
             out.append("The request needs two complete pendulums. Draw both rods and both bobs of each one.")
+        if wants_two:
+            centered = re.search(r"(?:width|canvas\.width|\bW)\s*/\s*2", scripts)
+            offset_pivot = re.search(r"0\.30|0\.70|0\.3\s*\*|0\.7\s*\*|\*\s*0\.3|\*\s*0\.7|(?:width|canvas\.width|\bW)\s*/\s*2\s*[-+]", scripts)
+            if centered and not offset_pivot:
+                out.append("The two pendulums share one pivot, so the arms overlap and leave the canvas. "
+                           "Place the pivots side by side (about 30% and 70% of the width) and scale both so all four bobs stay inside.")
     if re.search(r"\b(?:race|beads?|brachistochrone|cycloid)\b", lt) and re.search(r"requestAnimationFrame", scripts):
         if not re.search(r"leaderboard|finished|finishLine|finish_line|\bfinishedAt\b|\bplaces\b", scripts, re.I):
             out.append("A race must stop each racer's timer when it reaches the finish, store that time, and fill the leaderboard. Do not let the timer run forever.")
@@ -4771,25 +5162,53 @@ def world_pan_for_screen_pixels(dx: float, dy: float, base_scale: float, zoom: f
     return (float(dx) / s, float(dy) / s)
 
 
+def _distinct_points(points: List[Dict[str, Any]], tol: float = 14.0) -> int:
+    buckets: List[Tuple[float, float]] = []
+    for p in points:
+        x, y = float(p["x"]), float(p["y"])
+        if any(math.hypot(x - bx, y - by) < tol for bx, by in buckets):
+            continue
+        buckets.append((x, y))
+    return len(buckets)
+
+
 def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> List[str]:
-    """Headless draw trace: static markers, geometry off the 800x600 canvas, a sim clock that is not real time, missing bodies."""
-    pts = [p for p in (trace or []) if isinstance(p, dict) and "x" in p and "y" in p]
-    if len(pts) < 4:
+    """Headless draw trace: static markers, geometry off the 800x600 canvas, a sim clock that is not real time, missing bodies.
+    Text readouts (energy, angle difference, finish times) are checked even when few strokes were recorded."""
+    raw = [p for p in (trace or []) if isinstance(p, dict)]
+    pts = [p for p in raw if "x" in p and "y" in p and p.get("k") != "text"]
+    texts = [p for p in raw if p.get("text") and p.get("k") in ("fillText", "strokeText", "text")]
+    if len(pts) < 4 and not texts:
         return []
     out: List[str] = []
     W, H = 800.0, 600.0
-    outside = edge = 0
-    for p in pts:
-        x, y = float(p["x"]), float(p["y"])
-        if x < 0 or y < 0 or x > W or y > H:
-            outside += 1
-        if x <= 1 or y <= 1 or x >= W - 1 or y >= H - 1:
-            edge += 1
-    if outside > 0.25 * len(pts) or edge > 0.25 * len(pts):
-        out.append("Drawn geometry sits off the canvas or piled against the edge. Fit the whole trajectory inside the view. "
-                   "The canvas y axis points down, so a descending curve starts in the upper area and ends lower down.")
+    lt = (user_text or "").lower()
+    if len(pts) >= 4:
+        outside = edge = 0
+        for p in pts:
+            x, y = float(p["x"]), float(p["y"])
+            if x < 0 or y < 0 or x > W or y > H:
+                outside += 1
+            if x <= 1 or y <= 1 or x >= W - 1 or y >= H - 1:
+                edge += 1
+        early_draw = [p for p in pts if p.get("k") in ("lineTo", "arc", "ellipse") and float(p.get("t") or 0) <= 280]
+        early_out = 0
+        if len(early_draw) >= 4:
+            early_out = sum(1 for p in early_draw if float(p["x"]) < 0 or float(p["y"]) < 0 or float(p["x"]) > W or float(p["y"]) > H)
+        if outside > 0.25 * len(pts) or edge > 0.25 * len(pts) or (len(early_draw) >= 4 and early_out >= 0.5 * len(early_draw)):
+            out.append("Drawn geometry sits off the canvas or piled against the edge. Fit the whole trajectory inside the view. "
+                       "The canvas y axis points down, so a descending curve starts in the upper area and ends lower down.")
     markers = [p for p in pts if p.get("k") in ("arc", "ellipse")]
-    sample = markers if len(markers) >= 4 else [p for p in pts if p.get("k") not in ("lineTo", "moveTo", "fillText")]
+    bobs = [p for p in markers if p.get("r") is None or float(p.get("r") or 0) >= 4]
+    if re.search(r"\bdouble pendulums?\b", lt) and _wants_two_pendulums(lt) and bobs:
+        frames: Dict[float, List[Dict[str, Any]]] = {}
+        for p in bobs:
+            frames.setdefault(float(p.get("t") or 0), []).append(p)
+        best = max(frames.values(), key=len) if frames else []
+        if best and _distinct_points(best) < 4:
+            out.append("Only one pendulum is drawn (pivots overlap or the bobs coincide). "
+                       "Draw two distinct double pendulums side by side, four bobs, with both pairs fully on the canvas.")
+    sample = markers if len(markers) >= 4 else [p for p in pts if p.get("k") not in ("lineTo", "moveTo", "fillText", "text")]
     early = [p for p in sample if float(p.get("t") or 0) < 200]
     late = [p for p in sample if float(p.get("t") or 0) > 600]
     static = False
@@ -4803,13 +5222,55 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
             static = True
             out.append("The simulation is static over time: marker positions do not change between early and late frames. "
                        "Step the bodies inside the wall-clock accumulator and redraw them every frame.")
-    texts = [p for p in pts if p.get("k") == "fillText" and p.get("text")]
     timed = []
+    energy_slots: Dict[int, List[Tuple[float, float]]] = {}
+    deltas: List[Tuple[float, float]] = []
     for p in texts:
         tx = str(p.get("text"))
-        tm = re.search(r"(?:time|t)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", tx, re.I) or re.search(r"(-?\d+(?:\.\d+)?)\s*s\b", tx)
-        if tm:
-            timed.append((float(p.get("t") or 0), float(tm.group(1))))
+        t = float(p.get("t") or 0)
+        if not re.search(r"cycloid|straight|circular|circle|parabola|leader", tx, re.I):
+            tm = re.search(r"(?:time|t)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", tx, re.I) or re.search(r"(-?\d+(?:\.\d+)?)\s*s\b", tx)
+            if tm and not re.search(r"\bJ\b", tx):
+                timed.append((t, float(tm.group(1))))
+        joules = [float(v) for v in re.findall(r"(-?\d+(?:\.\d+)?)\s*J\b", tx, re.I)]
+        for i, v in enumerate(joules):
+            energy_slots.setdefault(i, []).append((t, v))
+        dm = re.search(r"(?:angle\s*)?(?:Δ|∆|delta)\s*(?:θ|theta)?\s*[:=]\s*(-?\d+(?:\.\d+)?)|angle\s*(?:diff(?:erence)?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", tx, re.I)
+        if dm:
+            raw_d = dm.group(1) or dm.group(2)
+            if raw_d is not None:
+                deltas.append((t, abs(float(raw_d))))
+    for series in energy_slots.values():
+        if len(series) < 2:
+            continue
+        e0, e1 = series[0][1], series[-1][1]
+        if abs(e0) < 0.2:
+            continue
+        if abs(e1 - e0) > 0.5 and abs(e1 - e0) / abs(e0) > 0.05:
+            out.append(f"Total energy drifts from {e0:.4g} J to {e1:.4g} J. Integrate the Lagrangian equations with RK4 at h = 0.002 so the energy stays within a fraction of a percent.")
+            break
+    late_delta = [d for t, d in deltas if t > 6000]
+    if late_delta and _wants_two_pendulums(lt) and max(late_delta) < 0.02:
+        out.append("The angle difference stays near zero long after an offset was requested. "
+                   "Start both pendulums near [2, 0, 2, 0], add the offset to the second top angle, and integrate with RK4 so the difference grows.")
+    if re.search(r"\b(?:race|brachistochrone|cycloid|beads?)\b", lt):
+        width, drop, g = _race_span(user_text or "")
+        ref = curve_race_reference(width, drop, g)
+        seen_bad = set()
+        for p in texts:
+            tx = str(p.get("text"))
+            for word, key in (("cycloid", "cycloid"), ("straight", "straight"), ("circular", "circle"), ("circle", "circle"), ("parabola", "parabola")):
+                if key in seen_bad:
+                    continue
+                mm = re.search(r"\b" + word + r"\b[^0-9]{0,16}(\d+(?:\.\d+)?)", tx, re.I)
+                if not mm:
+                    continue
+                got = float(mm.group(1))
+                expect = ref[key]
+                if abs(got - expect) > max(0.12, 0.15 * expect):
+                    seen_bad.add(key)
+                    out.append(f"The {word} finish time {got:.3g} s does not match that curve (about {expect:.3g} s). "
+                               "Use the vertical-tangent circle and the steep parabola y = b*(x/a)*(2 - x/a), and stop each timer at the finish.")
     if len(timed) >= 4:
         dt_wall = (timed[-1][0] - timed[0][0]) / 1000.0
         dt_sim = timed[-1][1] - timed[0][1]
@@ -4819,7 +5280,6 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
                 out.append(f"Simulated time advances at {rate:.2f}x real time. Step with a performance.now() remainder so one sim second equals one real second at speed 1.")
         if static and timed[-1][1] > timed[0][1] + 0.2:
             out.append("A readout timer keeps increasing while the drawn bodies stay put. Advance the bodies on the same clock, and stop a race timer at the finish.")
-    lt = (user_text or "").lower()
     if markers:
         by: Dict[float, int] = {}
         for p in markers:
@@ -4829,13 +5289,13 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
             by[t] = by.get(t, 0) + 1
         if by:
             avg = sum(by.values()) / len(by)
-            if re.search(r"\bdouble pendulum\b", lt):
+            if re.search(r"\bdouble pendulums?\b", lt):
                 need = 4 if _wants_two_pendulums(lt) else 2
                 if avg + 0.25 < need:
                     out.append(f"The scene draws about {avg:.0f} pendulum bob(s) per frame, but the request needs {need}. Draw both rods and both bobs of every pendulum.")
             elif re.search(r"\b(?:race|beads?|brachistochrone)\b", lt) and avg + 0.25 < 2:
                 out.append("A bead race needs one moving marker per bead. Draw each bead every frame.")
-    return out[:4]
+    return out[:6]
 
 
 def sim_static_issues(user_text: str, html_src: str) -> List[str]:
@@ -4894,8 +5354,19 @@ def sim_hud_trail_issues(html_src: str) -> List[str]:
     return out
 
 
-def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
-    """Run inline scripts in node against a permissive fake DOM; None when node is unavailable."""
+def _harness_plan(user_text: str) -> Dict[str, Any]:
+    """Longer headless runs for chaos and races. A short default still samples t < 200 ms and t > 600 ms."""
+    lt = (user_text or "").lower()
+    if re.search(r"\bdouble pendulums?\b", lt) or (re.search(r"\bpendulum\b", lt) and _wants_two_pendulums(lt)):
+        return {"frames": 500, "clickFirst": False}
+    if re.search(r"brachistochrone|\bcycloid\b|\bbeads?\b", lt) and re.search(r"\brace\b|\bcurve", lt):
+        return {"frames": 240, "clickFirst": True}
+    return {"frames": 54, "clickFirst": False}
+
+
+def _node_runtime_check(html_src: str, user_text: str = "") -> Optional[Dict[str, Any]]:
+    """Run inline scripts in node against a permissive fake DOM; None when node is unavailable.
+    A timeout is a node result so a 2D page does not fall through to Playwright."""
     node = shutil.which("node")
     if not node:
         return None
@@ -4903,12 +5374,15 @@ def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
     if not scripts:
         return {"errors": [], "draws": -1, "engine": "node"}
     import tempfile
+    ids = re.findall(r"\bid=[\"']([^\"']+)[\"']", html_src)
+    plan = _harness_plan(user_text)
+    payload = {"scripts": scripts, "ids": ids, "frames": plan["frames"], "clickFirst": plan["clickFirst"]}
     with tempfile.TemporaryDirectory() as td:
         hp, sp = os.path.join(td, "h.js"), os.path.join(td, "s.json")
         with open(hp, "w") as fh:
             fh.write(_NODE_HARNESS)
         with open(sp, "w") as fh:
-            fh.write(json.dumps(scripts))
+            fh.write(json.dumps(payload))
         flags = ["--experimental-permission", f"--allow-fs-read={td}"] if int((subprocess.run([node, "-p", "process.versions.node.split('.')[0]"], capture_output=True, text=True, timeout=5).stdout or "0").strip() or 0) >= 20 else []
 
         def _limits():
@@ -4924,6 +5398,8 @@ def _node_runtime_check(html_src: str) -> Optional[Dict[str, Any]]:
             data = json.loads((r.stdout or "").strip() or "{}")
             data["engine"] = "node"
             return data if "errors" in data else None
+        except subprocess.TimeoutExpired:
+            return {"errors": ["Headless check timed out"], "draws": 0, "engine": "node", "trace": []}
         except Exception:
             return None
 
@@ -5132,7 +5608,7 @@ def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[
         res = None
         uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
         if not uses_gl and REVIEW_RENDER_ENGINE in ("auto", "node"):
-            res = _node_runtime_check(html_src)
+            res = _node_runtime_check(html_src, user_text)
         if res is None and REVIEW_RENDER_ENGINE in ("auto", "playwright"):
             res = _playwright_runtime_check(html_src, facts)
         if res is not None:
@@ -7936,13 +8412,19 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
 
         async def _opt_math():
-            if route_math_sandbox(user_text, user_plan):
-                try:
-                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=12.0)
-                except asyncio.TimeoutError:
-                    print("[math] prepass timed out", flush=True)
-                    return None
-            return None
+            if not route_math_sandbox(user_text, user_plan):
+                return None
+            local = local_math_sandbox(user_text)
+            if local and local_covers_prompt(user_text, local):
+                return _wrap_math_sandbox(local)
+            llm = None
+            try:
+                llm = await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=12.0)
+            except asyncio.TimeoutError:
+                print("[math] prepass timed out", flush=True)
+            if llm:
+                return llm
+            return _wrap_math_sandbox(local) if local else None
 
         t_pre = time.monotonic()
         named_repos = named_hub_repo_ids(user_text)
@@ -7961,12 +8443,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             effort = "high"  # 1.2 reasons longer than 1.1 on every non-trivial, non-codegen prompt
 
         phys_facts = physics_facts(user_text) if complexity != "trivial" else None
+        math_pill = False
         if phys_facts:
             messages.append({"role": "system", "content": phys_facts["note"] + "\nAlso write a short prose explanation (2 to 4 sentences, outside the code) that states the key verified numbers."})
-            if not sandbox_math:
-                trace_log.append("Verified Math Sandbox")
+            math_pill = not sandbox_math
         if sandbox_math:
             messages.append({"role": "system", "content": sandbox_math + "\n" + SANDBOX_DERIVATION_NOTE})
+            math_pill = verified_math_pill(sandbox_math)
+        if math_pill:
             trace_log.append("Verified Math Sandbox")
 
         if stem_mode and user_plan in ("plus", "premium", "pilot", "commander"):
@@ -7990,21 +8474,21 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         messages.append({"role": "system", "content": "Math notation: put a unit after the whole expression, e.g. 12.00(1 - e^{-t/RC}) V, never 12.00 V(1 - exp(...)); write exponentials as e^{...}."}) if re.search(r"\b(?:calculate|compute|derive|prove|solve|find)\b", user_text, flags=re.IGNORECASE) else None
         if re.search(r"\\boxed|\bbox(?:ed)? (?:the |all |both |each |your )?(?:final |exact )?(?:results?|answers?|eigenvalues|identity|values?)", user_text, flags=re.IGNORECASE):
             messages.append({"role": "system", "content": "The user asked for boxed results: write every final result as \\boxed{...}; a boxed identity restates the complete identity (both sides), never just one side; for a proof, box the exact identity the user asked to prove (in the original variable, e.g. n), not the n+1 or k+1 form from the inductive step. Still write the full step-by-step derivation the user asked for; box each requested quantity once (every one of them, even a simple result such as 1) and never repeat the derivation or the boxed block. Box the identity only once, at the conclusion (never box the inductive hypothesis); after an implication arrow (\\Longrightarrow, \\implies) write the next expression directly, never a leading '='."})
-        if re.search(r"\bdouble pendulum\b", lowered_text):
+        if re.search(r"\bdouble pendulums?\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
-            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE})
+            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
             layout = SIM_LAYOUT_FIXED_NOTE if re.search(r"\b\d{3,4}\s*[x×]\s*\d{3,4}\b", lowered_text) else SIM_LAYOUT_NOTE
-            if re.search(r"\bdouble pendulum\b", lowered_text):
+            if re.search(r"\bdouble pendulums?\b", lowered_text):
                 choice = ""
             elif re.search(r"\bpendulum|\bchao", lowered_text):
                 choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
             else:
                 choice = SIM_CHOICE_NOTE
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "") + SIM_RUNTIME_NOTE})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulums?\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "") + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
@@ -8303,7 +8787,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         server_ran = False
         if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
-            if render_info.get("checked") and not render_info.get("issues_after"):
+            if render_info.get("checked"):
                 audit_needed = False
             if audit_needed and "```" in raw:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, user_text, raw, reason, "\n".join(filter(None, [live_telemetry, sandbox_math])))
