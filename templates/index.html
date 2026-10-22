@@ -1504,8 +1504,8 @@ window.previewHtmlArtifact = function(btn) {
 
     function renderParenSubscripts(seg) {
       return seg
-        .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff][\w\u0370-\u03ff\u2080-\u209c]{0,8})_\(\s*([^()\n<]{1,48}?)\s*\)/g, "$1$2<sub>$3</sub>")
-        .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff]{1,2})_([A-Za-z0-9]{1,4})(?![\w(])/g, "$1$2<sub>$3</sub>");
+        .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff\u2113][\w\u0370-\u03ff\u2080-\u209c\u2113]{0,8})_\(\s*([^()\n<]{1,48}?)\s*\)/g, "$1$2<sub>$3</sub>")
+        .replace(/(^|[^\w])([A-Za-z\u0370-\u03ff\u2113]{1,2})_([A-Za-z0-9]{1,4})(?![\w(])/g, "$1$2<sub>$3</sub>");
     }
     function formatLinksAndMarkdown(text, isUser) {
       if (!text) return "";
