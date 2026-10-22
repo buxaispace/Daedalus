@@ -442,6 +442,9 @@ def served_version(plan: str, requested_model: Optional[str]) -> str:
     slug = normalize_model_slug(requested_model)
     if slug in AGENT_VERSION_BY_SLUG:
         return AGENT_VERSION_BY_SLUG[slug]
+    plan_l = (plan or "free").lower()
+    if not slug and plan_l in AGENT_PLAN_CONFIG:
+        return AGENT_VERSION_BY_SLUG[AGENT_PLAN_CONFIG[plan_l]["slug"]]
     if resolve_model_for_user(plan, requested_model) == MODEL_FREE:
         return "1.0"
     if (plan or "free").lower() == "plus":
