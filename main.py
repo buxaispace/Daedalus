@@ -249,6 +249,14 @@ OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "z-ai/glm-5.3-flash")
 OPENROUTER_PROVIDER = {"sort": "throughput", "max_price": {"prompt": 0.2, "completion": 0.6}, "allow_fallbacks": True, "data_collection": "deny"}
 _OR_COOLDOWN_UNTIL = [0.0]
 HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
+# 1.1 and 1.2 never answer from a smaller model: only Groq 120B and the OpenRouter model (OPENROUTER_MODEL_12) are allowed.
+STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier", default="")
+STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
+BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
+
+
+class DaedalusBusy(RuntimeError):
+    pass
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
@@ -1135,10 +1143,49 @@ def call_openrouter_text(version: str, messages: List[dict], temperature: float,
     return out, {"prompt_tokens": int(usage.get("prompt_tokens") or 0), "completion_tokens": int(usage.get("completion_tokens") or 0)}
 
 
+def _strict_groq_120b(msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> Optional[str]:
+    """Groq 120B only: one pass over the keys, a brief wait for a cooling key, then one retry. None when it stays unavailable."""
+    for attempt in range(2):
+        try:
+            out = _call_llm_cascade(MODEL_PAID, msgs, temp, mt, False, eff, strict=True)
+            if out and out.strip():
+                return out
+        except Exception as e:
+            print(f"[strict] groq 120b attempt {attempt + 1} failed: {type(e).__name__}", flush=True)
+        if attempt == 0:
+            ready_at = min([_KEY_COOLDOWN_UNTIL.get((i, MODEL_PAID), 0.0) for i in range(len(groq_clients))] or [0.0])
+            time.sleep(min(3.0, max(0.5, ready_at - time.monotonic())))
+    return None
+
+
+def _strict_call(tier: str, msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> str:
+    """1.2: OpenRouter, then Groq 120B. 1.1: Groq 120B (with one brief retry), then OpenRouter. Raises DaedalusBusy when neither answers."""
+    order = ("openrouter", "groq") if tier == "1.2" else ("groq", "openrouter")
+    for prov in order:
+        _LLM_TL.model = None
+        out = call_openrouter(msgs, temp, mt, eff) if prov == "openrouter" else _strict_groq_120b(msgs, temp, mt, eff)
+        if out and out.strip():
+            if prov == "groq":
+                _LLM_TL.model = MODEL_PAID
+            return out
+    _LLM_TL.model = None
+    if STRICT_RAISE.get():
+        raise DaedalusBusy(BUSY_MESSAGE)
+    return ""  # a helper pass (repair, review, prepass) simply keeps the main answer when no full-size model is free
+
+
 def call_llm_with_failover(*args, **kwargs) -> str:
     _LLM_TL.model = None
     out = None
     model = kwargs.get("model", args[0] if args else "")
+    tier = STRICT_TIER.get()
+    if tier and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False) and ("120b" in (model or "") or "qwen" in (model or "")):
+        out = _strict_call(tier, kwargs.get("messages", args[1] if len(args) > 1 else []), kwargs.get("temperature", args[2] if len(args) > 2 else 0.2),
+                           kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000), kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None))
+        served = SERVED_MODELS.get()
+        if served is not None and _LLM_TL.model:
+            served.append(_LLM_TL.model)
+        return out
     if USE_OPENROUTER.get() and "120b" in (model or "") and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False):
         msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
         temp = kwargs.get("temperature", args[2] if len(args) > 2 else 0.2)
@@ -1155,7 +1202,7 @@ def call_llm_with_failover(*args, **kwargs) -> str:
 
 def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
-    vision_mode: bool = False, reasoning_effort: Optional[str] = None,
+    vision_mode: bool = False, reasoning_effort: Optional[str] = None, strict: bool = False,
 ) -> str:
     last_err = None
     n_clients = len(groq_clients)
@@ -1182,7 +1229,9 @@ def _call_llm_cascade(
         raise RuntimeError("Daedalus Vision is temporarily busy.")
 
     # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all Groq keys
-    if "120b" in model:
+    if strict:
+        model_cascade = [MODEL_PAID]
+    elif "120b" in model:
         model_cascade = list(GROQ_PRIMARY_FALLBACK_POOL)
         if HOLD_PRIMARY.get():
             model_cascade = [model, "wait", model] + model_cascade[1:]
@@ -2125,9 +2174,9 @@ def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
 
 
 def route_model_for_task(plan: str, requested_model: Optional[str], complexity: str) -> str:
-    """Trivial chit-chat always goes to the fast 20B model (separate quota pool); everything else honours the plan."""
+    """Trivial chit-chat on the fast model stays there. Daedalus 1.1 and 1.2 never drop to a smaller model."""
     p = _plan_tier(plan)
-    if complexity == "trivial":
+    if complexity == "trivial" and resolve_model_for_user(plan, requested_model) == MODEL_FREE:
         return MODEL_FREE
     if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
@@ -4174,7 +4223,8 @@ def lagrange_facts(user_text: str) -> Optional[Dict[str, Any]]:
             "For a 3D or canvas scene: use scaled units with separation = 100 units (multiply every dimensionless x, y above by 100, or every km value by 100/a, for bodies, markers and spacecraft alike), draw the primary with radius 6 units, the secondary 3 units, "
             "each L-point marker 2.5 units with its label, and a dropped spacecraft 2 units (never true-scale radii, which are invisible), put a perspective camera "
             "(near 0.1, far 10000) at about (0, 140, 170) looking at the origin so all five points are framed on load, and integrate in dimensionless time "
-            "(one orbital period = 2*pi) with a time warp so a dropped object visibly moves within seconds; a drop button must add a visible object at once.")
+            "(one orbital period = 2*pi) with a time warp so a dropped object visibly moves within seconds; a drop button must add a visible object at once, "
+            "exactly at its marker: keep one table of L-point scene positions and use it for both the markers and the spawned craft (same scale factor, same axis mapping).")
     return {"kind": "lagrange", "note": note, "primary": p1, "secondary": p2, "a": a, "dist": dist}
 
 
@@ -4254,6 +4304,24 @@ def station_readout_issues(text: str, facts: Dict[str, Any]) -> List[str]:
     if not out and re.search(r"(?i)\bin flight\b|\bflying\b|\bairborne\b", text) and not re.search(r"(?i)\blanded\b|\bimpact\w*\s*[:=]?\s*\d", text):
         out.append(f"The object is still in flight long after the verified landing time of {facts['t_hit']:.3f} s: the rim test never fires.")
     return out
+
+
+def physics_facts_summary(facts: Dict[str, Any]) -> str:
+    """A short prose paragraph with the key verified numbers, for a reply that is only code."""
+    if facts.get("kind") == "lagrange":
+        d = facts["dist"]
+        p1, p2 = facts["primary"], facts["secondary"]
+        return (f"In the rotating frame of the {p1}-{p2} system, L1 lies between the two bodies, {d['L1'][2]:,.0f} km from the {p1} ({d['L1'][3]:,.0f} km from the {p2}). "
+                f"L2 sits beyond the {p2}, {d['L2'][2]:,.0f} km from the {p1}, and L3 is on the far side of the {p1}, {d['L3'][2]:,.0f} km from it. "
+                f"L4 and L5 lead and trail the {p2} by 60 degrees, each {d['L4'][2]:,.0f} km from both bodies. L1, L2 and L3 are unstable, so a craft dropped there drifts away; "
+                "L4 and L5 are stable for this mass ratio, so a craft dropped there stays nearby. These positions come from solving the restricted three-body equations numerically.")
+    if facts.get("kind") == "station":
+        m = re.search(r"meets the rim again after t = ([\d.]+) s", facts["note"])
+        a = re.search(r"so it lands ([\d.]+) deg \(([\d.]+) m along the rim\) (\w+)", facts["note"])
+        return (f"After release no force acts on the object, so in the inertial frame it moves in a straight line. It meets the rim again after {m.group(1) if m else facts['t_hit']} s"
+                + (f", landing {a.group(1)} degrees ({a.group(2)} m along the rim) {a.group(3)} of the release point" if a else "")
+                + ". In the rotating frame that straight line looks curved, which is the Coriolis effect.")
+    return ""
 
 
 def physics_facts(user_text: str) -> Optional[Dict[str, Any]]:
@@ -4479,6 +4547,46 @@ _THREE_FRAMING_JS = """() => { const s = window.__ddScene, c = window.__ddCam; i
   return {total, inView, huge, tiny, hidden, strays, meshes: vis.filter(x => !x.sprite).length}; }"""
 
 
+_SPAWN_JS = """(i) => { const s = window.__ddScene; if (!s) return null; s.updateMatrixWorld(true); const before = new Set(); s.traverse(o => before.add(o.uuid));
+  const pre = []; s.traverse(o => { if ((o.isMesh || o.isSprite) && o.geometry) { if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+    const p = o.getWorldPosition(o.position.clone()); const sc = o.getWorldScale(o.position.clone());
+    pre.push({p, r: (o.geometry.boundingSphere ? o.geometry.boundingSphere.radius : 0) * Math.max(sc.x, sc.y, sc.z), sprite: !!o.isSprite}); } });
+  try { document.querySelectorAll('button')[i].click(); } catch (e) { return null; }
+  return new Promise(res => setTimeout(() => { s.updateMatrixWorld(true); const made = []; s.traverse(o => { if (!before.has(o.uuid) && (o.isMesh || o.isSprite)) made.push(o.getWorldPosition(o.position.clone())); });
+    if (!made.length) return res({made: 0});
+    let span = 0; for (const a of pre) span = Math.max(span, a.p.length());
+    const solid = pre.filter(a => !a.sprite && !pre.some(c => c !== a && !c.sprite && c.r < 0.7 * a.r && c.p.distanceTo(a.p) < 0.1 * a.r + 1e-6));
+    const big = Math.max(...solid.map(a => a.r), 0);
+    const m = made[0]; let best = null;
+    for (const a of pre) { const d = a.p.distanceTo(m); if (!best || d < best.d) best = {d, r: a.r, sprite: a.sprite}; }
+    const bigs = solid.filter(a => a.r >= 0.6 * big);
+    const markers = pre.filter(a => !bigs.includes(a) && a.r < 0.25 * span && bigs.every(g => g.p.distanceTo(a.p) > 1.5 * g.r + 0.01 * span));
+    const markerNear = !markers.length || made.some(q => markers.some(a => a.p.distanceTo(q) < 0.04 * span));
+    res({made: made.length, markerNear, nearBig: !!best && !best.sprite && best.r >= 0.6 * big && best.d < best.r * 3, pos: [m.x, m.y, m.z].map(v => +v.toFixed(2))}); }, 60)); }"""
+
+
+def _spawn_probe(pg) -> List[str]:
+    """Click each button whose label names a point (L1, A, target 2, ...) and check that the object it spawns appears at a marker, not at a body or elsewhere."""
+    bad: List[str] = []
+    try:
+        labels = pg.evaluate("() => [...document.querySelectorAll('button')].map(b => (b.innerText || '').trim().slice(0, 30))")
+        positions = []
+        for i, lab in enumerate(labels[:12]):
+            if not re.search(r"\b(?:drop|spawn|place|launch|release|add)\b", lab, re.I) or not re.search(r"\bL[1-5]\b|\bpoint\b|\bat\b", lab, re.I):
+                continue
+            r = pg.evaluate(_SPAWN_JS, i)
+            if not r or not r.get("made"):
+                continue
+            positions.append(tuple(r["pos"]))
+            if not r.get("markerNear"):
+                bad.append(f"'{lab}' spawns its object at {tuple(r['pos'])}" + (", next to a large body" if r.get("nearBig") else "") + ", not at the matching marker")
+        if len(positions) >= 3 and len(set(positions)) == 1:
+            bad.append("every drop button spawns at the same position")
+    except Exception as e:
+        print(f"[render] spawn probe skipped: {type(e).__name__}", flush=True)
+    return bad[:3]
+
+
 def _playwright_runtime_check(html_src: str, facts: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Real headless Chromium when Playwright is installed; network limited to well-known script CDNs."""
     try:
@@ -4500,6 +4608,11 @@ def _playwright_runtime_check(html_src: str, facts: Optional[Dict[str, Any]] = N
                     framing = pg.evaluate(_THREE_FRAMING_JS)
                 except Exception:
                     framing = None
+                spawn = _spawn_probe(pg) if framing else []
+                if spawn:
+                    pg.set_content(_three_probe_html(html_src), wait_until="load", timeout=6000)
+                    pg.wait_for_timeout(2200)
+                    spawn = _spawn_probe(pg)  # confirm on a fresh load so one timing glitch never triggers a repair
                 visual = _visual_probe(pg)
                 readout = []
                 if facts:
@@ -4525,7 +4638,7 @@ def _playwright_runtime_check(html_src: str, facts: Optional[Dict[str, Any]] = N
                 b.close()
         return {"errors": list(dict.fromkeys(errors))[:6], "draws": stats.get("painted", 0) if stats.get("canvases") else -1, "canvases": stats.get("canvases", 0),
                 "body_nodes": stats.get("nodes", 0), "engine": "playwright", "content_frac": visual.get("content"), "dead_buttons": visual.get("dead", []),
-                "framing": framing, "readout": readout}
+                "framing": framing, "readout": readout, "spawn": spawn}
     except Exception:
         return None
 
@@ -4566,6 +4679,9 @@ def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[
                                   "while the bodies use scene units). Convert every position with the same scale factor.")
                 elif fr.get("tiny", 0) > fr["total"] * 0.5:
                     issues.append("Most scene objects are smaller than a pixel from the opening camera: exaggerate their radii (2 to 3% of the scene span) or move the camera closer.")
+            if res.get("spawn"):
+                issues.append("Spawned objects do not appear at their markers: " + "; ".join(res["spawn"]) + ". Spawn each object at exactly the scene position used for "
+                              "its marker (one shared position table, same scale factor and axis mapping), then integrate from there.")
             for x in res.get("readout") or []:
                 issues.append("The running simulation's own readout is wrong: " + x + " Fix the initial conditions and the physics so the simulated result matches.")
             if res.get("dead_buttons"):
@@ -5000,13 +5116,16 @@ async def hf_catalog(text: str) -> str:
     http = get_shared_http()
     lt = (text or "").lower()
     reqs = []
-    for pat, tag in _HF_TASKS:
-        if re.search(pat, lt):
-            reqs.append({"pipeline_tag": tag, "sort": "downloads", "limit": 12})
-            break
-    words = [w for w in re.findall(r"[a-z0-9][a-z0-9.\-]{2,}", lt) if w not in _HF_GENERIC][:6]
-    for w in [w for w in words if not any(re.search(p, w) for p, _ in _HF_TASKS)][:2]:
-        reqs.append({"search": w, "sort": "downloads", "limit": 8})
+    lt_t = re.sub(r"[-_]", " ", lt)
+    task = next((tag for pat, tag in _HF_TASKS if tag.replace("-", " ") in lt_t), None) or next((tag for pat, tag in _HF_TASKS if re.search(pat, lt_t)), None)
+    rank = ("likes" if re.search(r"most (?:liked|starred)|\blikes\b", lt) else "trendingScore" if re.search(r"trending|hot\b|popular right now|this week", lt)
+            else "downloads" if re.search(r"most (?:downloaded|used|popular)|top downloads?|by downloads|downloaded|most popular|\btop\s+\d*\s*(?:\w+[- ])*models?\b", lt) else None)
+    if task:
+        reqs.append({"pipeline_tag": task, "sort": rank or "downloads", "direction": -1, "limit": 25 if rank else 12})
+    if not (rank and task):
+        words = [w for w in re.findall(r"[a-z0-9][a-z0-9.\-]{2,}", lt) if w not in _HF_GENERIC][:6]
+        for w in [w for w in words if not any(re.search(p, w) for p, _ in _HF_TASKS)][:2]:
+            reqs.append({"search": w, "sort": "downloads", "direction": -1, "limit": 8})
     if not reqs:
         return ""
 
@@ -5020,11 +5139,17 @@ async def hf_catalog(text: str) -> str:
     for batch in await asyncio.gather(*(one(p) for p in reqs)):
         for m in batch if isinstance(batch, list) else []:
             mid = m.get("id") or m.get("modelId")
-            if mid and mid not in seen and (m.get("downloads") or 0) >= 500:
+            if task and rank and m.get("pipeline_tag") != task:
+                continue
+            if mid and mid not in seen and ((m.get("downloads") or 0) >= 500 or rank == "trendingScore"):
                 seen.add(mid)
                 rows.append(f"- {mid} (task: {m.get('pipeline_tag') or 'n/a'}, downloads: {m.get('downloads', 0):,}, likes: {m.get('likes', 0)})")
     if not rows:
         return ""
+    if task and rank:
+        return (f"HUGGING FACE HUB RANKING (live from huggingface.co/api/models just now: pipeline_tag={task}, sorted by {rank}, descending; every repo here has that task):\n"
+                + "\n".join(rows[:15]) + f"\nAnswer with this ranking in this exact order (rank, exact repo ID, link https://huggingface.co/<id>, {rank if rank != 'trendingScore' else 'downloads'}). "
+                "Do not add repos that are not in this list and do not reorder it.")
     return ("HUGGING FACE HUB (live from huggingface.co/api/models just now; these IDs exist):\n" + "\n".join(rows[:20])
             + "\nRecommend Hugging Face models by these exact IDs, written as owner/name. Only name another model ID if you are certain it exists; never invent or guess an ID, owner or version suffix.")
 
@@ -7305,6 +7430,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+        STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
         lowered_text = user_text.lower()
@@ -7343,7 +7469,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         phys_facts = physics_facts(user_text) if complexity != "trivial" else None
         if phys_facts:
-            messages.append({"role": "system", "content": phys_facts["note"]})
+            messages.append({"role": "system", "content": phys_facts["note"] + "\nAlso write a short prose explanation (2 to 4 sentences, outside the code) that states the key verified numbers."})
             if not sandbox_math:
                 trace_log.append("Verified Math Sandbox")
         if sandbox_math:
@@ -7535,9 +7661,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
                 served_models.append("openrouter:" + agent_model_for_version(version))
             else:
-                raw = await asyncio.to_thread(
-                    call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
-                )
+                STRICT_RAISE.set(True)
+                try:
+                    raw = await asyncio.to_thread(
+                        call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
+                    )
+                except DaedalusBusy:
+                    STRICT_RAISE.set(False)
+                    print(f"[strict] conv={conv.id} no allowed model available", flush=True)
+                    return JSONResponse({"reply": BUSY_MESSAGE, "title": conv.title, "model": f"Daedalus {version}", "model_requested": normalize_model_slug(model),
+                                         "trace": ["Busy: no full-size model available"], "usage": usage_status(db, user), "busy": True})
+                STRICT_RAISE.set(False)
             stage_times["main"] = round(time.monotonic() - t_main, 2)
             prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
             if version not in ("sol", "astra") and re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
@@ -7636,6 +7770,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["render"] = round(time.monotonic() - t_rc, 2)
             stage_times["repairs"] = render_info.get("repairs", 0)
 
+        if cached is None and phys_facts and "```" in raw and len(re.sub(r"```[\s\S]*?```", "", raw).strip()) < 120:
+            summary = physics_facts_summary(phys_facts)
+            if summary:
+                raw = summary + "\n\n" + raw.lstrip()
+                trace_log.append("Verified Numbers Summary")
         if version not in ("sol", "astra") and cached is None and phys_facts:
             bad_facts = physics_fact_mismatches(raw, phys_facts)
             if bad_facts:
@@ -7796,7 +7935,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
-        if version == "1.2" and served_models:
+        if version in ("1.1", "1.2") and served_models:
             trace_log.append("Provider: OpenRouter" if served_models[0].startswith("openrouter:") else "Provider: Groq")
         if version in ("sol", "astra") and served_models:
             trace_log.append("Provider: OpenRouter")
