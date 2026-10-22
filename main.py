@@ -561,8 +561,11 @@ function rk4(dt) {
   const v4 = v + dt * a3, a4 = acc(x + dt * v3, v4, t + dt);
   x += dt / 6 * (v1 + 2 * v2 + 2 * v3 + v4); v += dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4); t += dt;
 }
+let _last = performance.now(), _acc = 0;
 function frame() {
-  if (!paused) { for (let i = 0; i < 4; i++) rk4(1 / 240); hist.push([t, x]); while (hist.length && hist[0][0] < t - 10) hist.shift(); }
+  const dt = Math.min(0.05, (performance.now() - _last) / 1000); _last = performance.now(); if (!paused) _acc += dt;
+  while (_acc >= 1 / 240) { rk4(1 / 240); _acc -= 1 / 240; }
+  if (!paused) { hist.push([t, x]); while (hist.length && hist[0][0] < t - 10) hist.shift(); }
   // draw spring and mass with the scale above; draw the plot: horizontal axis t (s) over the last 10 s, vertical axis x (m) auto-scaled
   // symmetric y (never [0, max]): const yMax = Math.max(0.05, 1.1 * Math.max(...hist.map(p => Math.abs(p[1])))); const yMid = top + plotH / 2;
   // py = yMid - p[1] / yMax * (plotH / 2); ticks at -yMax, -yMax/2, 0, yMax/2, yMax; zero line at yMid
@@ -573,16 +576,19 @@ Reset: restore every slider and its label to the defaults, x = 0, v = 0, t = 0, 
 ORBIT_SIM_NOTE = (
     " Orbit simulator rules (2D canvas): work in simulation units (AU, years, solar masses, G = 4*pi^2 AU^3/(Msun yr^2)) and convert with one world-to-screen function: "
     "sx = W/2 + (x - panX) * scale, sy = H/2 + (y - panY) * scale, where the default scale = 0.4 * Math.min(W, H) / maxApoapsis (the largest planet aphelion, in AU), so every orbit fits in view at zoom 1; "
-    "zoom multiplies scale, pan shifts panX/panY in world units; draw the star at the centre and every planet as a filled circle of radius Math.max(6, r_px) px in a distinct bright color (never smaller than 6 px at any zoom); "
+    "zoom changes only the pixels-per-world factor inside toScreen (s = baseScale * zoom). It must not multiply a pan delta. "
+    "draw the star at the centre and every planet as a filled circle of radius Math.max(6, r_px) px in a distinct bright color (never smaller than 6 px at any zoom); "
     "draw each planet's full orbit path every frame (the analytic ellipse from a, e, with the star at one focus, stroked at 1.5 px in the planet's color at 0.5 alpha), and a colored trail of its last 300 screen positions in the planet's color; "
     "declare the planets array before any function call that reads it (call fitScale() only after planets is defined, never at the top of the script); give the planets semi-major axes such as 0.7, 1.2 and 2.0 AU with eccentricities 0.1 to 0.3, start each at perihelion r = a(1 - e) with speed v = sqrt(G M (1 + e) / (a (1 - e))) perpendicular to the radius; "
     "any plot (energy, angular momentum, distance) is a separate canvas of at least 360x200 px with its legend in a margin outside the curves and lines of at least 2 px; "
-    "integrate with velocity Verlet or RK4 at dt = 0.001 yr (several substeps per frame, times the speed slider); size the canvas to the window (canvas.width = innerWidth, canvas.height = innerHeight) before computing the scale. "
+    "integrate with velocity Verlet or RK4 at fixed dt = 0.001 yr using a performance.now() remainder accumulator (while loop, times the speed slider), never a fixed number of steps per frame; size the canvas to the window (canvas.width = innerWidth, canvas.height = innerHeight) before computing the scale. "
     "Reference (keep this structure; zoom alone is never the pixels-per-AU factor): "
     "const G = 4 * Math.PI * Math.PI; let zoom = 1, panX = 0, panY = 0, baseScale = 1; "
     "function fitScale() { const maxAph = Math.max(...planets.map(p => p.a * (1 + p.e))); baseScale = 0.4 * Math.min(canvas.width, canvas.height) / maxAph; } "
     "function toScreen(x, y) { const s = baseScale * zoom; return [canvas.width / 2 + (x - panX) * s, canvas.height / 2 - (y - panY) * s]; } "
-    "drag: panX -= dx / (baseScale * zoom); panY += dy / (baseScale * zoom); call fitScale() after sizing the canvas and on resize; "
+    "Pan maps screen pixels 1:1 at every zoom. With s = baseScale * zoom, a mouse move of dx,dy pixels changes the world camera by dx/s and dy/s, never dx*zoom and never dx/baseScale alone: "
+    "panX -= dx / (baseScale * zoom); panY += dy / (baseScale * zoom); "
+    "so a 100 px drag moves the star by 100 px on screen even at zoom 2. call fitScale() after sizing the canvas and on resize; "
     "planet dot: ctx.arc(sx, sy, Math.max(6, p.radiusPx || 6), 0, 2 * Math.PI); "
     "orbit path (star at a focus, perihelion on +x): const [cx, cy] = toScreen(-p.a * p.e, 0), s = baseScale * zoom; ctx.beginPath(); ctx.ellipse(cx, cy, p.a * s, p.a * Math.sqrt(1 - p.e * p.e) * s, 0, 0, 2 * Math.PI); ctx.stroke()."
 )
@@ -607,8 +613,11 @@ function rk4(dt) {
   }
 }
 function energies() { const m = 1, ke = 0.5 * m * L * L * omega * omega, pe = m * g * L * (1 - Math.cos(theta)); return [ke, pe, ke + pe]; }
+let _last = performance.now(), _acc = 0;
 function frame() {
-  if (!paused) { for (let i = 0; i < 4; i++) rk4(1 / 240); const [ke, pe, tot] = energies(); hist.push({ t, ke, pe, tot }); if (hist.length > 1200) hist.shift(); }
+  const dt = Math.min(0.05, (performance.now() - _last) / 1000); _last = performance.now(); if (!paused) _acc += dt;
+  while (_acc >= 1 / 240) { rk4(1 / 240); _acc -= 1 / 240; }
+  if (!paused) { const [ke, pe, tot] = energies(); hist.push({ t, ke, pe, tot }); if (hist.length > 1200) hist.shift(); }
   periodEl.textContent = period ? period.toFixed(3) + " s" : "--";
   // draw: pivot at the canvas centre (W/2, H/2) so the bob stays visible at any angle; px = Math.min(W, H) * 0.4 / L; bob radius 14 px; rod 3 px, bright colors
   // plot (hist holds objects, never index them as arrays):
@@ -623,7 +632,7 @@ PENDULUM_PERIOD_NOTE = (
     " Pendulum period readout: measure it from the simulation, not a formula: record the times of successive zero crossings of the angle in the same direction "
     "(theta changes sign from negative to positive, interpolate the crossing time linearly within the step) and show the difference of the last two; show '--' until two crossings exist, and reset the record on Reset or slider change. "
     "Energies (m = 1 kg unless a mass slider exists): KE = 0.5*m*L*L*omega*omega, PE = m*g*L*(1 - cos(theta)), Total = KE + PE; with zero damping the total must stay flat, so use RK4 and never Euler. "
-    "Integrate theta'' = -(g/L) sin(theta) - b*theta' with RK4 at a fixed dt of 1/240 s (several substeps per frame), with theta in radians."
+    "Integrate theta'' = -(g/L) sin(theta) - b*theta' with RK4 at a fixed dt of 1/240 s using a performance.now() remainder accumulator (not a fixed number of steps per frame), with theta in radians."
 )
 THREE_SCENE_NOTE = (
     "Always load Three.js as an ES module with an importmap in <head>, before any module script: "
@@ -642,7 +651,7 @@ SIM_SCENE_NOTE = (
     "2D canvas simulation rules: model the physics in SI units (metres, kilograms, seconds; lengths around 1 m, never pixel values like 200 used as metres with g = 9.81) "
     "and convert to pixels only when drawing, with one separate scale: ppm = 0.45 * Math.min(W, H) / (full reach of the system in metres), the system's centre or pivot placed so the full reach fits on the canvas; "
     "draw every body (filled circles of radius 8 px or more for bobs and masses, lines for rods); start from a nonzero displaced state (e.g. a 2 rad angle for a pendulum, a nonzero displacement or velocity otherwise; never all at rest at equilibrium) so motion is visible at once; "
-    "integrate with classic RK4 at a fixed dt of about 0.002 to 0.005 s (several substeps per frame); "
+    "integrate with classic RK4 at a fixed step of about 0.002 to 0.005 s, taking however many steps fit in the wall-clock frame (performance.now remainder accumulator); "
     "keep visible trails for moving bodies: push one trail point per body per animation frame (never per integration substep, so the trail spans about a minute), at least 3000 points per body, each body a distinct bright color, drawn as segments whose alpha fades from about 0.05 (oldest) to 1 (newest), with no line joining the trail to the origin; "
     "show a small HUD, updated every frame, that always has all of: time in s, each main state variable with its unit (for example every angle in degrees, positions in m, speeds in m/s), the conserved quantity (such as total energy in J) and its relative drift from the start in %, which must stay below 0.1 % with zero damping (a self-check of the integrator and equations); never drop the state variables or the drift readout; "
     "start running on load and declare every variable before first use; declare each name once per scope and, in destructuring, skip unused items with holes (const [a, , b] = s) instead of reusing a placeholder such as _ twice."
@@ -682,8 +691,23 @@ DOUBLE_PENDULUM_NOTE = (
     "const a2 = (2 * Math.sin(d) * (w1 * w1 * L1 * (m1 + m2) + g * (m1 + m2) * Math.cos(t1) + w2 * w2 * L2 * m2 * Math.cos(d))) / (L2 * D); return [w1, a1, w2, a2]; } "
     "function rk4(s, h) { const k1 = deriv(s), k2 = deriv(s.map((v, i) => v + h / 2 * k1[i])), k3 = deriv(s.map((v, i) => v + h / 2 * k2[i])), k4 = deriv(s.map((v, i) => v + h * k3[i])); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); } "
     "function energy(s) { const [t1, w1, t2, w2] = s; return 0.5 * (m1 + m2) * L1 * L1 * w1 * w1 + 0.5 * m2 * L2 * L2 * w2 * w2 + m2 * L1 * L2 * w1 * w2 * Math.cos(t1 - t2) - (m1 + m2) * g * L1 * Math.cos(t1) - m2 * g * L2 * Math.cos(t2); } "
-    "To read only the angles write const [t1, , t2] = s (never const [t1, _, t2, _] = s, a duplicate-name SyntaxError). Start e.g. at [2.0, 0, 2.0, 0] (and [2.001, 0, 2.0, 0] for a second copy), step with rk4 at h = 0.002 s several times per frame; "
-    "draw with ppm = 0.45 * Math.min(W, H) / (L1 + L2), pivot at (W / 2, H / 2): x1 = px + L1 * ppm * Math.sin(t1), y1 = py + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2."
+    "To read only the angles write const [t1, , t2] = s (never const [t1, _, t2, _] = s, a duplicate-name SyntaxError). "
+    "Start near [2.0, 0, 2.0, 0], and when the user wants divergence draw a second full pendulum at about [2.01, 0, 2.0, 0] (never 0.001, which stays visually one pendulum and keeps the energy near 0 J). "
+    "Step with rk4 at h = 0.002 driven by a performance.now() accumulator so one sim second equals one real second; do not take one step per frame. "
+    "Draw both rods and both bobs of every pendulum, each copy in its own color. "
+    "draw with ppm = 0.45 * Math.min(W, H) / (L1 + L2), pivot at (W / 2, H / 2): x1 = px + L1 * ppm * Math.sin(t1), y1 = py + L1 * ppm * Math.cos(t1), then the second bob from (x1, y1) with L2. "
+    "Report the angle difference and both energies from the formula above; at these angles the energy is order 1 J, not 0."
+)
+
+SIM_RUNTIME_NOTE = (
+    " Simulation runtime rules: the canvas y axis points down. Convert y-up physics only at draw time (screenY = originY - physicsY * ppm). "
+    "Fit the whole trajectory on the canvas: a descending curve such as a cycloid or a bead race starts in the upper area and ends lower down, and nothing is drawn past the edges. "
+    "Drive time from the wall clock. Fixed step H (0.002 s for chaotic motion, 1/240 s otherwise), remainder accumulator: "
+    "let _last = performance.now(), _acc = 0; each frame const dt = Math.min(0.05, (performance.now() - _last) / 1000); _last = performance.now(); if (!paused) _acc += dt * speed; let _g = 0; while (_acc >= H && _g++ < 30) { step(H); _acc -= H; }. "
+    "One sim second then equals one real second at speed 1. Do not advance a single fixed step per animation frame, and do not use a for-loop with a constant trip count per frame. Use RK4 for chaotic systems, not Euler. "
+    "Draw every requested body every frame: a double pendulum is two rods and two bobs, a comparison is two complete pendulums, a race is one moving marker per bead. "
+    "A race ends when each racer reaches the finish: stop that racer's timer, store the time, and fill the leaderboard. Do not let the timer run forever. "
+    "Outside the code block, write 2 to 4 sentences that state the numeric result the user asked for."
 )
 
 _SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
@@ -781,6 +805,229 @@ def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
 
     parts = re.split(r"(```[\s\S]*?```)", raw)
     return "".join(p if p.startswith("```") else "\n".join(line_fix(l) for l in p.split("\n")) for p in parts)
+
+
+_KW_STOP = {"the", "and", "for", "with", "from", "value", "result", "output", "var", "num", "float", "final", "that", "this", "into"}
+_MATCH_SCALES = (1.0, 1000.0, 0.001, 60.0, 1.0 / 60.0, 3600.0, 1.0 / 3600.0, 1e6, 1e-6)
+
+
+def sandbox_named_values(sandbox_math: Optional[str]) -> List[Tuple[str, float, str]]:
+    """(variable name, float, literal) from each sandbox assignment line."""
+    out: List[Tuple[str, float, str]] = []
+    for line in (sandbox_math or "").splitlines():
+        m = re.match(r"• `([^`]+)` = `([^`]*)`", line.strip())
+        if not m:
+            continue
+        name, rawv = m.group(1), m.group(2)
+        nums = re.findall(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", rawv)
+        if not nums:
+            continue
+        try:
+            val = float(nums[-1])
+        except ValueError:
+            continue
+        if val == 0:
+            continue
+        out.append((name, val, nums[-1]))
+    return out
+
+
+def _name_keywords(name: str) -> set:
+    parts = re.findall(r"[a-z]{2,}", re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower())
+    return {p for p in parts if p not in _KW_STOP}
+
+
+def _rel_close(a: float, b: float, tol: float = 0.02) -> bool:
+    if b == 0:
+        return abs(a) < 1e-9
+    return abs(a - b) / abs(b) <= tol
+
+
+def _matches_sandbox_value(stated: float, sandbox_val: float) -> bool:
+    for s in _MATCH_SCALES:
+        if _rel_close(stated * s, sandbox_val) or _rel_close(stated, sandbox_val * s):
+            return True
+    return False
+
+
+def _user_stated_numbers(user_text: str) -> List[float]:
+    vals = []
+    for m in re.finditer(r"-?\d+(?:\.\d+)?", user_text or ""):
+        try:
+            vals.append(float(m.group(0)))
+        except ValueError:
+            continue
+    return vals
+
+
+def _is_prompt_number(n: float, user_vals: List[float]) -> bool:
+    return any(abs(n - u) <= 1e-6 or abs(n - u) <= 1e-9 * max(1.0, abs(u)) for u in user_vals)
+
+
+def _value_in_unit(val: float, name: str, unit: str) -> float:
+    n, u = name.lower(), (unit or "").lower()
+    if u in ("min", "minutes", "minute") and re.search(r"(?:_s|_sec|seconds?)$", n):
+        return val / 60.0
+    if u in ("s", "sec", "second", "seconds") and re.search(r"(?:_min|minutes?)$", n):
+        return val * 60.0
+    if u == "km" and re.search(r"(?:_m|_meters?|_metres?)$", n) and not n.endswith("_km"):
+        return val / 1000.0
+    if u in ("m", "meter", "meters", "metre", "metres") and n.endswith("_km"):
+        return val * 1000.0
+    if u in ("km/s",) and re.search(r"m_s|mps", n) and "km" not in n:
+        return val / 1000.0
+    return val
+
+
+def _fmt_checked_number(shown: float, rawv: str) -> str:
+    if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", rawv or "") and _rel_close(shown, float(rawv), 1e-9):
+        return rawv
+    if abs(shown) >= 100:
+        return f"{shown:.1f}".rstrip("0").rstrip(".") if abs(shown - round(shown)) > 1e-6 else f"{round(shown):.0f}"
+    return f"{shown:.6g}"
+
+
+def correct_stated_quantities(raw: str, sandbox_math: Optional[str], user_text: str = "") -> str:
+    """Replace a stated result that disagrees with the sandbox value named by the same quantity.
+    Numbers copied from the user's prompt are left alone. A match within 2 percent, including km/m and min/s, is left alone."""
+    pairs = sandbox_named_values(sandbox_math)
+    if not pairs or not raw:
+        return raw
+    user_vals = _user_stated_numbers(user_text)
+
+    def fix_seg(seg: str) -> str:
+        lines = seg.split("\n")
+        for i, line in enumerate(lines):
+            matches = list(re.finditer(r"(?<![\w.])(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)(?![\w.])", line))
+            for m in reversed(matches):
+                tok = m.group(1)
+                try:
+                    stated = float(tok.replace(",", ""))
+                except ValueError:
+                    continue
+                if _is_prompt_number(stated, user_vals):
+                    continue
+                if abs(stated) < 3 and "." not in tok and "e" not in tok.lower():
+                    continue
+                window = line[max(0, m.start() - 56):m.end() + 18]
+                ltokens = set(re.findall(r"[a-z]{2,}", window.lower()))
+                ranked = []
+                for name, val, rawv in pairs:
+                    ov = _name_keywords(name) & ltokens
+                    if not ov:
+                        continue
+                    score = len(ov)
+                    if score < 2 and not any(len(t) >= 5 for t in ov):
+                        continue
+                    ranked.append((score, name, val, rawv))
+                if not ranked:
+                    continue
+                ranked.sort(key=lambda r: -r[0])
+                top = ranked[0][0]
+                bests = [r for r in ranked if r[0] == top]
+                if any(not _matches_sandbox_value(b[2], bests[0][2]) for b in bests[1:]):
+                    continue
+                name, val, rawv = bests[0][1], bests[0][2], bests[0][3]
+                if _matches_sandbox_value(stated, val):
+                    continue
+                unit_m = re.match(r"\s*(km/s|m/s|km|meters|meter|metres|metre|min|minutes|minute|sec|seconds|hours|hour|hr)\b", line[m.end():], re.I)
+                shown = _value_in_unit(val, name, unit_m.group(1) if unit_m else "")
+                repl = _fmt_checked_number(shown, rawv)
+                line = line[:m.start(1)] + repl + line[m.end(1):]
+                lines[i] = line
+                break
+        return "\n".join(lines)
+
+    parts = re.split(r"(```[\s\S]*?```)", raw)
+    return "".join(p if p.startswith("```") else fix_seg(p) for p in parts)
+
+
+_EXPR_EQ = re.compile(
+    r"(?<![A-Za-z0-9_])((?:\d+(?:\.\d+)?|\.\d+|(?:sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan|pi)\b|\*\*|[+\-*/^().]| ){4,80}?)\s*=\s*(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)",
+    re.I,
+)
+_EXPR_FUNCS = {
+    "sin": math.sin, "cos": math.cos, "tan": math.tan, "sqrt": math.sqrt, "log": math.log, "ln": math.log,
+    "exp": math.exp, "abs": abs, "asin": math.asin, "acos": math.acos, "atan": math.atan, "pi": math.pi,
+}
+
+
+def _safe_eval_math(expr: str) -> Optional[float]:
+    src = expr.replace("^", "**").replace("−", "-").replace("×", "*").replace("·", "*")
+    try:
+        tree = ast.parse(src, mode="eval")
+    except SyntaxError:
+        return None
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.Name, ast.Constant, ast.Load,
+               ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.USub, ast.UAdd, ast.Mod)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            return None
+        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _EXPR_FUNCS):
+            return None
+        if isinstance(node, ast.Name) and node.id not in _EXPR_FUNCS:
+            return None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            if isinstance(node.right, ast.Constant) and isinstance(node.right.value, (int, float)) and abs(node.right.value) > 8:
+                return None
+    try:
+        return float(eval(compile(tree, "<expr>", "eval"), {"__builtins__": {}}, _EXPR_FUNCS))
+    except Exception:
+        return None
+
+
+def expression_result_mismatches(text: str) -> List[str]:
+    """A fully numeric stated expression whose value disagrees with the number written after it, by more than 2 percent."""
+    out: List[str] = []
+    for m in _EXPR_EQ.finditer(text or ""):
+        expr, claimed = m.group(1).strip(), m.group(2)
+        if not re.search(r"[+\-*/^]|sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan", expr, re.I):
+            continue
+        got = _safe_eval_math(expr)
+        if got is None:
+            continue
+        try:
+            want = float(claimed.replace(",", ""))
+        except ValueError:
+            continue
+        if _rel_close(got, want, 0.02):
+            continue
+        out.append(f"{expr} evaluates to {got:.6g}, not {claimed}")
+        if len(out) >= 4:
+            break
+    return out
+
+
+def apply_math_quantity_checks(raw: str, sandbox_math: Optional[str], user_text: str = "") -> Tuple[str, List[str]]:
+    fixed = correct_stated_quantities(raw or "", sandbox_math, user_text)
+    prose = re.sub(r"```[\s\S]*?```", " ", fixed)
+    return fixed, expression_result_mismatches(prose)
+
+
+def sandbox_prose_summary(sandbox_math: Optional[str]) -> str:
+    bits = []
+    for name, val, rawv in sandbox_named_values(sandbox_math)[:6]:
+        label = re.sub(r"_+", " ", name).strip()
+        shown = rawv if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", rawv) else f"{val:.6g}"
+        bits.append(f"{label} is {shown}")
+    if not bits:
+        return ""
+    return "Computed results: " + "; ".join(bits) + "."
+
+
+def ensure_sim_prose(raw: str, user_text: str, sandbox_math: Optional[str]) -> str:
+    """A simulation that was asked for a number still states that number outside the code block."""
+    if not reply_requests_code(user_text or ""):
+        return raw
+    if not re.search(r"\b(?:how (?:long|fast|far|deep)|what(?:'s| is) the|calculate|compute|time|period|depth|speed|faster|slower)\b", user_text or "", re.I):
+        return raw
+    prose = re.sub(r"```[\s\S]*?```", " ", raw or "")
+    if len(re.sub(r"\s+", "", prose)) >= 80:
+        return raw
+    summary = sandbox_prose_summary(sandbox_math)
+    if not summary:
+        return raw
+    return summary + "\n\n" + (raw or "").lstrip()
 
 
 _SIGFIG_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
@@ -891,12 +1138,34 @@ def enforce_boxed_sig_figs(raw: str, n: Optional[int], sandbox_math: Optional[st
     return "".join(p if p.startswith("```") else part_fix(p) for p in parts)
 
 
-def reply_looks_incomplete(raw: str, sandbox_math: Optional[str]) -> bool:
-    """True when a reply ends mid-thought: unclosed code fence, a dangling operator, or none of the sandbox results present."""
+def should_continue_cut_off(finish: str, continuation_elapsed: float, rounds: int) -> bool:
+    """A completion that stopped because it hit the token cap is continued. The budget is only the continuation
+    time, not the time already spent producing the first chunk, and at most three rounds."""
+    return (finish or "") == "length" and rounds < 3 and continuation_elapsed < 40.0
+
+
+def reply_requests_code(user_text: str) -> bool:
+    t = user_text or ""
+    if re.search(r"\b(?:no code|without (?:any )?code|don'?t (?:write|include) code|prose only)\b", t, re.I):
+        return False
+    return bool(re.search(r"\b(?:simulat\w*|canvas|html|interactive|three\.?js|webgl)\b", t, re.I))
+
+
+def reply_wants_derivation_and_code(user_text: str) -> bool:
+    """A single reply that must carry a derivation and a program needs a larger output budget than either alone."""
+    t = user_text or ""
+    deriv = bool(re.search(r"\b(?:deriv\w*|first principles|show (?:the |your |all )?(?:work|steps|derivation)|step[- ]by[- ]step)\b", t, re.I))
+    return deriv and reply_requests_code(t)
+
+
+def reply_looks_incomplete(raw: str, sandbox_math: Optional[str], user_text: str = "") -> bool:
+    """True when a reply ends mid-thought: unclosed code fence, a dangling operator, a missing requested program, or none of the sandbox results present."""
     t = (raw or "").rstrip()
     if not t:
         return True
     if t.count("```") % 2 == 1:
+        return True
+    if reply_requests_code(user_text) and not re.search(r"```(?:html|javascript|js|svg)\b[\s\S]*?```", t, re.I):
         return True
     if re.search(r"[=:+\-−×*(,]$|(?<![/\w.])/$|\b(?:and|the|of|to|is|then)$", re.sub(r"https?://\S+$", "url", t)):
         return True
@@ -1275,10 +1544,11 @@ def _call_llm_cascade(
                     )
                     out = comp.choices[0].message.content or ""
                 finish = getattr(comp.choices[0], "finish_reason", "")
-                for _ in range(3):
-                    if not (out.strip() and finish == "length") or time.monotonic() - t_call > 14.0:
-                        break
-                    # Output budget ran out mid-answer: continue (up to 3 times) instead of shipping a truncated reply.
+                t_cont = time.monotonic()
+                rounds = 0
+                while should_continue_cut_off(finish, time.monotonic() - t_cont, rounds):
+                    rounds += 1
+                    # The token cap cut the answer off. Continue from this chunk; the clock above does not include the first call.
                     try:
                         cont = g_client.chat.completions.create(
                             model=target_model,
@@ -1571,14 +1841,52 @@ _LIVE_DATA_CLAUSE = re.compile(
 )
 
 
+# A trailing live-data phrase ("and the live BTC price", "+ bitcoin", "with the weather").
+# It stops at the live noun so a computable clause later in the same sentence is kept.
+_LIVE_TAIL = re.compile(
+    r"(?i)(?:[,;]\s*|\s+\+\s*|\s+and\s+|\s+plus\s+|\s+with\s+|\s+along\s+with\s+|\s+also\s+)?"
+    r"(?:(?:what(?:'s|\s+is)|tell(?:\s+me)?|give(?:\s+me)?|show(?:\s+me)?|get|fetch)\s+)?"
+    r"(?:the\s+)?"
+    r"(?:"
+    r"(?:current|live|latest|today'?s|real-?time)\s+(?:btc|bitcoin|eth|ethereum|crypto|stock|ticker|price|weather|forecast|news|headline)\b"
+    r"|(?:btc|bitcoin|eth|ethereum|crypto|stock|ticker)\b(?:\s+price)?"
+    r"|(?:weather|forecast|news|headline)\b"
+    r")"
+    r"(?:\s+(?:in|to|for)\s+[A-Za-z]{2,12})?(?:\s+(?:please|now|today))?"
+)
+
+
 def extract_math_portion(user_text: str) -> str:
-    """Strip live-data clauses (prices, weather, news) so the math prepass only sees computable physics."""
-    if not _LIVE_DATA_CLAUSE.search(user_text):
-        return user_text
-    parts = re.split(r"\s+(?:and also|and then|also|plus|and)\s+(?=(?:what|tell|give|show|get|fetch|the|current|latest|today)\b)", user_text, flags=re.IGNORECASE)
-    keep = [p for p in parts if needs_deterministic_math_sandbox(p)] or [user_text]
-    cleaned = " ".join(_LIVE_DATA_CLAUSE.sub(" ", p) if needs_deterministic_math_sandbox(_LIVE_DATA_CLAUSE.sub(" ", p)) else p for p in keep)
-    return re.sub(r"\s+", " ", cleaned).strip() or user_text
+    """Drop only the live-data phrase so a mixed prompt still yields the computable physics."""
+    text = user_text or ""
+    if not text or (not _LIVE_DATA_CLAUSE.search(text) and not _LIVE_TAIL.search(text)):
+        return text
+    kept = []
+    for sent in re.split(r"\n+|(?<=[.?!])\s+", text):
+        stripped = sent
+        for _ in range(4):
+            nxt = _LIVE_TAIL.sub(" ", stripped)
+            if nxt == stripped:
+                break
+            stripped = nxt
+        stripped = re.sub(r"\s+", " ", stripped).strip(" ,;+")
+        if stripped and needs_deterministic_math_sandbox(stripped):
+            kept.append(stripped)
+    return " ".join(kept).strip() or text
+
+
+def route_math_sandbox(user_text: str, plan: str) -> bool:
+    """Paid tiers run the math sandbox whenever a computable quantity remains after live-data phrases are removed.
+    A simulator request does not veto that: the numeric half is still checked and the pill is shown only when the sandbox returns values."""
+    if (plan or "").lower() not in ("plus", "premium", "pilot", "commander"):
+        return False
+    portion = extract_math_portion(user_text or "")
+    if not portion or not needs_deterministic_math_sandbox(portion):
+        return False
+    return bool(re.search(
+        r"\d|\b(?:how long|how fast|how deep|calculate|compute|depth|delta-?v|period|velocity|speed|altitude|inclination|hohmann|orbital|tunnel|chord)\b",
+        portion, re.I,
+    ))
 
 
 def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
@@ -1611,7 +1919,7 @@ async def run_deterministic_math_prepass(user_text: str) -> Optional[str]:
                     "`R_EARTH_KM=6378.137`, `MU_EARTH_KM3_S2=398600.4418`, `J2_EARTH=1.08262668e-3`, `G0_M_S2=9.80665`, `erf`, `gamma`, "
                     "`integrate(f, a, b)` (numeric definite integral, a/b may be `inf`) and `nsum(f, start, end=None)` are preloaded) "
                     "Trig: components are v*cos(theta) and v*sin(theta) with theta = radians(deg) (a float); never rewrite sin as sqrt(1 - cos^2) or vice versa; give each requested quantity as a float. "
-                    "Kepler/orbits: r_p = a(1-e), r_a = a(1+e), and by angular momentum v_p/v_a = r_a/r_p = (1+e)/(1-e) (no square root). Isothermal ideal gas: W = n*R*T*log(V2/V1), Q = W, dS = n*R*log(V2/V1) (always log, never a ratio minus 1). Series RLC: phi = degrees(atan((XL-XC)/R)); current leads when XC > XL; P = Irms**2 * R. Adiabatic steps: T2 = T1*(V1/V2)**(gamma-1) with V1 the volume before the step (compression heats the gas); W_on = n*Cv*(T_after - T_before) where T_before is the temperature at the start of that step (use distinct names per state, never chained assignments like a = b = x) with Cv = 1.5*R for a monatomic gas (2.5*R diatomic). Bat-and-ball riddles: ball = (total - difference)/2 (e.g. (1.10-1.00)/2 = 0.05), bat = ball + difference. Keep full precision: never round intermediates or results in the script (no round(), no sig-fig helpers); the server rounds. Assign only numbers: no strings, no f-strings, no formatted boxes or unit comments inside values; print(name, value) only. "
+                    "Kepler/orbits: r_p = a(1-e), r_a = a(1+e), and by angular momentum v_p/v_a = r_a/r_p = (1+e)/(1-e) (no square root). Isothermal ideal gas: W = n*R*T*log(V2/V1), Q = W, dS = n*R*log(V2/V1) (always log, never a ratio minus 1). Series RLC: phi = degrees(atan((XL-XC)/R)); current leads when XC > XL; P = Irms**2 * R. Adiabatic steps: T2 = T1*(V1/V2)**(gamma-1) with V1 the volume before the step (compression heats the gas); W_on = n*Cv*(T_after - T_before) where T_before is the temperature at the start of that step (use distinct names per state, never chained assignments like a = b = x) with Cv = 1.5*R for a monatomic gas (2.5*R diatomic). Bat-and-ball riddles: ball = (total - difference)/2 (e.g. (1.10-1.00)/2 = 0.05), bat = ball + difference. Chords and straight tunnels through a uniform sphere: if theta is the central angle between the endpoints, the half-chord is R*sin(theta/2) and the sagitta (max depth of the chord below the surface) is R*(1 - cos(theta/2)). Do not use R*(1 - cos(theta)) for that depth, and do not name a value R*sin(theta) when the angle you substituted is theta/2. Motion in any straight frictionless chord is simple harmonic with omega = sqrt(g/R), the same period for every chord including a diameter, and max speed = omega * half-chord. Keep full precision: never round intermediates or results in the script (no round(), no sig-fig helpers); the server rounds. Assign only numbers: no strings, no f-strings, no formatted boxes or unit comments inside values; print(name, value) only. "
                     "Work-rate riddles: rate per machine = widgets / (machines * minutes); 5 machines making 5 widgets in 5 minutes means each machine makes 1 widget per 5 minutes, so 100 machines make 100 widgets in 5 minutes. "
                     "Use every value stated in the question exactly as given (v = 0.995c means v = 0.995*c; never round a speed to c or drop a factor; every distance travelled = v*t uses that v, never c, including the naive/non-relativistic distance). "
                     "Simplify radicals fully with sym_sqrt (sqrt(396) = 6*sqrt(11)). Use constants given by the user over the preloaded ones. Integrals and series: evaluate numerically with integrate/nsum. "
@@ -3926,6 +4234,7 @@ def review_policy(plan: str, owner: bool = False) -> Dict[str, Any]:
     pol = dict(REVIEW_TIERS[p])
     pol["repairs"] = min(pol["repairs"], _REVIEW_MAX_REPAIRS)
     pol["enabled"] = REVIEW_ENABLED
+    pol["repair_budget_s"] = float(os.getenv("DAEDALUS_REPAIR_BUDGET_S", "12") or "12")
     return pol
 
 
@@ -4078,10 +4387,26 @@ const vm = require('vm'); const src = require('fs').readFileSync(process.argv[2]
 { const M = require('module'); const deny = () => { throw new Error('blocked'); };
   M.prototype.require = deny; M._load = deny; process.binding = deny; process._linkedBinding = deny; process.dlopen = deny;
   for (const k of ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'Request', 'Response', 'Headers', 'require', 'module']) { try { delete globalThis[k]; globalThis[k] = undefined; } catch (e) {} } }
-let draws = 0, errors = [], rafq = [], timers = [], now = 0, handlers = [];
+let draws = 0, errors = [], rafq = [], timers = [], now = 0, handlers = [], trace = [];
 const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','strokeText','drawImage','putImageData','arc','lineTo','ellipse','rect','drawArrays','drawElements','render','clear']);
+function pushPt(kind, args) {
+  draws++;
+  let text = null; const nums = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (typeof a === 'string' && text === null) text = a.slice(0, 80);
+    else if (typeof a === 'number' && Number.isFinite(a)) nums.push(a);
+  }
+  if (kind === 'clear' || kind === 'fill' || kind === 'stroke' || kind === 'render') return;
+  if (kind === 'fillRect' && nums.length >= 4 && nums[2] >= 700 && nums[3] >= 500) return;
+  if (nums.length >= 2 && trace.length < 2500) {
+    const rec = {k: kind, t: Math.round(now), x: nums[0], y: nums[1]};
+    if (text) rec.text = text;
+    trace.push(rec);
+  }
+}
 function any(name) {
-  const f = function () { if (DRAW.has(name)) draws++; return any(name + '()'); };
+  const f = function () { if (DRAW.has(name)) pushPt(name, arguments); return any(name + '()'); };
   return new Proxy(f, { get(t, k) {
       if (k === Symbol.toPrimitive) return (h) => h === 'string' ? '' : 1;
       if (k === 'then') return undefined;
@@ -4093,9 +4418,9 @@ function any(name) {
       if (k === 'addEventListener') return function (ev, f) { if (typeof f === 'function') handlers.push(f); };
       if (typeof k === 'symbol') return undefined;
       if (k in t) return t[k];
-      if (DRAW.has(k)) return function () { draws++; return any(k); };
+      if (DRAW.has(k)) return function () { pushPt(String(k), arguments); return any(k); };
       return any(k); },
-    set(t, k, v) { if (typeof k === 'string' && k.startsWith('on') && typeof v === 'function') handlers.push(v); return true; }, apply(t, s, a) { if (DRAW.has(name)) draws++; return any(name); }, construct() { return any(name + ' new'); } });
+    set(t, k, v) { if (typeof k === 'string' && k.startsWith('on') && typeof v === 'function') handlers.push(v); return true; }, apply(t, s, a) { if (DRAW.has(name)) pushPt(name, a); return any(name); }, construct() { return any(name + ' new'); } });
 }
 const doc = any('document');
 const sandbox = { console: { log(){}, warn(){}, info(){}, debug(){}, error(...a){ errors.push('console.error: ' + a.map(String).join(' ').slice(0,200)); } },
@@ -4112,11 +4437,11 @@ const ctx = vm.createContext(sandbox);
 const scripts = JSON.parse(src);
 for (const s of scripts) { try { vm.runInContext(s, ctx, { timeout: 1500 }); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
 for (const f of timers.splice(0)) { try { f(); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
-for (let i = 0; i < 30 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+for (let i = 0; i < 46 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
 // Fire every registered handler (load, click, input, resize, key) once with a permissive event, then run a few more frames.
 for (const f of handlers.splice(0, 60)) { try { f(any('event')); } catch (e) { const m = String(e && e.name ? e.name + ': ' + e.message : e); if (/ReferenceError|is not defined|is not a function|Cannot read prop/.test(m)) errors.push(('In an event handler: ' + m).slice(0, 240)); } }
-for (let i = 0; i < 10 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
-process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws }));
+for (let i = 0; i < 8 && rafq.length; i++) { const q = rafq.splice(0); now += 16.7; for (const f of q) { try { f(now); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); break; } } }
+process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws, trace }));
 """
 
 
@@ -4361,6 +4686,160 @@ def physics_fact_mismatches(reply: str, facts: Optional[Dict[str, Any]]) -> List
         if val < 5 * a:
             out.append(f"{k} is given as {val:,.0f} km, but the verified value is {d1:,.0f} km from the {facts['primary']} ({d2:,.0f} km from the {facts['secondary']}).")
     return list(dict.fromkeys(out))[:3]
+
+
+def _wants_two_pendulums(lt: str) -> bool:
+    return bool(re.search(r"\b(?:two|pair of|both|second|another)\b[\s\w]{0,40}\bpendul|\b(?:diverge|offset)\b", lt or ""))
+
+
+def _sim_scripts(html_src: str) -> str:
+    scripts = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html_src or "", re.I))
+    return re.sub(r"/\*[\s\S]*?\*/|(?<![:\\\"'`])//[^\n]*", "", scripts)
+
+
+def sim_clock_issues(html_src: str) -> List[str]:
+    """A frame loop that takes a fixed number of steps, or never reads the wall clock, does not run in real time."""
+    scripts = _sim_scripts(html_src)
+    if "requestAnimationFrame" not in scripts:
+        return []
+    has_now = bool(re.search(r"performance\.now\s*\(|Date\.now\s*\(", scripts))
+    has_acc = bool(re.search(r"while\s*\(\s*[_A-Za-z]*acc\w*\s*(?:>=|>)", scripts))
+    fixed_for = re.search(r"for\s*\(\s*(?:let|var|const)?\s*\w+\s*=\s*0\s*;\s*\w+\s*<\s*(\d+)\s*;\s*\w+\s*\+\+", scripts)
+    one_step = re.search(r"\b(?:rk4|step|integrate|verlet)\s*\(\s*(?:0?\.\d+|\d+\s*/\s*\d+)\s*\)", scripts)
+    if fixed_for and not has_acc:
+        return ["The animation frame runs a fixed count of physics steps (" + fixed_for.group(1) + " per frame), so simulated time follows the frame rate. "
+                "Drive a fixed step H from a performance.now() remainder accumulator (while acc >= H) so one sim second equals one real second."]
+    if one_step and not has_acc and not re.search(r"while\s*\(", scripts):
+        return ["Each animation frame takes a single fixed physics step, so the sim runs at frame-rate speed rather than real time. "
+                "Use a performance.now() remainder accumulator and a while loop of fixed steps."]
+    if not has_now and (one_step or re.search(r"\b(?:theta|omega|time)\s*\+=", scripts)):
+        return ["The loop never reads performance.now(), so simulated time is not tied to the wall clock. "
+                "Accumulate dt from performance.now() and take fixed substeps from the remainder."]
+    return []
+
+
+def sim_entity_issues(user_text: str, html_src: str) -> List[str]:
+    """The requested bodies have to be drawn, and a race has to finish."""
+    scripts = _sim_scripts(html_src)
+    if not scripts:
+        return []
+    lt = (user_text or "").lower()
+    out: List[str] = []
+    if re.search(r"\bdouble pendulum\b", lt):
+        states = re.findall(r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*-?\d+(?:\.\d+)?\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*-?\d+(?:\.\d+)?\s*\]", scripts)
+        angs = [abs(float(a)) for a, _b in states] + [abs(float(b)) for _a, b in states]
+        if angs and max(angs) < 0.05:
+            out.append("Initial angles near 0 rad stay visually one pendulum and keep the energy near 0 J. "
+                       "Start near [2.0, 0, 2.0, 0], and when a second pendulum is requested start that copy near [2.01, 0, 2.0, 0].")
+        arcs = len(re.findall(r"\.arc\s*\(", scripts))
+        loops_bodies = bool(re.search(r"for\s*\([^)]*(?:pendulum|bob|copy|bodies|systems)", scripts, re.I))
+        wants_two = _wants_two_pendulums(lt)
+        if arcs < 2 and not loops_bodies:
+            out.append("A double pendulum is two rods and two bobs. Draw both bobs (arc) of every pendulum, each copy in its own color.")
+        elif wants_two and arcs < 4 and not loops_bodies and not re.search(r"for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+", scripts):
+            out.append("The request needs two complete pendulums. Draw both rods and both bobs of each one.")
+    if re.search(r"\b(?:race|beads?|brachistochrone|cycloid)\b", lt) and re.search(r"requestAnimationFrame", scripts):
+        if not re.search(r"leaderboard|finished|finishLine|finish_line|\bfinishedAt\b|\bplaces\b", scripts, re.I):
+            out.append("A race must stop each racer's timer when it reaches the finish, store that time, and fill the leaderboard. Do not let the timer run forever.")
+        if len(re.findall(r"\.arc\s*\(", scripts)) < 2 and not re.search(r"for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+", scripts):
+            out.append("Draw one moving marker per bead, and keep every marker inside the canvas.")
+    return out[:3]
+
+
+def pan_mapping_issues(html_src: str) -> List[str]:
+    """Screen-pixel pan must divide by the same scale toScreen multiplies by, including zoom."""
+    scripts = _sim_scripts(html_src)
+    if not re.search(r"\bpanX\b", scripts):
+        return []
+    if re.search(r"\bpan[XY]\s*[+\-]=\s*[^/;\n]*\*\s*(?:zoom|__daedZoom)\b", scripts):
+        return ["Pan adds a mouse delta multiplied by zoom, so the scene moves farther than the pointer as you zoom in. "
+                "With s = baseScale * zoom, use panX -= dx / s and panY += dy / s."]
+    uses_zoom = bool(re.search(r"(?:baseScale|scale)\s*\*\s*zoom|zoom\s*\*\s*(?:baseScale|scale)", scripts))
+    bad_div = re.search(r"\bpan[XY]\s*[+\-]=\s*[^;\n]*/\s*\(?\s*(?:baseScale|scale)\b(?!\s*\*\s*zoom)", scripts)
+    good_div = re.search(r"\bpan[XY]\s*[+\-]=\s*[^;\n]*/\s*\(?\s*(?:[^;\n]*\*\s*zoom|s)\b", scripts)
+    if uses_zoom and bad_div and not good_div:
+        return ["Pan divides the mouse delta by the base scale but not by zoom, so a drag moves the scene by about the zoom factor too far. "
+                "Divide by (baseScale * zoom) so one screen pixel of drag is one screen pixel of motion at every zoom."]
+    return []
+
+
+def world_pan_for_screen_pixels(dx: float, dy: float, base_scale: float, zoom: float) -> Tuple[float, float]:
+    """World-space camera delta that moves the scene by (dx, dy) screen pixels. s = base_scale * zoom, world = pixels / s."""
+    s = float(base_scale) * float(zoom)
+    if not s:
+        return (0.0, 0.0)
+    return (float(dx) / s, float(dy) / s)
+
+
+def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """Headless draw trace: static markers, geometry off the 800x600 canvas, a sim clock that is not real time, missing bodies."""
+    pts = [p for p in (trace or []) if isinstance(p, dict) and "x" in p and "y" in p]
+    if len(pts) < 4:
+        return []
+    out: List[str] = []
+    W, H = 800.0, 600.0
+    outside = edge = 0
+    for p in pts:
+        x, y = float(p["x"]), float(p["y"])
+        if x < 0 or y < 0 or x > W or y > H:
+            outside += 1
+        if x <= 1 or y <= 1 or x >= W - 1 or y >= H - 1:
+            edge += 1
+    if outside > 0.25 * len(pts) or edge > 0.25 * len(pts):
+        out.append("Drawn geometry sits off the canvas or piled against the edge. Fit the whole trajectory inside the view. "
+                   "The canvas y axis points down, so a descending curve starts in the upper area and ends lower down.")
+    markers = [p for p in pts if p.get("k") in ("arc", "ellipse")]
+    sample = markers if len(markers) >= 4 else [p for p in pts if p.get("k") not in ("lineTo", "moveTo", "fillText")]
+    early = [p for p in sample if float(p.get("t") or 0) < 200]
+    late = [p for p in sample if float(p.get("t") or 0) > 600]
+    static = False
+    if len(early) >= 2 and len(late) >= 2:
+        moved = 0
+        for p in late:
+            d = min(math.hypot(float(p["x"]) - float(q["x"]), float(p["y"]) - float(q["y"])) for q in early)
+            if d > 4:
+                moved += 1
+        if moved / len(late) < 0.08:
+            static = True
+            out.append("The simulation is static over time: marker positions do not change between early and late frames. "
+                       "Step the bodies inside the wall-clock accumulator and redraw them every frame.")
+    texts = [p for p in pts if p.get("k") == "fillText" and p.get("text")]
+    timed = []
+    for p in texts:
+        tx = str(p.get("text"))
+        tm = re.search(r"(?:time|t)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", tx, re.I) or re.search(r"(-?\d+(?:\.\d+)?)\s*s\b", tx)
+        if tm:
+            timed.append((float(p.get("t") or 0), float(tm.group(1))))
+    if len(timed) >= 4:
+        dt_wall = (timed[-1][0] - timed[0][0]) / 1000.0
+        dt_sim = timed[-1][1] - timed[0][1]
+        if dt_wall > 0.4 and dt_sim > 0.05:
+            rate = dt_sim / dt_wall
+            if rate < 0.55 or rate > 2.2:
+                out.append(f"Simulated time advances at {rate:.2f}x real time. Step with a performance.now() remainder so one sim second equals one real second at speed 1.")
+        if static and timed[-1][1] > timed[0][1] + 0.2:
+            out.append("A readout timer keeps increasing while the drawn bodies stay put. Advance the bodies on the same clock, and stop a race timer at the finish.")
+    lt = (user_text or "").lower()
+    if markers:
+        by: Dict[float, int] = {}
+        for p in markers:
+            t = float(p.get("t") or 0)
+            if t < 400:
+                continue
+            by[t] = by.get(t, 0) + 1
+        if by:
+            avg = sum(by.values()) / len(by)
+            if re.search(r"\bdouble pendulum\b", lt):
+                need = 4 if _wants_two_pendulums(lt) else 2
+                if avg + 0.25 < need:
+                    out.append(f"The scene draws about {avg:.0f} pendulum bob(s) per frame, but the request needs {need}. Draw both rods and both bobs of every pendulum.")
+            elif re.search(r"\b(?:race|beads?|brachistochrone)\b", lt) and avg + 0.25 < 2:
+                out.append("A bead race needs one moving marker per bead. Draw each bead every frame.")
+    return out[:4]
+
+
+def sim_static_issues(user_text: str, html_src: str) -> List[str]:
+    return (sim_clock_issues(html_src) + sim_entity_issues(user_text, html_src) + pan_mapping_issues(html_src))[:4]
 
 
 def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
@@ -4643,22 +5122,23 @@ def _playwright_runtime_check(html_src: str, facts: Optional[Dict[str, Any]] = N
         return None
 
 
-def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """{'ok', 'issues', 'engine'}: static checks always, then a runtime check (Playwright, else node, else none).
-    A canvas app that draws nothing after load is reported as a blank canvas."""
+def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[str, Any]] = None, user_text: str = "") -> Dict[str, Any]:
+    """{'ok', 'issues', 'engine'}: static checks, then a runtime check.
+    A 2D canvas uses the node harness first; a conclusive node result skips Playwright. WebGL and Three.js still use Playwright.
+    A blank canvas, a scene that does not move, or geometry off the canvas is a failure."""
     issues = _static_html_check(html_src)
     engine = "static"
     if runtime and REVIEW_RENDER_CHECK and not issues:
         res = None
-        if REVIEW_RENDER_ENGINE in ("auto", "playwright"):
-            res = _playwright_runtime_check(html_src, facts)
-        if res is None and REVIEW_RENDER_ENGINE in ("auto", "node"):
+        uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
+        if not uses_gl and REVIEW_RENDER_ENGINE in ("auto", "node"):
             res = _node_runtime_check(html_src)
+        if res is None and REVIEW_RENDER_ENGINE in ("auto", "playwright"):
+            res = _playwright_runtime_check(html_src, facts)
         if res is not None:
             engine = res.get("engine", engine)
             issues += [f"Runtime error: {e}" for e in res.get("errors", [])]
             uses_canvas = bool(re.search(r"<canvas\b|createElement\(\s*[\"']canvas", html_src, re.I))
-            uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
             if uses_canvas and not uses_gl and res.get("draws") == 0 and not res.get("errors"):
                 issues.append("Blank canvas: nothing is drawn after the page loads (the animation loop never draws or never starts).")
             elif res.get("content_frac") is not None and res["content_frac"] < 0.0015 and not res.get("errors"):
@@ -4687,6 +5167,7 @@ def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[
             if res.get("dead_buttons"):
                 issues.append("Clicking these buttons changes nothing visible: " + ", ".join(res["dead_buttons"][:5]) + ". Each click must change the scene at once "
                               "(add a visible object, move it, or update a readout).")
+            issues = sim_trace_issues(user_text, res.get("trace") or []) + issues
     return {"ok": not issues, "issues": issues[:6], "engine": engine, "warnings": sim_hud_warnings(html_src)}
 
 
@@ -4756,13 +5237,17 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
             trace.append("Three.js Importmap Added")
     full, split_issues = inline_local_scripts(reply, art)
     facts = physics_facts(user_text) if facts_note else None
-    res = render_check_html(art, runtime=policy.get("runtime", True), facts=facts)
-    extra = split_issues + physics_sanity_issues(user_text, full)
+    res = render_check_html(art, runtime=policy.get("runtime", True), facts=facts, user_text=user_text)
+    extra = sim_static_issues(user_text, full) + split_issues + physics_sanity_issues(user_text, full)
     if extra:
-        res = {**res, "ok": False, "issues": (res["issues"] + extra)[:6]}
+        merged = []
+        for item in extra + res["issues"]:
+            if item not in merged:
+                merged.append(item)
+        res = {**res, "ok": False, "issues": merged[:6]}
     info.update(checked=True, engine=res["engine"], issues_before=res["issues"], issues_after=res["issues"])
     pending_gaps = list(gaps or [])
-    t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 30.0))
+    t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 12.0))
     for attempt in range(min(2, policy.get("repairs", 0))):
         if res["ok"] or time.monotonic() > t_deadline:
             break
@@ -4781,11 +5266,15 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
         fixed_art = add_three_importmap(patched, new_art)
         if fixed_art != new_art:
             patched, new_art = _replace_html_artifact(patched, new_art, fixed_art), fixed_art
-        new_res = render_check_html(new_art, runtime=policy.get("runtime", True), facts=facts)
+        new_res = render_check_html(new_art, runtime=policy.get("runtime", True), facts=facts, user_text=user_text)
         new_full, new_split = inline_local_scripts(patched, new_art)
-        new_extra = new_split + physics_sanity_issues(user_text, new_full)
+        new_extra = sim_static_issues(user_text, new_full) + new_split + physics_sanity_issues(user_text, new_full)
         if new_extra:
-            new_res = {**new_res, "ok": False, "issues": (new_res["issues"] + new_extra)[:6]}
+            merged = []
+            for item in new_extra + new_res["issues"]:
+                if item not in merged:
+                    merged.append(item)
+            new_res = {**new_res, "ok": False, "issues": merged[:6]}
         new_gaps = checklist_gaps(pending_gaps, new_art) if pending_gaps else []
         new_rt = sum(1 for x in new_res["issues"] if x.startswith("Runtime error"))
         old_rt = sum(1 for x in res["issues"] if x.startswith("Runtime error"))
@@ -4804,7 +5293,10 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
 
 # --- Math and live-data checks (deterministic first) ------------------------
 SANDBOX_DERIVATION_NOTE = ("Use the verified values above only to check your arithmetic. Answer each requested part in its own labelled section, "
-                           "in order, with the actual working that derives its result (not a restatement of a known value), then box that part's result.")
+                           "in order, with the actual working that derives its result (not a restatement of a known value), then box that part's result. "
+                           "For a chord or straight tunnel in a uniform sphere, half-chord length is R*sin(theta/2) and max depth is the sagitta R*(1-cos(theta/2)), "
+                           "with theta the central angle between the endpoints. Do not attach R*(1-cos(theta)) or the label R*sin(theta) to a half-angle number. "
+                           "The period is the same for every chord, omega = sqrt(g/R), and max speed is omega times the half-chord.")
 
 
 def unlabelled_parts(user_text: str, reply: str) -> List[str]:
@@ -7424,6 +7916,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
         active_model = route_model_for_task(user_plan, model, complexity)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
+        if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "pilot", "commander"):
+            max_out = max(max_out, 16384)
         effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
         temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
         version = served_version(user_plan, model)
@@ -7442,12 +7936,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
 
         async def _opt_math():
-            if user_plan in ("plus", "premium", "pilot", "commander") and needs_deterministic_math_sandbox(user_text) and not pure_build_request:
-                mixed = bool(_LIVE_DATA_CLAUSE.search(user_text))
+            if route_math_sandbox(user_text, user_plan):
                 try:
-                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=14.0 if mixed else 9.0)
+                    return await asyncio.wait_for(run_deterministic_math_prepass(user_text), timeout=12.0)
                 except asyncio.TimeoutError:
-                    print("[math] prepass timed out" + (" (mixed math + live data)" if mixed else ""), flush=True)
+                    print("[math] prepass timed out", flush=True)
                     return None
             return None
 
@@ -7500,7 +7993,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\bdouble pendulum\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
-            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE})
+            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
             layout = SIM_LAYOUT_FIXED_NOTE if re.search(r"\b\d{3,4}\s*[x×]\s*\d{3,4}\b", lowered_text) else SIM_LAYOUT_NOTE
             if re.search(r"\bdouble pendulum\b", lowered_text):
@@ -7509,9 +8002,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
             else:
                 choice = SIM_CHOICE_NOTE
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "")})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulum\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "") + SIM_RUNTIME_NOTE})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
@@ -7691,20 +8184,35 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         # Typographic spaces (em, thin, narrow no-break) after part labels hide the labels from the part, box and dedupe checks.
         raw = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", raw))
         raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
-        if version not in ("sol", "astra") and cached is None and time.monotonic() - t_start < 11.0 and reply_looks_incomplete(raw, sandbox_math):
+        if version not in ("sol", "astra") and cached is None and reply_looks_incomplete(raw, sandbox_math, user_text):
             try:
                 t_cont = time.monotonic()
                 cont = await asyncio.wait_for(asyncio.to_thread(
                     call_llm_with_failover, MODEL_PAID,
-                    messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result. No repetition, no preamble."}],
-                    temperature, min(max_out, 4096), False, "low",
-                ), timeout=max(2.0, 13.0 - (time.monotonic() - t_start)))
+                    messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result, including the complete program if one was requested. No repetition, no preamble."}],
+                    temperature, min(max_out, 8192), False, "low",
+                ), timeout=20.0)
                 stage_times["continue"] = round(time.monotonic() - t_cont, 2)
                 head = re.sub(r"\s+", " ", (cont or "").strip())[:60]
                 redundant = bool(re.search(r"previous (?:response|answer)|no further (?:steps|action)|already (?:complete|provided)|nothing (?:more|further) to add", cont or "", flags=re.IGNORECASE))
                 if cont and cont.strip() and not redundant and head not in re.sub(r"\s+", " ", raw):
                     raw = raw.rstrip() + "\n" + cont.lstrip()
 
+            except Exception:
+                pass
+        raw, formula_issues = apply_math_quantity_checks(raw, sandbox_math, user_text)
+        if formula_issues and cached is None and version not in ("sol", "astra"):
+            try:
+                fixed_q = await asyncio.wait_for(asyncio.to_thread(
+                    call_llm_with_failover, MODEL_PAID,
+                    messages + [{"role": "assistant", "content": raw}, {"role": "user", "content":
+                                 "These stated expressions do not equal the numbers written after them: " + "; ".join(formula_issues[:4])
+                                 + ". Correct each formula and its number. Keep the rest of the answer, including any code."}],
+                    temperature, min(max_out, 4096), False, "low",
+                ), timeout=12.0)
+                if fixed_q and len(expression_result_mismatches(re.sub(r"```[\s\S]*?```", " ", fixed_q))) < len(formula_issues):
+                    raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed_q, sandbox_math), requested_sig_figs(user_text), sandbox_math)
+                    trace_log.append("Quantity Repair")
             except Exception:
                 pass
 
@@ -7761,7 +8269,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["deep"] = round(time.monotonic() - t_deep, 2)
             print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
         render_info: Dict[str, Any] = {}
-        render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 2, "runtime": True, "review_fill": False, "checklist_llm": False}
+        render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 2, "runtime": True, "review_fill": False, "checklist_llm": False,
+                                                                 "repair_budget_s": float(os.getenv("DAEDALUS_REPAIR_BUDGET_S", "12") or "12")}
                                                                 if is_legacy_11(user_plan, model) else review_pol)
         if cached is None and render_pol["enabled"] and _extract_html_artifact(raw):
             t_rc = time.monotonic()
@@ -7770,6 +8279,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["render"] = round(time.monotonic() - t_rc, 2)
             stage_times["repairs"] = render_info.get("repairs", 0)
 
+        if cached is None:
+            with_prose = ensure_sim_prose(raw, user_text, sandbox_math)
+            if with_prose != raw:
+                raw = with_prose
+                trace_log.append("Sim Result Summary")
         if cached is None and phys_facts and "```" in raw and len(re.sub(r"```[\s\S]*?```", "", raw).strip()) < 120:
             summary = physics_facts_summary(phys_facts)
             if summary:
