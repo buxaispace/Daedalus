@@ -249,6 +249,14 @@ OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "z-ai/glm-5.3-flash")
 OPENROUTER_PROVIDER = {"sort": "throughput", "max_price": {"prompt": 0.2, "completion": 0.6}, "allow_fallbacks": True, "data_collection": "deny"}
 _OR_COOLDOWN_UNTIL = [0.0]
 HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
+# 1.1 and 1.2 never answer from a smaller model: only Groq 120B and the OpenRouter model (OPENROUTER_MODEL_12) are allowed.
+STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier", default="")
+STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
+BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
+
+
+class DaedalusBusy(RuntimeError):
+    pass
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
@@ -1017,10 +1025,49 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
         return None
 
 
+def _strict_groq_120b(msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> Optional[str]:
+    """Groq 120B only: one pass over the keys, a brief wait for a cooling key, then one retry. None when it stays unavailable."""
+    for attempt in range(2):
+        try:
+            out = _call_llm_cascade(MODEL_PAID, msgs, temp, mt, False, eff, strict=True)
+            if out and out.strip():
+                return out
+        except Exception as e:
+            print(f"[strict] groq 120b attempt {attempt + 1} failed: {type(e).__name__}", flush=True)
+        if attempt == 0:
+            ready_at = min([_KEY_COOLDOWN_UNTIL.get((i, MODEL_PAID), 0.0) for i in range(len(groq_clients))] or [0.0])
+            time.sleep(min(3.0, max(0.5, ready_at - time.monotonic())))
+    return None
+
+
+def _strict_call(tier: str, msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> str:
+    """1.2: OpenRouter, then Groq 120B. 1.1: Groq 120B (with one brief retry), then OpenRouter. Raises DaedalusBusy when neither answers."""
+    order = ("openrouter", "groq") if tier == "1.2" else ("groq", "openrouter")
+    for prov in order:
+        _LLM_TL.model = None
+        out = call_openrouter(msgs, temp, mt, eff) if prov == "openrouter" else _strict_groq_120b(msgs, temp, mt, eff)
+        if out and out.strip():
+            if prov == "groq":
+                _LLM_TL.model = MODEL_PAID
+            return out
+    _LLM_TL.model = None
+    if STRICT_RAISE.get():
+        raise DaedalusBusy(BUSY_MESSAGE)
+    return ""  # a helper pass (repair, review, prepass) simply keeps the main answer when no full-size model is free
+
+
 def call_llm_with_failover(*args, **kwargs) -> str:
     _LLM_TL.model = None
     out = None
     model = kwargs.get("model", args[0] if args else "")
+    tier = STRICT_TIER.get()
+    if tier and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False) and ("120b" in (model or "") or "qwen" in (model or "")):
+        out = _strict_call(tier, kwargs.get("messages", args[1] if len(args) > 1 else []), kwargs.get("temperature", args[2] if len(args) > 2 else 0.2),
+                           kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000), kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None))
+        served = SERVED_MODELS.get()
+        if served is not None and _LLM_TL.model:
+            served.append(_LLM_TL.model)
+        return out
     if USE_OPENROUTER.get() and "120b" in (model or "") and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False):
         msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
         temp = kwargs.get("temperature", args[2] if len(args) > 2 else 0.2)
@@ -1037,7 +1084,7 @@ def call_llm_with_failover(*args, **kwargs) -> str:
 
 def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
-    vision_mode: bool = False, reasoning_effort: Optional[str] = None,
+    vision_mode: bool = False, reasoning_effort: Optional[str] = None, strict: bool = False,
 ) -> str:
     last_err = None
     n_clients = len(groq_clients)
@@ -1064,7 +1111,9 @@ def _call_llm_cascade(
         raise RuntimeError("Daedalus Vision is temporarily busy.")
 
     # Pure Groq Model Cascade: 120b -> qwen3.8-27b -> 20b across all Groq keys
-    if "120b" in model:
+    if strict:
+        model_cascade = [MODEL_PAID]
+    elif "120b" in model:
         model_cascade = list(GROQ_PRIMARY_FALLBACK_POOL)
         if HOLD_PRIMARY.get():
             model_cascade = [model, "wait", model] + model_cascade[1:]
@@ -1908,7 +1957,7 @@ def get_max_tokens_for_plan(plan: str, is_coding: bool = False) -> int:
 def route_model_for_task(plan: str, requested_model: Optional[str], complexity: str) -> str:
     """Trivial chit-chat always goes to the fast 20B model (separate quota pool); everything else honours the plan."""
     p = (plan or "free").lower()
-    if complexity == "trivial":
+    if complexity == "trivial" and resolve_model_for_user(plan, requested_model) == MODEL_FREE:
         return MODEL_FREE
     if p == "premium" and normalize_model_slug(requested_model) != "daedalus-1.0":
         return MODEL_PAID
@@ -6955,6 +7004,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+        STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version)
         lowered_text = user_text.lower()
@@ -7175,9 +7225,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             trace_log.append("Instant Cache")
         else:
             t_main = time.monotonic()
-            raw = await asyncio.to_thread(
-                call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
-            )
+            STRICT_RAISE.set(True)
+            try:
+                raw = await asyncio.to_thread(
+                    call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
+                )
+            except DaedalusBusy:
+                STRICT_RAISE.set(False)
+                print(f"[strict] conv={conv.id} no allowed model available", flush=True)
+                return JSONResponse({"reply": BUSY_MESSAGE, "title": conv.title, "model": f"Daedalus {version}", "model_requested": normalize_model_slug(model),
+                                     "trace": ["Busy: no full-size model available"], "usage": usage_status(db, user), "busy": True})
+            STRICT_RAISE.set(False)
             stage_times["main"] = round(time.monotonic() - t_main, 2)
             prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
             if re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
@@ -7441,7 +7499,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
-        if version == "1.2" and served_models:
+        if version in ("1.1", "1.2") and served_models:
             trace_log.append("Provider: OpenRouter" if served_models[0].startswith("openrouter:") else "Provider: Groq")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
