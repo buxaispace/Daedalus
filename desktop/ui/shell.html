@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Daedalus by AstroVectAI</title>
+  <link rel="stylesheet" href="shell.css" />
+</head>
+<body>
+  <header>
+    <img src="../assets/logo.png" alt="AstroVectAI galaxy mark" width="36" height="36" />
+    <div>
+      <h1>Daedalus by AstroVectAI</h1>
+      <p>Computer use reads the screen structure first. Stop with the button or Alt+Shift+S.</p>
+    </div>
+    <div id="status">Checking plan...</div>
+  </header>
+  <main>
+    <form id="task-form">
+      <label for="task">Task</label>
+      <textarea id="task" placeholder="Tell Daedalus what to do on this computer"></textarea>
+      <div class="row">
+        <button type="submit" id="start">Start</button>
+        <button type="button" class="ghost" id="stop" disabled>Stop</button>
+      </div>
+    </form>
+    <section>
+      <label>Step log</label>
+      <div id="log" aria-live="polite"></div>
+    </section>
+  </main>
+  <div id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="card">
+      <h2 id="confirm-title">Confirm this action</h2>
+      <p id="confirm-text"></p>
+      <div class="row">
+        <button type="button" id="confirm-allow">Allow</button>
+        <button type="button" class="ghost" id="confirm-deny">Deny</button>
+      </div>
+    </div>
+  </div>
+  <script src="shell.js"></script>
+</body>
+</html>

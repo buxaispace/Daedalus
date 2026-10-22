@@ -298,7 +298,7 @@
     #plans-modal.open { display: flex; }
     .plans-card {
       background: var(--surface); border: 1px solid var(--border-strong); border-radius: 24px;
-      padding: 26px; max-width: 780px; width: 100%; max-height: 90vh; overflow-y: auto;
+      padding: 26px; max-width: 1180px; width: 100%; max-height: 90vh; overflow-y: auto;
     }
     #plans-upsell-banner {
       display: none; background: rgba(129,140,248,0.12); border: 1px solid rgba(129,140,248,0.35);
@@ -693,8 +693,14 @@
           <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
             <ul><li>Unlimited messages</li><li>Early access to Daedalus 1.2, plus 1.0 and 1.1</li><li>Deepest reasoning and full self-checks</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
+          <div class="ld-plan" id="plan-pilot"><h3>Pilot</h3><div class="ld-price">${{ pilot_price }}<span>/mo</span></div>
+            <ul><li>Sol model ({{ pilot_model }})</li><li>Full desktop computer use in the Daedalus app</li><li>{{ pilot_prompt_cap }} input and {{ pilot_completion_cap }} output tokens a day</li><li>Daedalus 1.0, 1.1 and 1.2 included</li><li>Screenshots only when the screen has no usable controls</li><li>Everything in Premium</li></ul>
+            <button type="button" class="ld-btn" data-auth="register">Get Pilot</button></div>
+          <div class="ld-plan" id="plan-commander"><h3>Commander</h3><div class="ld-price">${{ commander_price }}<span>/mo</span></div>
+            <ul><li>Astra model ({{ commander_model }})</li><li>Full desktop computer use in the Daedalus app</li><li>{{ commander_prompt_cap }} input and {{ commander_completion_cap }} output tokens a day</li><li>Sol plus Daedalus 1.0, 1.1 and 1.2</li><li>Local MCP servers from the desktop app</li><li>Everything in Pilot</li></ul>
+            <button type="button" class="ld-btn" data-auth="register">Get Commander</button></div>
         </div>
-        <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %} Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %} Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. Pilot and Commander reset their token budgets daily at midnight ET. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -707,7 +713,8 @@
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Card subscriptions through Stripe renew monthly and can be cancelled anytime.</p></details>
-          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. The app shows how much you have left.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. Pilot includes {{ pilot_prompt_cap }} input tokens and {{ pilot_completion_cap }} output tokens a day on Sol. Commander includes {{ commander_prompt_cap }} input tokens and {{ commander_completion_cap }} output tokens a day on Astra. The app shows how much you have left.</p></details>
+          <details><summary>What are Pilot and Commander?</summary><p>Pilot (${{ pilot_price }}/mo) runs {{ pilot_model }}. Commander (${{ commander_price }}/mo) runs {{ commander_model }}. Both keep the API key on the server. In the Windows desktop app they can use the computer: the agent reads the accessibility tree, acts on element ids, and takes a screenshot only when that tree is empty or the screen is a game, canvas or image. Purchases, sends and deletes ask you first.</p></details>
         </div>
       </div>
     </section>
@@ -766,8 +773,10 @@
             <button type="button" id="plan-badge">free</button>
             <div id="model-tabs-wrap">
               <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
-              <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1"></button>
-              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2"></button>
+              <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1">Daedalus 1.1</button>
+              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2">Daedalus 1.2</button>
+              <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol">Pilot</button>
+              <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra">Commander</button>
             </div>
           </div>
           <div class="header-right">
@@ -866,6 +875,36 @@
           </div>
           <button type="button" id="btn-premium">Upgrade to Premium</button>
           <button type="button" class="btn-stripe" id="btn-premium-stripe" style="display:none">Pay with card (Stripe) · $8/mo</button>
+        </div>
+        <div class="plan-box" id="plan-box-pilot">
+          <div>
+            <h3>Pilot</h3>
+            <div class="price">${{ pilot_price }}/mo</div>
+            <ul>
+              <li>• Sol ({{ pilot_model }})</li>
+              <li>• {{ pilot_prompt_cap }} input / {{ pilot_completion_cap }} output tokens a day</li>
+              <li>• Desktop computer use, included</li>
+              <li>• Daedalus 1.0, 1.1 and 1.2</li>
+              <li>• Everything in Premium</li>
+            </ul>
+          </div>
+          <button type="button" id="btn-pilot">Upgrade to Pilot</button>
+          <button type="button" class="btn-stripe" id="btn-pilot-stripe" style="display:none">Pay with card (Stripe) · ${{ pilot_price }}/mo</button>
+        </div>
+        <div class="plan-box" id="plan-box-commander">
+          <div>
+            <h3>Commander</h3>
+            <div class="price">${{ commander_price }}/mo</div>
+            <ul>
+              <li>• Astra ({{ commander_model }})</li>
+              <li>• {{ commander_prompt_cap }} input / {{ commander_completion_cap }} output tokens a day</li>
+              <li>• Desktop computer use, included</li>
+              <li>• Sol plus Daedalus 1.0, 1.1 and 1.2</li>
+              <li>• Everything in Pilot</li>
+            </ul>
+          </div>
+          <button type="button" id="btn-commander">Upgrade to Commander</button>
+          <button type="button" class="btn-stripe" id="btn-commander-stripe" style="display:none">Pay with card (Stripe) · ${{ commander_price }}/mo</button>
         </div>
       </div>
       <p id="stripe-note" style="display:none;font-size:0.78rem;color:var(--muted);margin-top:12px;line-height:1.5;">The Upgrade buttons pay with Cash App; the purple buttons pay by card. Card payments through Stripe renew monthly and can be cancelled anytime; moving from Plus to Premium by card only charges the prorated difference. Stripe may decline a Cash App Card; if that happens, use the Cash App option instead.</p>
@@ -1580,11 +1619,13 @@ window.previewHtmlArtifact = function(btn) {
     const plansUpsellBanner = document.getElementById("plans-upsell-banner"), premiumPriceLabel = document.getElementById("premium-price-label");
     const plansClose = document.getElementById("plans-close"), btnPlus = document.getElementById("btn-plus");
     const btnPremium = document.getElementById("btn-premium"), btnFree = document.getElementById("btn-free");
+    const btnPilot = document.getElementById("btn-pilot"), btnCommander = document.getElementById("btn-commander");
     const cashappBox = document.getElementById("cashapp-checkout-box"), cashappTitle = document.getElementById("cashapp-title");
     const cashappTagLabel = document.getElementById("cashapp-tag-label"), cashappCodePill = document.getElementById("cashapp-code-pill");
     const cashappPayLink = document.getElementById("cashapp-pay-link"), cashappVerifyBtn = document.getElementById("cashapp-verify-btn");
     const cashappStatusMsg = document.getElementById("cashapp-status-msg");
     const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1"), tab11v = document.getElementById("tab-1-1v");
+    const tabSol = document.getElementById("tab-sol"), tabAstra = document.getElementById("tab-astra");
 
     let isRegister = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
     let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0"), currentPaymentCode = "", cashappPollTimer = null;
@@ -1615,7 +1656,7 @@ window.previewHtmlArtifact = function(btn) {
     function renderUsage(u) {
       if (!u || u.unlimited || !u.limit) { usageMeter.hidden = true; return; }
       const left = Math.max(0, u.remaining), pct = Math.min(100, Math.round(100 * (u.limit - left) / u.limit));
-      umLabel.textContent = left + " of " + u.limit + " messages left " + (u.period === "week" ? "this week" : "today");
+      umLabel.textContent = u.label || (left + " of " + u.limit + " messages left " + (u.period === "week" ? "this week" : "today"));
       umReset.textContent = "Resets " + u.resets_label;
       umFill.style.width = pct + "%";
       usageMeter.classList.toggle("low", left > 0 && left / u.limit <= 0.2);
@@ -1645,48 +1686,71 @@ window.previewHtmlArtifact = function(btn) {
     function applyPlanUI() {
       refreshUsage();
       planBadge.textContent = userPlan || "free";
-      canUploads = userPlan === "plus" || userPlan === "premium";
+      canUploads = userPlan === "plus" || userPlan === "premium" || userPlan === "pilot" || userPlan === "commander";
       verifyBanner.style.display = emailVerified ? "none" : "flex";
 
       const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
       const manual = localStorage.getItem("daedalus_manual_choice");
       const manualSlug = manual ? "daedalus-" + manual : "";
       selectedModel = allowed.includes(manualSlug) ? manualSlug : allowed[allowed.length - 1];
-      [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"]].forEach(([btn, slug, label]) => {
+      [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"], [tabSol, "daedalus-sol", "Pilot"], [tabAstra, "daedalus-astra", "Commander"]].forEach(([btn, slug, label]) => {
         const locked = !allowed.includes(slug);
         btn.classList.toggle("locked", locked);
         btn.innerHTML = label + (locked ? " " + SVG_LOCK : "");
-        btn.title = locked ? (slug === "daedalus-1.2" ? "Premium early access. Upgrade to Premium to unlock." : "Upgrade to Plus to unlock.") : "";
+        const lockTitle = {
+          "daedalus-1.2": "Premium early access. Upgrade to Premium to unlock.",
+          "daedalus-sol": "Upgrade to Pilot ($29/mo) to unlock.",
+          "daedalus-astra": "Upgrade to Commander ($99/mo) to unlock."
+        };
+        btn.title = locked ? (lockTitle[slug] || "Upgrade to Plus to unlock.") : "";
         btn.classList.toggle("active", !locked && slug === selectedModel);
       });
       localStorage.setItem("daedalus_selected_model", selectedModel);
 
       const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
-      if (userPlan === "premium") {
-        premiumPriceLabel.innerHTML = "$8/mo";
-        btnFree.disabled = true; btnFree.textContent = "Included";
-        btnPlus.disabled = true; btnPlus.textContent = "Included";
-        btnPremium.disabled = true; btnPremium.textContent = "Current plan" + daysSuffix;
-      } else if (userPlan === "plus") {
+      const rank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[userPlan] || 0;
+      if (userPlan === "plus") {
         premiumPriceLabel.innerHTML = '+$4 upgrade <span class="price-sub">Pay just the $4 difference for your current month</span>';
-        btnFree.disabled = true; btnFree.textContent = "Included";
-        btnPlus.disabled = true; btnPlus.textContent = "Current plan" + daysSuffix;
-        btnPremium.disabled = false; btnPremium.textContent = "Upgrade to Premium ($4)";
       } else {
         premiumPriceLabel.innerHTML = "$8/mo";
-        btnFree.disabled = true; btnFree.textContent = "Current plan";
-        btnPlus.disabled = false; btnPlus.textContent = "Upgrade to Plus ($4)";
-        btnPremium.disabled = false; btnPremium.textContent = "Upgrade to Premium ($8)";
       }
+      function setTierButton(btn, planName, upgradeText) {
+        const planRank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[planName] || 0;
+        if (userPlan === planName) {
+          btn.disabled = true; btn.textContent = "Current plan" + (planName === "free" ? "" : daysSuffix);
+        } else if (planRank < rank) {
+          btn.disabled = true; btn.textContent = "Included";
+        } else {
+          btn.disabled = false; btn.textContent = upgradeText;
+        }
+      }
+      if (userPlan === "free") {
+        btnFree.disabled = true; btnFree.textContent = "Current plan";
+      } else {
+        btnFree.disabled = true; btnFree.textContent = "Included";
+      }
+      setTierButton(btnPlus, "plus", "Upgrade to Plus ($4)");
+      setTierButton(btnPremium, "premium", userPlan === "plus" ? "Upgrade to Premium ($4)" : "Upgrade to Premium ($8)");
+      setTierButton(btnPilot, "pilot", "Upgrade to Pilot ($29)");
+      setTierButton(btnCommander, "commander", "Upgrade to Commander ($99)");
     }
 
-    const PLAN_MODELS = { free: ["daedalus-1.0"], plus: ["daedalus-1.0", "daedalus-1.1"], premium: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2"] };
+    const PLAN_MODELS = {
+      free: ["daedalus-1.0"],
+      plus: ["daedalus-1.0", "daedalus-1.1"],
+      premium: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2"],
+      pilot: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"],
+      commander: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"]
+    };
     function pickModel(slug) {
       const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
       if (!allowed.includes(slug)) {
-        openPlansWithUpsell(slug === "daedalus-1.2"
-          ? "Daedalus 1.2 is Premium early access. Upgrade to Premium ($8/mo) to use it."
-          : "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
+        const upsell = {
+          "daedalus-1.2": "Daedalus 1.2 is Premium early access. Upgrade to Premium ($8/mo) to use it.",
+          "daedalus-sol": "Pilot is $29/mo and includes the Sol model and desktop computer use.",
+          "daedalus-astra": "Commander is $99/mo and includes the Astra model and desktop computer use."
+        };
+        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
         return;
       }
       selectedModel = slug;
@@ -1696,11 +1760,13 @@ window.previewHtmlArtifact = function(btn) {
     tab10.addEventListener("click", () => pickModel("daedalus-1.0"));
     tab11v.addEventListener("click", () => pickModel("daedalus-1.1"));
     tab11.addEventListener("click", () => pickModel("daedalus-1.2"));
+    tabSol.addEventListener("click", () => pickModel("daedalus-sol"));
+    tabAstra.addEventListener("click", () => pickModel("daedalus-astra"));
 
     function chosenModel() {
       // The highlighted, unlocked picker tab is what is sent; the server enforces the plan again.
       const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
-      const active = [tab10, tab11v, tab11].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
+      const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
       let m = active ? active.dataset.model : selectedModel;
       if (!allowed.includes(m)) m = allowed[allowed.length - 1];
       selectedModel = m;
@@ -1912,15 +1978,21 @@ window.previewHtmlArtifact = function(btn) {
     }
     btnPlus.addEventListener("click", () => startCheckout("plus"));
     btnPremium.addEventListener("click", () => startCheckout("premium"));
+    btnPilot.addEventListener("click", () => startCheckout("pilot"));
+    btnCommander.addEventListener("click", () => startCheckout("commander"));
 
     let stripeEnabled = false;
     const btnPlusStripe = document.getElementById("btn-plus-stripe"), btnPremiumStripe = document.getElementById("btn-premium-stripe"), stripeNote = document.getElementById("stripe-note");
+    const btnPilotStripe = document.getElementById("btn-pilot-stripe"), btnCommanderStripe = document.getElementById("btn-commander-stripe");
     function applyStripeUI() {
-      [btnPlusStripe, btnPremiumStripe].forEach(b => { b.style.display = stripeEnabled ? "" : "none"; });
+      [btnPlusStripe, btnPremiumStripe, btnPilotStripe, btnCommanderStripe].forEach(b => { b.style.display = stripeEnabled ? "" : "none"; });
       stripeNote.style.display = stripeEnabled ? "" : "none";
       document.getElementById("plans-sub").textContent = stripeEnabled ? "Pay by card through Stripe (monthly, cancel anytime) or with Cash App (30 days). Upgrades are instant." : "30-day access · Instant automated upgrades via Cash App.";
-      btnPlusStripe.disabled = userPlan === "plus" || userPlan === "premium";
-      btnPremiumStripe.disabled = userPlan === "premium";
+      const rank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[userPlan] || 0;
+      btnPlusStripe.disabled = rank >= 1;
+      btnPremiumStripe.disabled = rank >= 2;
+      btnPilotStripe.disabled = rank >= 3;
+      btnCommanderStripe.disabled = rank >= 4;
     }
     async function startStripeCheckout(plan, btn) {
       btn.disabled = true;
@@ -1936,6 +2008,8 @@ window.previewHtmlArtifact = function(btn) {
     }
     btnPlusStripe.addEventListener("click", () => startStripeCheckout("plus", btnPlusStripe));
     btnPremiumStripe.addEventListener("click", () => startStripeCheckout("premium", btnPremiumStripe));
+    btnPilotStripe.addEventListener("click", () => startStripeCheckout("pilot", btnPilotStripe));
+    btnCommanderStripe.addEventListener("click", () => startStripeCheckout("commander", btnCommanderStripe));
     (function handleStripeReturn() {
       const q = new URLSearchParams(location.search), st = q.get("stripe");
       if (!st) return;

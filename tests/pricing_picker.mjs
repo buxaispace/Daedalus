@@ -1,0 +1,73 @@
+/**
+ * Pricing view and model picker for Pilot and Commander.
+ * Run against a local server: node tests/pricing_picker.mjs http://127.0.0.1:8000
+ */
+import { chromium } from "playwright";
+
+const base = process.argv[2] || "http://127.0.0.1:8000";
+const browser = await chromium.launch({ headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const failures = [];
+
+function check(name, ok, detail) {
+  if (!ok) failures.push(name + (detail ? ": " + detail : ""));
+  console.log((ok ? "PASS" : "FAIL") + " " + name + (detail ? " — " + detail : ""));
+}
+
+try {
+  await page.goto(base + "/", { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#landing.open", { timeout: 15000 });
+  await page.locator("#plan-pilot").scrollIntoViewIfNeeded();
+
+  const pilot = await page.locator("#plan-pilot").innerText();
+  const commander = await page.locator("#plan-commander").innerText();
+  const pricing = await page.locator("#ld-pricing").innerText();
+  check("pilot price and model", pilot.includes("$29") && pilot.includes("openai/gpt-6.1-sol"), pilot.split("\n").slice(0, 3).join(" | "));
+  check("commander price and model", commander.includes("$99") && commander.includes("openai/gpt-6-astra"), commander.split("\n").slice(0, 3).join(" | "));
+  check("free plus premium remain", /\bFree\b/.test(pricing) && /\bPlus\b/.test(pricing) && /\bPremium\b/.test(pricing) && pricing.includes("$4") && pricing.includes("$8") && pricing.includes("$0"));
+  check("pilot computer use copy", /desktop computer use/i.test(pilot));
+  check("commander includes sol", /Sol plus Daedalus 1\.0, 1\.1 and 1\.2/.test(commander));
+
+  await page.evaluate(() => {
+    document.getElementById("landing").classList.remove("open");
+    document.getElementById("auth-screen").style.display = "none";
+    document.getElementById("chat-screen").style.display = "flex";
+  });
+  await page.locator("#tab-1-0").click();
+  check("free 1.0 does not upsell", await page.locator("#plans-modal.open").count() === 0);
+
+  await page.locator("#tab-sol").click();
+  await page.waitForSelector("#plans-modal.open");
+  const solUpsell = await page.locator("#plans-upsell-banner").innerText();
+  const pilotBox = await page.locator("#plan-box-pilot").innerText();
+  check("pilot tab opens plans", /\$29/.test(solUpsell) && /gpt-6\.1-sol/.test(pilotBox), solUpsell);
+  await page.locator("#plans-modal .modal-close, #plans-modal button.close, #plans-close").first().click({ timeout: 2000 }).catch(async () => {
+    await page.evaluate(() => document.getElementById("plans-modal").classList.remove("open"));
+  });
+  await page.waitForFunction(() => !document.getElementById("plans-modal").classList.contains("open"));
+
+  await page.locator("#tab-astra").click();
+  await page.waitForSelector("#plans-modal.open");
+  const astraUpsell = await page.locator("#plans-upsell-banner").innerText();
+  const commanderBox = await page.locator("#plan-box-commander").innerText();
+  check("commander tab opens plans", /\$99/.test(astraUpsell) && /gpt-6-astra/.test(commanderBox), astraUpsell);
+
+  await page.evaluate(() => document.getElementById("plans-modal").classList.remove("open"));
+  await page.locator("#tab-1-1v").click();
+  await page.waitForSelector("#plans-modal.open");
+  const plusUpsell = await page.locator("#plans-upsell-banner").innerText();
+  check("1.1 still upsells plus", /Plus/.test(plusUpsell) && /\$4/.test(plusUpsell), plusUpsell);
+
+  await page.screenshot({ path: "/tmp/pricing-picker.png", fullPage: false });
+} catch (err) {
+  failures.push(err.stack || err.message);
+  console.error(err);
+} finally {
+  await browser.close();
+}
+
+if (failures.length) {
+  console.error("FAILED " + failures.length);
+  process.exit(1);
+}
+console.log("pricing picker tests passed");
