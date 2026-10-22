@@ -29,7 +29,8 @@ function check(name, ok, detail) {
     check("commander price and model", commander.includes("$99") && commander.includes("openai/gpt-6-astra"), commander.split("\n").slice(0, 4).join(" | "));
     check("free plus premium remain", /\bFree\b/.test(pricing) && /\bPlus\b/.test(pricing) && /\bPremium\b/.test(pricing) && pricing.includes("$4") && pricing.includes("$8") && pricing.includes("$0"));
     check("pilot computer use copy", /desktop computer use/i.test(pilot));
-    check("commander includes sol", /Sol plus Daedalus 1\.0, 1\.1 and 1\.2/.test(commander));
+    check("pilot includes premium models", /Daedalus 1\.0, 1\.1, and 1\.2/.test(pilot) && /GLM-5\.3 Flash/.test(pilot));
+    check("commander includes pilot models", /Everything in Pilot/.test(commander) && /1\.0, 1\.1, 1\.2, and Sol/.test(commander) && /GLM-5\.3 Flash/.test(commander));
 
     await page.evaluate(() => {
       document.getElementById("landing").classList.remove("open");

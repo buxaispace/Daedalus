@@ -694,10 +694,10 @@
             <ul><li>Unlimited messages</li><li>Early access to Daedalus 1.2, plus 1.0 and 1.1</li><li>Deepest reasoning and full self-checks</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
           <div class="ld-plan" id="plan-pilot"><h3>Pilot</h3><div class="ld-price">${{ pilot_price }}<span>/mo</span></div>
-            <ul><li>Sol model ({{ pilot_model }})</li><li>Full desktop computer use in the Daedalus app</li><li>{{ pilot_prompt_cap }} input and {{ pilot_completion_cap }} output tokens a day</li><li>Daedalus 1.0, 1.1 and 1.2 included</li><li>Screenshots only when the screen has no usable controls</li><li>Everything in Premium</li></ul>
+            <ul><li>Everything in Premium</li><li>Daedalus 1.0, 1.1, and 1.2, with Premium's unlimited messages</li><li>Daedalus 1.2 on GLM-5.3 Flash</li><li>Chat uses the model you pick</li><li>Sol ({{ pilot_model }}) handles computer-use turns</li><li>{{ pilot_prompt_cap }} input and {{ pilot_completion_cap }} output tokens a day on Sol</li><li>Full desktop computer use in the Daedalus app</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Pilot</button></div>
           <div class="ld-plan" id="plan-commander"><h3>Commander</h3><div class="ld-price">${{ commander_price }}<span>/mo</span></div>
-            <ul><li>Astra model ({{ commander_model }})</li><li>Full desktop computer use in the Daedalus app</li><li>{{ commander_prompt_cap }} input and {{ commander_completion_cap }} output tokens a day</li><li>Sol plus Daedalus 1.0, 1.1 and 1.2</li><li>Local MCP servers from the desktop app</li><li>Everything in Pilot</li></ul>
+            <ul><li>Everything in Pilot</li><li>Daedalus 1.0, 1.1, 1.2, and Sol, with Premium's unlimited messages</li><li>Daedalus 1.2 on GLM-5.3 Flash</li><li>Chat uses the model you pick</li><li>Astra ({{ commander_model }}) handles computer-use turns</li><li>{{ commander_prompt_cap }} input and {{ commander_completion_cap }} output tokens a day on Astra</li><li>Full desktop computer use and local MCP servers</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Commander</button></div>
         </div>
         <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %} Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. Pilot and Commander reset their token budgets daily at midnight ET. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
@@ -708,13 +708,13 @@
       <div class="ld-wrap">
         <h2>FAQ</h2>
         <div class="ld-faq">
-          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is the reasoning model on Plus and Premium. 1.2 is in early access on Premium only: on hard prompts it plans first, drafts with deep reasoning, checks the draft against a list of everything you asked, verifies math and code, and repairs what fails. Each plan starts on its highest model, and you can switch any time.</p></details>
+          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is the reasoning model on Plus, Premium, Pilot, and Commander. 1.2 is included with Premium, Pilot, and Commander: on hard prompts it plans first, drafts with deep reasoning, checks the draft against a list of everything you asked, verifies math and code, and repairs what fails. Pilot and Commander also include their own agent model for computer use. Each plan starts on its highest model, and you can switch any time.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Card subscriptions through Stripe renew monthly and can be cancelled anytime.</p></details>
-          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. Pilot includes {{ pilot_prompt_cap }} input tokens and {{ pilot_completion_cap }} output tokens a day on Sol. Commander includes {{ commander_prompt_cap }} input tokens and {{ commander_completion_cap }} output tokens a day on Astra. The app shows how much you have left.</p></details>
-          <details><summary>What are Pilot and Commander?</summary><p>Pilot (${{ pilot_price }}/mo) runs {{ pilot_model }}. Commander (${{ commander_price }}/mo) runs {{ commander_model }}. Both keep the API key on the server. In the Windows desktop app they can use the computer: the agent reads the accessibility tree, acts on element ids, and takes a screenshot only when that tree is empty or the screen is a game, canvas or image. Purchases, sends and deletes ask you first.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. Pilot and Commander include that same unlimited 1.0, 1.1, and 1.2 access. Their token budgets apply to the agent model used for computer use: Pilot includes {{ pilot_prompt_cap }} input tokens and {{ pilot_completion_cap }} output tokens a day on Sol, and Commander includes {{ commander_prompt_cap }} input tokens and {{ commander_completion_cap }} output tokens a day on Astra. The app shows how much you have left.</p></details>
+          <details><summary>What are Pilot and Commander?</summary><p>Pilot (${{ pilot_price }}/mo) and Commander (${{ commander_price }}/mo) include everything in Premium: Daedalus 1.0, 1.1, and 1.2, with 1.2 on GLM-5.3 Flash. Chat uses whichever of those you pick. Computer-use turns run on Sol ({{ pilot_model }}) for Pilot and on Astra ({{ commander_model }}) for Commander. Commander also includes Sol. Both keep the API key on the server. In the Windows desktop app they can use the computer: the agent reads the accessibility tree, acts on element ids, and takes a screenshot only when that tree is empty or the screen is a game, canvas or image. Purchases, sends and deletes ask you first.</p></details>
         </div>
       </div>
     </section>
@@ -881,11 +881,11 @@
             <h3>Pilot</h3>
             <div class="price">${{ pilot_price }}/mo</div>
             <ul>
-              <li>• Sol ({{ pilot_model }})</li>
-              <li>• {{ pilot_prompt_cap }} input / {{ pilot_completion_cap }} output tokens a day</li>
-              <li>• Desktop computer use, included</li>
-              <li>• Daedalus 1.0, 1.1 and 1.2</li>
-              <li>• Everything in Premium</li>
+              <li>• Everything in Premium, including Daedalus 1.0, 1.1, and 1.2</li>
+              <li>• 1.2 on GLM-5.3 Flash, with Premium's unlimited messages</li>
+              <li>• Chat uses the model you pick</li>
+              <li>• Sol ({{ pilot_model }}) handles computer-use turns</li>
+              <li>• {{ pilot_prompt_cap }} input / {{ pilot_completion_cap }} output tokens a day on Sol</li>
             </ul>
           </div>
           <button type="button" id="btn-pilot">Upgrade to Pilot</button>
@@ -896,11 +896,11 @@
             <h3>Commander</h3>
             <div class="price">${{ commander_price }}/mo</div>
             <ul>
-              <li>• Astra ({{ commander_model }})</li>
-              <li>• {{ commander_prompt_cap }} input / {{ commander_completion_cap }} output tokens a day</li>
-              <li>• Desktop computer use, included</li>
-              <li>• Sol plus Daedalus 1.0, 1.1 and 1.2</li>
-              <li>• Everything in Pilot</li>
+              <li>• Everything in Pilot, including 1.0, 1.1, 1.2, and Sol</li>
+              <li>• 1.2 on GLM-5.3 Flash, with Premium's unlimited messages</li>
+              <li>• Chat uses the model you pick</li>
+              <li>• Astra ({{ commander_model }}) handles computer-use turns</li>
+              <li>• {{ commander_prompt_cap }} input / {{ commander_completion_cap }} output tokens a day on Astra</li>
             </ul>
           </div>
           <button type="button" id="btn-commander">Upgrade to Commander</button>
@@ -1689,7 +1689,7 @@ window.previewHtmlArtifact = function(btn) {
       canUploads = userPlan === "plus" || userPlan === "premium" || userPlan === "pilot" || userPlan === "commander";
       verifyBanner.style.display = emailVerified ? "none" : "flex";
 
-      const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
+      const allowed = modelsForPlan(userPlan);
       const manual = localStorage.getItem("daedalus_manual_choice");
       const manualSlug = manual ? "daedalus-" + manual : "";
       selectedModel = allowed.includes(manualSlug) ? manualSlug : allowed[allowed.length - 1];
@@ -1698,9 +1698,10 @@ window.previewHtmlArtifact = function(btn) {
         btn.classList.toggle("locked", locked);
         btn.innerHTML = label + (locked ? " " + SVG_LOCK : "");
         const lockTitle = {
-          "daedalus-1.2": "Premium early access. Upgrade to Premium to unlock.",
-          "daedalus-sol": "Upgrade to Pilot ($29/mo) to unlock.",
-          "daedalus-astra": "Upgrade to Commander ($99/mo) to unlock."
+          "daedalus-1.1": "Included with Plus, Premium, Pilot, and Commander.",
+          "daedalus-1.2": "Included with Premium, Pilot, and Commander.",
+          "daedalus-sol": "Included with Pilot and Commander.",
+          "daedalus-astra": "Included with Commander."
         };
         btn.title = locked ? (lockTitle[slug] || "Upgrade to Plus to unlock.") : "";
         btn.classList.toggle("active", !locked && slug === selectedModel);
@@ -1742,13 +1743,25 @@ window.previewHtmlArtifact = function(btn) {
       pilot: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"],
       commander: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"]
     };
+    let serverAllowed = null;
+    function modelsForPlan(plan) {
+      const local = PLAN_MODELS[plan] || PLAN_MODELS.free;
+      if (!serverAllowed || !serverAllowed.length) return local;
+      // A stale server list from an older plan must not hide 1.1 or 1.2 after an upgrade.
+      return local.every(function (slug) { return serverAllowed.indexOf(slug) !== -1; }) ? serverAllowed : local;
+    }
+    function noteModelAccess(data) {
+      if (data && Array.isArray(data.allowed_models) && data.allowed_models.length) serverAllowed = data.allowed_models;
+      else serverAllowed = null;
+    }
     function pickModel(slug) {
-      const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
+      const allowed = modelsForPlan(userPlan);
       if (!allowed.includes(slug)) {
         const upsell = {
-          "daedalus-1.2": "Daedalus 1.2 is Premium early access. Upgrade to Premium ($8/mo) to use it.",
-          "daedalus-sol": "Pilot is $29/mo and includes the Sol model and desktop computer use.",
-          "daedalus-astra": "Commander is $99/mo and includes the Astra model and desktop computer use."
+          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo). Pilot and Commander include it too.",
+          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo), Pilot, and Commander. Upgrade to Premium to use it.",
+          "daedalus-sol": "Pilot is $29/mo. It includes Daedalus 1.0, 1.1, and 1.2, plus Sol for computer use.",
+          "daedalus-astra": "Commander is $99/mo. It includes Daedalus 1.0, 1.1, 1.2, and Sol, plus Astra for computer use."
         };
         openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
         return;
@@ -1763,9 +1776,15 @@ window.previewHtmlArtifact = function(btn) {
     tabSol.addEventListener("click", () => pickModel("daedalus-sol"));
     tabAstra.addEventListener("click", () => pickModel("daedalus-astra"));
 
+    window.__daedalusSetPlan = function (plan) {
+      userPlan = plan || "free";
+      serverAllowed = null;
+      try { localStorage.removeItem("daedalus_manual_choice"); } catch (e) {}
+      applyPlanUI();
+    };
     function chosenModel() {
       // The highlighted, unlocked picker tab is what is sent; the server enforces the plan again.
-      const allowed = PLAN_MODELS[userPlan] || PLAN_MODELS.free;
+      const allowed = modelsForPlan(userPlan);
       const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
       let m = active ? active.dataset.model : selectedModel;
       if (!allowed.includes(m)) m = allowed[allowed.length - 1];
@@ -1895,7 +1914,7 @@ window.previewHtmlArtifact = function(btn) {
         const data = await res.json();
         if (data.error) { showError(data.error); return; }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
-        userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); currentConvId = data.conversation_id || null;
+        userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
         showChatUI(data.display_name); applyPlanUI();
         await refreshConversations(); await loadHistory();
@@ -2320,7 +2339,7 @@ window.previewHtmlArtifact = function(btn) {
           const res = await fetch("/me", { headers: authHeaders() });
           if (res.ok) {
             const data = await res.json();
-            userPlan = data.plan || "free"; daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI();
+            userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI();
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             if (data.display_name) localStorage.setItem("nebula_name", data.display_name);
             setLandingSignedIn(data.display_name); if (sessionStorage.getItem("daed_in_app")) showChatUI(data.display_name); else showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;

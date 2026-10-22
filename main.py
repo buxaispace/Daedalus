@@ -438,11 +438,12 @@ def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
 
 def served_version(plan: str, requested_model: Optional[str]) -> str:
     """Public version that answers this request: free plans and a 1.0 pick get 1.0, a paid 1.1 pick gets 1.1, otherwise 1.2.
-    Sol and Astra are resolved before that ladder so a Pilot or Commander pick never enters the 1.2 route."""
+    Pilot and Commander are supersets of Premium, so a 1.0, 1.1, or 1.2 pick uses that same ladder
+    (1.2 stays on GLM-5.3 Flash). Sol and Astra are only used when this plan includes that agent model."""
     slug = normalize_model_slug(requested_model)
-    if slug in AGENT_VERSION_BY_SLUG:
-        return AGENT_VERSION_BY_SLUG[slug]
     plan_l = (plan or "free").lower()
+    if slug in AGENT_VERSION_BY_SLUG and slug in allowed_models_for_plan(plan_l):
+        return AGENT_VERSION_BY_SLUG[slug]
     if not slug and plan_l in AGENT_PLAN_CONFIG:
         return AGENT_VERSION_BY_SLUG[AGENT_PLAN_CONFIG[plan_l]["slug"]]
     if resolve_model_for_user(plan, requested_model) == MODEL_FREE:
