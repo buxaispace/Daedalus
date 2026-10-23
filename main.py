@@ -248,6 +248,12 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # spend part of that budget before the visible answer, so it has to be large enough that the answer is not cut off.
 OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "nvidia/nemotron-3-ultra-550b-a55b:free")
 OPENROUTER_MODEL_12_FALLBACK = os.getenv("OPENROUTER_MODEL_12_FALLBACK", "google/gemma-4-31b-it:free")
+# No tertiary free model. The public OpenRouter catalog on 2026-10-23 listed thinkingmachines/inkling:free
+# (41B active / 975B total) as the only :free text model larger than Gemma 4 31B that is not Laguna and not
+# a 3B–12B-active MoE. This environment had no OPENROUTER_API_KEY, so that id was not completion-tested and
+# is not on the user-visible chain. Nemotron 3 Super (12B active), Nemotron 3.5 Lightning (3B active), and
+# Laguna stay off this chain. A catalog row is not a verified answer model.
+OPENROUTER_12_TERTIARY = ""
 
 
 def _parse_or_max_tokens() -> int:
@@ -1085,7 +1091,7 @@ def correct_stated_quantities(raw: str, sandbox_math: Optional[str], user_text: 
 
 
 _EXPR_EQ = re.compile(
-    r"(?<![A-Za-z0-9_])((?:\d+(?:\.\d+)?|\.\d+|(?:sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan|pi)\b|\*\*|[+\-*/^().]| ){4,80}?)\s*=\s*(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)",
+    r"(?<![A-Za-z0-9_])((?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?°?|\.\d+|(?:sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan|pi)\b|\*\*|[+\-*/^().°]| ){4,120}?)\s*=\s*(-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?)",
     re.I,
 )
 _EXPR_FUNCS = {
@@ -1096,6 +1102,7 @@ _EXPR_FUNCS = {
 
 def _safe_eval_math(expr: str) -> Optional[float]:
     src = expr.replace("^", "**").replace("−", "-").replace("×", "*").replace("·", "*")
+    src = re.sub(r"(\d+(?:\.\d+)?)\s*°", lambda m: f"(({m.group(1)})*pi/180)", src)
     try:
         tree = ast.parse(src, mode="eval")
     except SyntaxError:
@@ -1140,8 +1147,31 @@ def expression_result_mismatches(text: str) -> List[str]:
     return out
 
 
+def correct_numeric_expressions(text: str) -> str:
+    """Replace a fully numeric right-hand side that disagrees with its expression. Code fences stay untouched.
+    A match within 2 percent is left alone, so a model repair is not spent on an arithmetic slip."""
+    def fix_seg(seg: str) -> str:
+        def repl(m: "re.Match") -> str:
+            expr, claimed = m.group(1).strip(), m.group(2)
+            got = _safe_eval_math(expr)
+            if got is None or not math.isfinite(got):
+                return m.group(0)
+            try:
+                want = float(claimed.replace(",", ""))
+            except ValueError:
+                return m.group(0)
+            if _rel_close(got, want, 0.02):
+                return m.group(0)
+            shown = f"{got:.6g}"
+            return f"{expr} = {shown}"
+        return _EXPR_EQ.sub(repl, seg)
+
+    parts = re.split(r"(```[\s\S]*?```)", text or "")
+    return "".join(p if p.startswith("```") else fix_seg(p) for p in parts)
+
+
 def apply_math_quantity_checks(raw: str, sandbox_math: Optional[str], user_text: str = "") -> Tuple[str, List[str]]:
-    fixed = correct_stated_quantities(raw or "", sandbox_math, user_text)
+    fixed = correct_numeric_expressions(correct_stated_quantities(raw or "", sandbox_math, user_text))
     prose = re.sub(r"```[\s\S]*?```", " ", fixed)
     return fixed, expression_result_mismatches(prose)
 
@@ -1463,16 +1493,109 @@ def join_continuation(out: str, cont: str) -> str:
     return out + c
 
 
+_OR12_TRANSIENT_STATUS = frozenset({408, 502, 503, 504, 529})
+_OR12_BACKOFF_S = 0.45
+_OR12_RATE_COOLDOWN_S = 20.0
+_OR12_TRANSIENT_COOLDOWN_S = 8.0
+_OR12_LENGTH_CONTINUE_CHARS = 180
+_OR12_BLOCKED = ("laguna", "glm", "gpt-oss", "groq")
+
+
+def _or12_pause(seconds: float) -> None:
+    """Backoff between two tries of the same free model. Tests replace this so they do not sleep."""
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def _or12_allowed(model_id: str) -> bool:
+    """User-visible 1.2 accepts a :free id only. Laguna, GLM, and Groq names never answer that tier."""
+    low = (model_id or "").strip().lower()
+    if not low.endswith(":free"):
+        return False
+    return not any(token in low for token in _OR12_BLOCKED)
+
+
+def openrouter_12_chain() -> List[str]:
+    """Primary, then Gemma. No tertiary. Blocked or non-free ids are omitted rather than called."""
+    seen: List[str] = []
+    for mid in (OPENROUTER_MODEL_12, OPENROUTER_MODEL_12_FALLBACK, OPENROUTER_12_TERTIARY):
+        mid = (mid or "").strip()
+        if mid and mid not in seen and _or12_allowed(mid):
+            seen.append(mid)
+    return seen
+
+
+def openrouter_12_failure_class(status: int, body_text: str) -> str:
+    """rate: do not retry this model (that spends the budget that just tripped). transient: one retry. hard: stop."""
+    if status == 200:
+        return "ok"
+    low = (body_text or "").lower()
+    if status == 429 or any(s in low for s in ("rate-limited", "rate limited", "rate_limit", "too many requests")):
+        return "rate"
+    if status in _OR12_TRANSIENT_STATUS or any(s in low for s in ("overloaded", "provider busy", "temporarily unavailable", "bad gateway", "gateway timeout", "gateway time-out")):
+        return "transient"
+    return "hard"
+
+
+def openrouter_12_cooldown_seconds(kind: str, retry_after: Optional[float] = None) -> float:
+    """429 honors Retry-After inside 8–45s, else 20s. A gateway failure cools down briefly after its one retry."""
+    if kind == "rate":
+        if retry_after is not None and retry_after > 0:
+            return max(8.0, min(float(retry_after), 45.0))
+        return _OR12_RATE_COOLDOWN_S
+    if kind == "transient":
+        return _OR12_TRANSIENT_COOLDOWN_S
+    return 0.0
+
+
+def _retry_after_seconds(headers: Any) -> Optional[float]:
+    if not headers:
+        return None
+    try:
+        raw = headers.get("retry-after")
+    except Exception:
+        return None
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return None
+
+
+def _or12_transient_exc(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    if "timeout" in name or "connect" in name:
+        return True
+    low = str(exc).lower()
+    return "timeout" in low or "temporarily unavailable" in low
+
+
 def _openrouter_busy(status: int, body_text: str) -> bool:
     """Rate limit or a down provider on this one model. The next free 1.2 model is still called."""
-    if status == 429:
-        return True
+    return openrouter_12_failure_class(status, body_text) in ("rate", "transient")
+
+
+def _or12_read(response: Any) -> Tuple[int, str, str, str, str]:
+    status = int(getattr(response, "status_code", 0) or 0)
+    try:
+        err_text = response.text or ""
+    except Exception:
+        err_text = ""
+    content, finish, served = "", "", ""
     if status == 200:
-        return False
-    if status in (408, 502, 503, 504, 529):
-        return True
-    low = (body_text or "").lower()
-    return any(s in low for s in ("rate-limited", "rate limited", "rate_limit", "overloaded", "provider busy", "temporarily unavailable"))
+        try:
+            payload = response.json()
+        except Exception:
+            payload = {}
+        if isinstance(payload, dict):
+            choice = (payload.get("choices") or [{}])[0] or {}
+            content = (((choice.get("message") or {}).get("content")) or "").strip()
+            finish = str(choice.get("finish_reason") or "")
+            served = str(payload.get("model") or "")
+            if payload.get("provider"):
+                served += "@" + str(payload.get("provider"))
+    return status, err_text, content, finish, served
 
 
 def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
@@ -1507,40 +1630,119 @@ def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int
 
 
 def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
-    """One free OpenRouter completion. None when the key is missing, the call errors, this model is rate-limited, or the answer is cut off.
+    """One free OpenRouter completion for one model id.
 
-    A 429 cools down only that model id. The caller still tries the next free 1.2 model.
+    A 429 cools that id down and returns immediately so the next free model still gets a real try.
+    A 408/502/503/504/529 or an overload gets one short retry, then a brief cooldown. A finish_reason
+    of length is one continuation when the visible text is already substantial, otherwise one
+    lower-effort retry when the first pass was not already low. A still-cut answer is a failure so
+    the caller can try the next model. None of these paths call Groq.
     """
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     model_id = (model or OPENROUTER_MODEL_12).strip()
     if not key or not model_id or time.monotonic() < _OR_COOLDOWN_UNTIL.get(model_id, 0.0):
         return None
-    body = openrouter_12_body(messages, temperature, max_tokens, reasoning_effort, model_id)
-    try:
-        r = httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(90.0, connect=5.0),
-                       headers={"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"})
-        try:
-            err_text = r.text or ""
-        except Exception:
-            err_text = ""
-        if _openrouter_busy(r.status_code, err_text):
-            _OR_COOLDOWN_UNTIL[model_id] = time.monotonic() + 20.0
-            print(f"[openrouter] busy {r.status_code} on {model_id}", flush=True)
-            return None
-        if r.status_code != 200:
-            print(f"[openrouter] status {r.status_code} on {model_id}", flush=True)
-            return None
-        j = r.json()
-        ch = (j.get("choices") or [{}])[0]
-        out = ((ch.get("message") or {}).get("content") or "").strip()
-        if not out or ch.get("finish_reason") == "length":
-            print(f"[openrouter] incomplete answer on {model_id}", flush=True)
-            return None
-        _LLM_TL.model = "openrouter:" + (j.get("model") or model_id) + ("@" + j["provider"] if j.get("provider") else "")
-        return out
-    except Exception as e:
-        print(f"[openrouter] {type(e).__name__} on {model_id}", flush=True)
+    if not _or12_allowed(model_id):
+        print(f"[openrouter] refused non-free model {model_id}", flush=True)
         return None
+    headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"}
+
+    def post(msgs: List[dict], budget: int, effort: Optional[str]) -> Any:
+        body = openrouter_12_body(msgs, temperature, budget, effort, model_id)
+        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(90.0, connect=5.0), headers=headers)
+
+    def cool(kind: str, response: Any) -> None:
+        seconds = openrouter_12_cooldown_seconds(kind, _retry_after_seconds(getattr(response, "headers", None)))
+        if seconds > 0:
+            _OR_COOLDOWN_UNTIL[model_id] = time.monotonic() + seconds
+
+    def accept(content: str, finish: str, served: str) -> Optional[str]:
+        if content and finish != "length":
+            _LLM_TL.model = "openrouter:" + (served or model_id)
+            return content
+        return None
+
+    response = None
+    status, err_text, content, finish, served = 0, "", "", "", ""
+    for attempt in range(2):
+        try:
+            response = post(messages, max_tokens, reasoning_effort)
+        except Exception as exc:
+            if attempt == 0 and _or12_transient_exc(exc):
+                print(f"[openrouter] {type(exc).__name__} on {model_id}; retrying once", flush=True)
+                _or12_pause(_OR12_BACKOFF_S)
+                continue
+            print(f"[openrouter] {type(exc).__name__} on {model_id}", flush=True)
+            return None
+        status, err_text, content, finish, served = _or12_read(response)
+        kind = openrouter_12_failure_class(status, err_text)
+        if kind == "ok":
+            break
+        if kind == "rate":
+            cool("rate", response)
+            print(f"[openrouter] rate {status} on {model_id}; next free model still runs", flush=True)
+            return None
+        if kind == "transient" and attempt == 0:
+            print(f"[openrouter] transient {status} on {model_id}; retrying once", flush=True)
+            _or12_pause(_OR12_BACKOFF_S)
+            continue
+        if kind == "transient":
+            cool("transient", response)
+            print(f"[openrouter] transient {status} on {model_id} after retry", flush=True)
+            return None
+        print(f"[openrouter] status {status} on {model_id}", flush=True)
+        return None
+    else:
+        return None
+
+    if finish == "length" and len(content) >= _OR12_LENGTH_CONTINUE_CHARS:
+        print(f"[openrouter] length cutoff on {model_id}; continuing once", flush=True)
+        cont_msgs = list(messages) + [
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": "Continue exactly where you stopped. No repetition, no preamble."},
+        ]
+        try:
+            cont = post(cont_msgs, OPENROUTER_12_MAX_TOKENS, "low")
+        except Exception as exc:
+            print(f"[openrouter] continuation {type(exc).__name__} on {model_id}", flush=True)
+            return None
+        c_status, c_err, c_text, c_finish, c_served = _or12_read(cont)
+        c_kind = openrouter_12_failure_class(c_status, c_err)
+        if c_kind == "rate":
+            cool("rate", cont)
+            return None
+        if c_kind != "ok":
+            return None
+        joined = join_continuation(content, c_text).strip()
+        done = accept(joined, c_finish, c_served or served)
+        if done:
+            return done
+        print(f"[openrouter] continuation still cut off on {model_id}", flush=True)
+        return None
+
+    if (not content or finish == "length") and reasoning_effort in ("medium", "high"):
+        print(f"[openrouter] short cutoff on {model_id}; one low-effort retry", flush=True)
+        try:
+            retry = post(messages, OPENROUTER_12_MAX_TOKENS, "low")
+        except Exception as exc:
+            print(f"[openrouter] low-effort retry {type(exc).__name__} on {model_id}", flush=True)
+            return None
+        r_status, r_err, r_text, r_finish, r_served = _or12_read(retry)
+        r_kind = openrouter_12_failure_class(r_status, r_err)
+        if r_kind == "rate":
+            cool("rate", retry)
+            return None
+        if r_kind == "ok":
+            done = accept(r_text, r_finish, r_served or served)
+            if done:
+                return done
+        return None
+
+    done = accept(content, finish, served)
+    if done:
+        return done
+    print(f"[openrouter] incomplete answer on {model_id}", flush=True)
+    return None
 
 
 class AgentModelError(Exception):
@@ -1660,8 +1862,8 @@ def _strict_call(tier: str, msgs: List[dict], temp: float, mt: int, eff: Optiona
         effort = cap_free_12_reasoning(eff, "hard" if eff == "high" else "standard")
         budget = _strict_12_budget(mt)
         seen: List[str] = []
-        for model_id in (OPENROUTER_MODEL_12, OPENROUTER_MODEL_12_FALLBACK):
-            if not model_id or model_id in seen:
+        for model_id in openrouter_12_chain():
+            if model_id in seen:
                 continue
             seen.append(model_id)
             _LLM_TL.model = None
@@ -2599,8 +2801,30 @@ def _local_curve_lines(text: str, low: str) -> List[str]:
     ]
 
 
+_PURE_EXPR = re.compile(
+    r"(?:sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan|pi|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|°|\*\*|[+\-*/^().]|\s)+",
+    re.I,
+)
+
+
+def _local_expression_lines(text: str) -> List[str]:
+    """A calculate/compute request that is one numeric expression, evaluated here so the model is given the value."""
+    m = re.search(r"\b(?:calculate|compute|evaluate)\b\s+(.+)", text or "", re.I)
+    if not m:
+        return []
+    tail = re.split(r"[;?\n]|,\s+(?:and|then)\b", m.group(1).strip(), maxsplit=1)[0].strip().rstrip(".")
+    if not (3 <= len(tail) <= 80) or not re.fullmatch(_PURE_EXPR, tail):
+        return []
+    if not re.search(r"[+\-*/^]|sin|cos|tan|sqrt|log|ln|exp|abs|asin|acos|atan", tail, re.I):
+        return []
+    got = _safe_eval_math(tail)
+    if got is None or not math.isfinite(got):
+        return []
+    return [_bullet("expression_value", got)]
+
+
 def local_math_sandbox(user_text: str) -> Optional[str]:
-    """In-process values for orbits, uniform-Earth chords, and the four brachistochrone curves.
+    """In-process values for orbits, uniform-Earth chords, the four brachistochrone curves, and a pure numeric expression.
     Empty when the prompt is not one of those, so the model sandbox still runs."""
     text = extract_math_portion(user_text or "") or (user_text or "")
     low = text.lower()
@@ -2612,6 +2836,8 @@ def local_math_sandbox(user_text: str) -> Optional[str]:
             continue
         seen.add(name)
         lines.append(line)
+    if not lines:
+        lines = _local_expression_lines(text)
     return "\n".join(lines) if lines else None
 
 
@@ -2632,7 +2858,9 @@ def local_covers_prompt(user_text: str, sandbox_body: Optional[str]) -> bool:
         asked.append("depth" in names)
     if re.search(r"\bcycloid\b", low) and re.search(r"\btime\b", low):
         asked.append("cycloid" in names)
-    return bool(asked) and all(asked)
+    if asked:
+        return all(asked)
+    return "expression_value" in names and bool(re.search(r"\b(?:calculate|compute|evaluate)\b", low))
 
 
 def execute_math_sandbox_lenient(code_str: str) -> Optional[str]:
@@ -3315,13 +3543,25 @@ def summarize_title(text: str) -> Optional[str]:
 _STOP = set("what which when where who whom whose why how does did is are was were the and for with from that this into your you give each explain cite sources source their there have has about than then them they also only".split())
 
 
+_NEWS_NOISE = _STOP | {"latest", "today", "news", "headline", "headlines", "breaking", "morning", "current", "currently", "update", "updates", "recent", "recently", "right"}
+
+
+def _query_is_news(query: str) -> bool:
+    return bool(re.search(r"\b(?:news|headline|breaking|latest|today)\b", query or "", re.I))
+
+
 def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
-    words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in _STOP}
+    newsy = _query_is_news(query)
+    noise = _NEWS_NOISE if newsy else _STOP
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in noise}
+    hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
+    hits = sum(1 for w in words if w[:6] in hay)
+    if newsy:
+        return not words or hits >= 1
     if len(words) < 2:
         return True
-    hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
     need = -(-len(words) // 2) if "arxiv" in (item.get("site") or "") else -(-len(words) // 4)
-    return sum(1 for w in words if w[:6] in hay) >= max(2, need)
+    return hits >= max(2, need)
 
 
 def make_conversation_title(text: str) -> str:
@@ -4942,9 +5182,11 @@ def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, str
         if strong and STRICT_TIER.get() == "1.2":
             budget = _strict_12_budget(4000)
             effort = cap_free_12_reasoning("medium", "standard")
-            patch = call_openrouter(msgs, 0.1, budget, effort, model=OPENROUTER_MODEL_12)
-            if not patch and OPENROUTER_MODEL_12_FALLBACK != OPENROUTER_MODEL_12:
-                patch = call_openrouter(msgs, 0.1, budget, effort, model=OPENROUTER_MODEL_12_FALLBACK)
+            patch = None
+            for model_id in openrouter_12_chain():
+                patch = call_openrouter(msgs, 0.1, budget, effort, model=model_id)
+                if patch:
+                    break
         elif strong:
             patch = call_openrouter(msgs, 0.1, 4000, "medium")
         if not patch:
@@ -5022,7 +5264,7 @@ _CHECK_STOP = set("""a an the and or of to in on for with by at from as is are b
 your their them each every any all some into onto than then so such also only just very more most less use using used make
 build create write give show please can could would should must will shall need needs want like single file html one two three
 own current live""".split())
-_REQ_VERBS = r"(?:include|includes|including|add|show|shows|display|draw|plot|label|labeled|labelled|box|cite|give|list|derive|prove|explain|compute|calculate|use|uses|with|support|let|make|output|print|run|answer|say|state|compare|estimate|name)"
+_REQ_VERBS = r"(?:include|includes|including|add|show|shows|display|draw|plot|label|labeled|labelled|box|cite|give|list|derive|prove|explain|compute|calculate|use|uses|with|support|let|make|output|print|run|answer|say|state|compare|estimate|name|must|ensure|require|provide|return|report|measure|verify|keep|avoid)"
 
 
 def _clause_split(text: str) -> List[str]:
@@ -5080,22 +5322,43 @@ def _expand_lists(clause: str) -> List[str]:
     return [o for o in out if len(o.split()) >= 2 or len(o) > 8]
 
 
+def constraint_checklist_items(user_text: str) -> List[str]:
+    """High-signal constraints that a clause split often folds into a neighbour. No model call."""
+    t = user_text or ""
+    out: List[str] = []
+    for m in re.finditer(r"\b(?:at least|at most|exactly|no more than)\s+\d+\s+[A-Za-z][\w-]{2,}", t, re.I):
+        item = re.sub(r"\s+", " ", m.group(0)).strip()[:140]
+        if item.lower() not in (x.lower() for x in out):
+            out.append(item)
+    if re.search(r"\b(?:box(?:ed)?|\\boxed)\b", t, re.I):
+        out.append("box each final result")
+    if re.search(r"\b(?:show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|deriv(?:e|ation))\b", t, re.I):
+        out.append("show the derivation steps before the result")
+    if re.search(r"\b(?:cite|sources?|citations?)\b", t, re.I):
+        out.append("cite only fetched sources")
+    return out
+
+
 def derive_checklist_heuristic(user_text: str) -> List[str]:
     """Explicit requirements from the prompt, cheaply: labelled parts, list items and requirement clauses. No model call."""
     parts = requested_parts(user_text)
     if parts:
-        return [f"({l}) {q[:140]}" for l, q in parts][:12]
-    out: List[str] = []
-    for cl in _clause_split(user_text):
-        if len(cl) < 6:
-            continue
-        if not re.search(r"(?i)\b" + _REQ_VERBS + r"\b", cl) and len(_clause_split(user_text)) > 1:
-            continue
-        for item in _expand_lists(cl):
-            item = item.strip(" ,.;:")[:140]
-            if len(item) > 3 and item.lower() not in (x.lower() for x in out):
-                out.append(item)
-    return out[:12]
+        base = [f"({l}) {q[:140]}" for l, q in parts]
+    else:
+        base = []
+        for cl in _clause_split(user_text):
+            if len(cl) < 6:
+                continue
+            if not re.search(r"(?i)\b" + _REQ_VERBS + r"\b", cl) and len(_clause_split(user_text)) > 1:
+                continue
+            for item in _expand_lists(cl):
+                item = item.strip(" ,.;:")[:140]
+                if len(item) > 3 and item.lower() not in (x.lower() for x in base):
+                    base.append(item)
+    for item in constraint_checklist_items(user_text):
+        if item.lower() not in (x.lower() for x in base):
+            base.append(item)
+    return base[:12]
 
 
 def _checklist_is_complex(user_text: str, heuristic: List[str]) -> bool:
@@ -5149,10 +5412,22 @@ def checklist_gaps(items: List[str], reply: str) -> List[str]:
     for it in items:
         if re.match(r"\(\w\)", it) or re.search(r"(?i)\b(?:only|nothing else|no (?:explanation|comments?|markdown|code fence|preamble)|exactly one|max(?:imum)? \d+ lines|self-contained|single[- ]file|respond|output)\b", it):
             continue  # labelled parts are handled by missing_parts; format instructions are not content
+        low_item = it.lower()
+        if "box" in low_item and re.search(r"\\boxed\{|\*\*\[ ", reply or ""):
+            continue
+        if re.search(r"derivation|steps", low_item) and len(re.findall(r"(?m)^.*(?:=|\\Rightarrow|⟹|\\implies).*$", reply or "")) >= 2:
+            continue
         kws = _item_keywords(it)
         if len(kws) < 1:
             continue
-        hits = sum(1 for k in kws if k in body or k.rstrip("s") in body)
+
+        def _stem(w: str) -> str:
+            for suf in ("ing", "ed", "es", "s"):
+                if len(w) > len(suf) + 3 and w.endswith(suf):
+                    return w[: -len(suf)]
+            return w
+
+        hits = sum(1 for k in kws if k in body or _stem(k) in body or k.rstrip("s") in body)
         if hits * 2 < len(kws):
             gaps.append(it)
     return gaps
@@ -5796,8 +6071,18 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
     return (head + out)[:6]
 
 
+def static_nonfinite_readout_issues(html_src: str) -> List[str]:
+    """A readout written as NaN or Infinity in the source fails before a model repair is spent on a runtime trace."""
+    src = html_src or ""
+    if re.search(r"fillText\(\s*[`'\"][^`'\"]*\b(?:NaN|Infinity)\b", src) or re.search(r"fillText\(\s*(?:NaN|Infinity)\b", src):
+        return ["A readout is hardcoded as NaN or Infinity. Compute a finite value and guard it with Number.isFinite before drawing the text."]
+    if re.search(r"(?:textContent|innerText)\s*=\s*[`'\"][^`'\"]*\b(?:NaN|Infinity)\b", src):
+        return ["A readout is hardcoded as NaN or Infinity. Compute a finite value and guard it with Number.isFinite before writing it."]
+    return []
+
+
 def sim_static_issues(user_text: str, html_src: str) -> List[str]:
-    return (sim_clock_issues(html_src) + sim_entity_issues(user_text, html_src) + pan_mapping_issues(html_src))[:4]
+    return (static_nonfinite_readout_issues(html_src) + sim_clock_issues(html_src) + sim_entity_issues(user_text, html_src) + pan_mapping_issues(html_src))[:4]
 
 
 def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
@@ -7010,6 +7295,68 @@ def generate_smart_search_queries(messages: List[dict], user_text: str, user_pla
     return queries[:(3 if user_plan == "premium" else 2)]
 
 
+def news_focus_query(text: str) -> str:
+    """Proper nouns and topic words for a news search, without the words that only mean 'be recent'."""
+    names = []
+    for name in re.findall(r"\b[A-Z][A-Za-z0-9.+-]{2,}\b", text or ""):
+        if name.lower() in _NEWS_NOISE or name in ("Cite", "Give", "What", "Who", "The", "Latest", "Today", "News", "Breaking"):
+            continue
+        if name not in names:
+            names.append(name)
+    if names:
+        return " ".join(names)[:80]
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{3,}", text or "") if w.lower() not in _NEWS_NOISE]
+    return " ".join(words[:6])[:80]
+
+
+def hemisphere_letter(value: float, axis: str) -> str:
+    """N/S for latitude and E/W for longitude. Zero is N or E. A negative longitude is west."""
+    if not math.isfinite(value):
+        return ""
+    if axis == "lat":
+        return "S" if value < 0 else "N"
+    return "W" if value < 0 else "E"
+
+
+def format_coordinate(value: float, axis: str, digits: int = 2) -> str:
+    """Absolute degrees with the hemisphere letter. Negative values are not printed with the opposite letter."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "unavailable"
+    if not math.isfinite(v):
+        return "unavailable"
+    return f"{abs(v):.{digits}f}° {hemisphere_letter(v, axis)}"
+
+
+def format_lat_lon(lat: float, lon: float, digits: int = 2) -> str:
+    return f"{format_coordinate(lat, 'lat', digits)}, {format_coordinate(lon, 'lon', digits)}"
+
+
+_COORD_RE = re.compile(r"(?<![\w.])([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*°\s*([NnSsEeWw])\b")
+
+
+def normalize_coordinate_hemispheres(text: str) -> str:
+    """A signed degree with a hemisphere letter follows the sign: -81.84° E becomes 81.84° W.
+    An unsigned value keeps the letter it was given. Code fences are left unchanged."""
+    def fix_seg(seg: str) -> str:
+        def repl(m: "re.Match") -> str:
+            raw, letter = m.group(1), m.group(2).upper()
+            try:
+                val = float(raw)
+            except ValueError:
+                return m.group(0)
+            if not math.isfinite(val) or val >= 0:
+                return m.group(0)
+            axis = "lat" if letter in "NS" else "lon"
+            shown = raw[1:] if raw[:1] in "+-" else raw
+            return f"{shown}° {hemisphere_letter(val, axis)}"
+        return _COORD_RE.sub(repl, seg)
+
+    parts = re.split(r"(```[\s\S]*?```)", text or "")
+    return "".join(p if p.startswith("```") else fix_seg(p) for p in parts)
+
+
 def format_usd(amount: float) -> str:
     """Two decimals for prices >= $1, otherwise at least 4 significant digits (e.g. DOGE $0.07962)."""
     if amount >= 1:
@@ -7266,7 +7613,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                     tf = round(tc * 9 / 5 + 32, 1) if isinstance(tc, (int, float)) else None
                     observed = cur.get("time") or ""
                     telemetry_lines.append(
-                        f"• VERIFIED LIVE WEATHER FOR {loc.get('name')}, {loc.get('country', '')} ({_geo_pair(lat, lon)}): "
+                        f"• VERIFIED LIVE WEATHER FOR {loc.get('name')}, {loc.get('country', '')} ({format_lat_lon(lat, lon)}): "
                         f"Temperature = {tc} °C ({tf} °F), Humidity = {cur.get('relative_humidity_2m')}%, "
                         f"Wind = {cur.get('wind_speed_10m')} km/h, Pressure = {cur.get('surface_pressure')} hPa, "
                         f"observation time {observed} (station local), fetched {utc_stamp()} — [Open-Meteo Live API](https://open-meteo.com/)"
@@ -7339,7 +7686,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
     if wc:
         telemetry_lines.append(wc)
         trace_log.append("World Clock")
-    return ("VERIFIED LIVE TELEMETRY (fetched this second by the server; it is the live data you have, so use these exact values and never say live data is missing for items listed here):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
+    return normalize_coordinate_hemispheres("VERIFIED LIVE TELEMETRY (fetched this second by the server; it is the live data you have, so use these exact values and never say live data is missing for items listed here):\n" + "\n".join(telemetry_lines)) if telemetry_lines else None
 
 
 async def universal_web_and_entity_search(queries: List[str], max_total: int = 8) -> List[Dict[str, Any]]:
@@ -7558,10 +7905,191 @@ async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _clock_ts(src: Dict[str, Any]) -> float:
+    try:
+        stamp = float(src.get("ts") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return stamp if stamp >= 1_000_000_000 else 0.0
+
+
+def _source_domain_key(src: Dict[str, Any]) -> str:
+    host = (urllib.parse.urlparse(src.get("url") or "").hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.endswith("news.google.com"):
+        return (src.get("site") or host or "news").lower()
+    return host or (src.get("site") or "source").lower()
+
+
+def _direct_article(src: Dict[str, Any]) -> int:
+    host = (urllib.parse.urlparse(src.get("url") or "").hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host or host.endswith("news.google.com") or host == "bing.com" or host.endswith(".bing.com"):
+        return 0
+    return 1
+
+
+def _relevance_hits(src: Dict[str, Any], query: str) -> int:
+    words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in _NEWS_NOISE}
+    if not words:
+        return 0
+    hay = ((src.get("title") or "") + " " + (src.get("snippet") or "")).lower()
+    return sum(1 for w in words if w[:6] in hay)
+
+
+def _take_diverse(sources: List[Dict[str, Any]], limit: int, per_domain: int = 2) -> List[Dict[str, Any]]:
+    picked: List[Dict[str, Any]] = []
+    counts: Dict[str, int] = {}
+    for src in sources:
+        if len(picked) >= limit:
+            break
+        key = _source_domain_key(src)
+        if counts.get(key, 0) >= per_domain:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+        picked.append(src)
+    return picked
+
+
+def rank_live_sources(sources: List[Dict[str, Any]], query: str, limit: int, now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Fresh questions lead with clock-dated articles, at most two per domain.
+    Undated pages fill only when fewer than three dated sources survived. Evergreen questions keep recency order."""
+    now_s = time.time() if now is None else float(now)
+    fresh_q = bool(re.search(r"\b(?:today|latest|breaking|right now|this morning)\b", query or "", re.I))
+    dated: List[Dict[str, Any]] = []
+    undated: List[Dict[str, Any]] = []
+    for src in sources or []:
+        if not src.get("url"):
+            continue
+        stamp = _clock_ts(src)
+        if stamp:
+            if not news_item_fresh(stamp, query, now=now_s):
+                continue
+            dated.append(src)
+        else:
+            undated.append(src)
+    dated.sort(key=lambda s: (_direct_article(s), _clock_ts(s), _relevance_hits(s, query)), reverse=True)
+    if fresh_q:
+        picked = _take_diverse(dated, limit)
+        if len(picked) < 3:
+            undated.sort(key=lambda s: (_relevance_hits(s, query), float(s.get("ts") or 0)), reverse=True)
+            picked = _take_diverse(picked + undated, limit)
+        return picked[:limit]
+    pool = dated + undated
+    pool.sort(key=lambda s: (_clock_ts(s), float(s.get("ts") or 0), _relevance_hits(s, query)), reverse=True)
+    return _take_diverse(pool, limit)
+
+
+def assemble_news_sources(groups: List[List[Dict[str, Any]]], query: str, limit: int = 8, now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Dedupe several provider lists and rank them. Used by the news fetch and by tests."""
+    flat: List[Dict[str, Any]] = []
+    seen = set()
+    for group in groups or []:
+        for src in group or []:
+            url = src.get("url") or ""
+            if url and url not in seen:
+                seen.add(url)
+                flat.append(src)
+    return rank_live_sources(flat, query, limit, now=now)
+
+
+def parse_gdelt_seendate(raw: str) -> float:
+    s = (raw or "").strip()
+    for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%d%H%M%S"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+    return parse_rss_timestamp(s)
+
+
+def articles_from_gdelt(payload: Any, limit: int = 8) -> List[Dict[str, Any]]:
+    arts = payload.get("articles") if isinstance(payload, dict) else None
+    out: List[Dict[str, Any]] = []
+    for art in arts or []:
+        url = str(art.get("url") or "").strip()
+        title = str(art.get("title") or "").strip()
+        if not url.startswith("http") or not title or "news.google.com" in url:
+            continue
+        out.append({
+            "title": title[:200],
+            "url": url,
+            "snippet": title[:350],
+            "site": art.get("domain") or urllib.parse.urlparse(url).netloc,
+            "ts": parse_gdelt_seendate(str(art.get("seendate") or "")),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def articles_from_hn(payload: Any, limit: int = 6) -> List[Dict[str, Any]]:
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    out: List[Dict[str, Any]] = []
+    for hit in hits or []:
+        title = str(hit.get("title") or "").strip()
+        if not title:
+            continue
+        story = hit.get("url") or (f"https://news.ycombinator.com/item?id={hit.get('objectID')}" if hit.get("objectID") else "")
+        if not str(story).startswith("http"):
+            continue
+        created = str(hit.get("created_at") or "")
+        out.append({
+            "title": f"Hacker News: {title[:180]}",
+            "url": story,
+            "snippet": f"{title} ({created[:10]})",
+            "site": urllib.parse.urlparse(story).netloc or "news.ycombinator.com",
+            "ts": parse_rss_timestamp(created),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def fetch_gdelt_news(query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """GDELT DOC. Fail-soft: a 429 or a non-JSON body contributes nothing and the other providers still run."""
+    q = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9'+-]{2,}", query or ""))[:140]
+    if len(q) < 3:
+        return []
+    fresh = bool(re.search(r"\b(?:today|latest|breaking|right now|this morning)\b", query or "", re.I))
+    try:
+        http = get_shared_http()
+        r = await http.get(
+            "https://api.gdeltproject.org/api/v2/doc/doc",
+            params={"query": q, "mode": "ArtList", "maxrecords": str(min(12, max(limit, 1))), "format": "json", "sort": "DateDesc", "timespan": "2d" if fresh else "14d"},
+            timeout=4.0,
+            headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online)"},
+        )
+        if r.status_code != 200:
+            return []
+        return articles_from_gdelt(r.json(), limit)
+    except Exception:
+        return []
+
+
+async def fetch_hn_stories(query: str, limit: int = 6) -> List[Dict[str, Any]]:
+    q = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9'+-]{2,}", query or ""))[:120]
+    if len(q) < 3:
+        return []
+    endpoint = "search_by_date" if bool(re.search(r"\b(?:today|latest|breaking|right now|this morning|news)\b", query or "", re.I)) else "search"
+    try:
+        http = get_shared_http()
+        r = await http.get(f"https://hn.algolia.com/api/v1/{endpoint}", params={"query": q, "tags": "story", "hitsPerPage": min(8, max(limit, 1))}, timeout=4.0)
+        if r.status_code != 200:
+            return []
+        return articles_from_hn(r.json(), limit)
+    except Exception:
+        return []
+
+
 async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool = True, crawl_count: int = 1) -> List[Dict[str, Any]]:
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
     http = get_shared_http()
+    newsish = _query_is_news(query)
+    feed_n = 8 if newsish else 5
 
     if any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "space"]):
         st = "Starship" if "starship" in q_low else ("SpaceX" if "spacex" in q_low else "NASA")
@@ -7576,7 +8104,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     try:
         r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.0)
         if r.status_code == 200:
-            for item in ET.fromstring(r.text).findall(".//item")[:5]:
+            for item in ET.fromstring(r.text).findall(".//item")[:feed_n]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
                 link = (item.findtext("link") or "").strip()
                 if "url=" in link:
@@ -7590,13 +8118,14 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     try:
         r = await http.get(f"https://news.google.com/rss/search?q={urllib.parse.quote_plus(query)}&hl=en-US&gl=US&ceid=US:en", timeout=4.0)
         if r.status_code == 200:
-            for item in ET.fromstring(r.text).findall(".//item")[:5]:
+            for item in ET.fromstring(r.text).findall(".//item")[:feed_n]:
                 title = unescape(re.sub(r'<[^>]+>', '', item.findtext("title") or "")).strip()
                 link = (item.findtext("link") or "").strip()
                 desc = unescape(re.sub(r'<[^>]+>', '', item.findtext("description") or "")).strip()
                 pub = (item.findtext("pubDate") or "").strip()
+                publisher = item.findtext("source") or "News"
                 if title and link:
-                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": item.findtext("source") or "News", "ts": parse_rss_timestamp(pub)})
+                    sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": publisher, "ts": parse_rss_timestamp(pub)})
     except Exception:
         pass
     if deep_niche:
@@ -7631,9 +8160,16 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     except Exception:
         pass
 
-    web_extra = await universal_web_and_entity_search([query], max_total=3)
+    if newsish:
+        extra = await asyncio.gather(fetch_gdelt_news(query, 8), fetch_hn_stories(query, 6), return_exceptions=True)
+        for batch in extra:
+            if isinstance(batch, list):
+                sources.extend(batch)
+
+    web_extra = await universal_web_and_entity_search([query], max_total=3 if not newsish else 6)
     for w in web_extra:
-        w["ts"] = 25.0
+        if not w.get("ts"):
+            w["ts"] = 25.0
         sources.append(w)
 
     unique, seen = [], set()
@@ -7642,15 +8178,16 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
             seen.add(s["url"])
             unique.append(s)
     unique = filter_stale_news(unique, query)
-    unique.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
-    unique.sort(key=lambda x: "news.google.com" in x["url"])
-    if unique[:crawl_count]:
-        crawled = await asyncio.gather(*(fetch_webpage_content(s["url"]) for s in unique[:crawl_count]), return_exceptions=True)
+    limit = max(int(max_sources or 1), 8 if newsish else int(max_sources or 1))
+    unique = rank_live_sources(unique, query, limit)
+    crawl_n = max(int(crawl_count or 0), 2 if newsish else int(crawl_count or 0))
+    if unique[:crawl_n]:
+        crawled = await asyncio.gather(*(fetch_webpage_content(s["url"]) for s in unique[:crawl_n]), return_exceptions=True)
         for idx, c in enumerate(crawled):
             if isinstance(c, dict) and c.get("content"):
                 unique[idx]["content"] = c["content"]
                 unique[idx]["url"] = c["url"]
-    return unique[:max_sources]
+    return unique[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -9348,8 +9885,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append(f"Crawled URL ({page.get('site', 'web')})")
 
             queries = generate_smart_search_queries(messages, user_text, user_plan=user_plan)
+            news_q = _query_is_news(user_text)
+            if news_q:
+                focus = news_focus_query(user_text)
+                if focus:
+                    queries = [focus] + [q for q in queries if q.lower() != focus.lower()]
             max_src = 8 if user_plan in ("premium", "pilot", "commander") else (6 if user_plan == "plus" else 3)
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=4, deep_niche=(user_plan in ("plus", "premium", "pilot", "commander")), crawl_count=1) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
+            if news_q and user_plan in ("plus", "premium", "pilot", "commander"):
+                max_src = max(max_src, 8)
+            per_query = 8 if news_q else 4
+            crawl_n = 2 if news_q else 1
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=per_query, deep_niche=(user_plan in ("plus", "premium", "pilot", "commander")), crawl_count=crawl_n) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
             batches = [batches[-1], batches[-2]] + list(batches[:-2])
             live_sources, seen = [], set()
             for b in batches:
@@ -9360,7 +9906,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             continue
                         if re.search(r"/wiki/(?:List_of|Lists_of|Category:|Index_of|Outline_of|Timeline_of)", item["url"]) or (re.search(r"\big nobel\b", (item.get("title") or "").lower()) and "ig nobel" not in lowered_text):
                             continue
-                        if "news.google.com" in item["url"] or not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
+                        if "news.google.com" in (item.get("url") or "") and not news_q:
+                            continue
+                        if not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
                             continue
                         if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
                             continue
@@ -9693,14 +10241,15 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 src = cited_sources[renum[k] - 1]
                 return f"[{src['title'] if src.get('hub') else renum[k]}]({src['url']})"
             raw = re.sub(r"(?<![\[\w])\[\s?(\d{1,2})\s?\](?!\()", _cite, raw)
-        if cited_sources and order and not any(c["url"] in raw for c in cited_sources[:5]):
+        source_cap = 8 if _query_is_news(user_text) else 5
+        if cited_sources and order and not any(c["url"] in raw for c in cited_sources[:source_cap]):
             raw = re.sub(r"\n+\**\s*(?:Sources?|References|Citations)\s*:?\s*\**:?\s*\n(?:[ \t]*(?:[-•*]|\d+\.|\[\d+\])[^\n]*\n?)+\s*$", "\n", raw.rstrip() + "\n", flags=re.IGNORECASE)
-            raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:5], 1))
+            raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:source_cap], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
-        final = strip_empty_links(final)
+        final = normalize_coordinate_hemispheres(strip_empty_links(final))
         res_set = set(locals().get("res_urls") or [])
         used = count_rendered_sources(final, [u for u in allowed_urls if u not in res_set])
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
@@ -9937,6 +10486,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", lowered_text)))
         final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
+        final = normalize_coordinate_hemispheres(final)
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
