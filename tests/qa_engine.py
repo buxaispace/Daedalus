@@ -137,6 +137,30 @@ def main_check():
     check("wrong circle and parabola times fail", "circular" in race_issues and "parabola" in race_issues, race_issues)
     check("right cycloid and straight times stay", "cycloid finish" not in race_issues and "straight finish" not in race_issues, race_issues)
 
+    def _stroke(x0, y0, x1, y1, n=24, t=0):
+        out = []
+        for i in range(1, n):
+            u = i / (n - 1)
+            out.append({"k": "lineTo", "t": t, "x": x0 + (x1 - x0) * u, "y": y0 + (y1 - y0) * u})
+        return out
+
+    upward = _stroke(80, 420, 720, 80) + _stroke(80, 420, 720, 120)
+    upward_issues = " ".join(main.sim_trace_issues("brachistochrone bead race", upward))
+    check("upward race curves fail", "upward" in upward_issues, upward_issues)
+    linked = _stroke(64, 90, 736, 430) + _stroke(64, 100, 736, 430)
+    linked_issues = " ".join(main.sim_trace_issues("brachistochrone bead race", linked))
+    check("shared descending curves are not inverted or disconnected", "upward" not in linked_issues and "disconnected" not in linked_issues, linked_issues)
+    loose = linked + _stroke(240, 280, 480, 520)
+    loose_issues = " ".join(main.sim_trace_issues("brachistochrone bead race", loose))
+    check("a disconnected circle fails", "disconnected" in loose_issues, loose_issues)
+    frozen = _stroke(64, 90, 736, 430) + _stroke(64, 110, 736, 450)
+    frozen += [{"k": "arc", "t": t, "x": 140, "y": 160, "r": 8} for t in (20, 80, 160, 700, 1100, 1800)]
+    frozen_issues = " ".join(main.sim_trace_issues("brachistochrone bead race", frozen))
+    check("beads that never move fail", "static" in frozen_issues, frozen_issues)
+    check("an empty leaderboard fails", "empty" in frozen_issues and "leaderboard" in frozen_issues, frozen_issues)
+    flipped = "<script>function frame(){ ctx.scale(1, -1); requestAnimationFrame(frame); } requestAnimationFrame(frame);</script>"
+    check("a flipped canvas y axis fails", any("upward" in s or "scale" in s for s in main.sim_entity_issues("brachistochrone bead race", flipped)))
+
     def _arcs(points, t, r=8):
         return [{"k": "arc", "t": t, "x": x, "y": y, "r": r} for x, y in points]
 

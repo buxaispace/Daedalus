@@ -272,9 +272,139 @@ requestAnimationFrame(frame);
     check("nan race fails the render check on node", rendered.get("engine") == "node" and not rendered.get("ok"), str(rendered.get("issues"))[:300])
 
 
+def test_curve_race_page():
+    """The brachistochrone page descends, the beads move, and the leaderboard gets finite times."""
+    user = "Build an interactive canvas brachistochrone bead race. End point 2 m right and 1 m lower, g = 9.81. Press Race."
+    for width, drop in ((2, 1), (1, 2), (5, 0.2), (0.3, 4)):
+        tracks = main.curve_race_tracks(width, drop, 9.81)
+        ref = main.curve_race_reference(width, drop, 9.81)
+        check(f"tracks {width}x{drop} are the four curves", [t["key"] for t in tracks] == ["cycloid", "circle", "parabola", "straight"])
+        start = (tracks[0]["pts"][0][0], tracks[0]["pts"][0][1])
+        end = (tracks[0]["pts"][-1][0], tracks[0]["pts"][-1][1])
+        check(f"tracks {width}x{drop} finish lower than the start", end[1] > start[1] + 24, str((start, end)))
+        for track in tracks:
+            pts = track["pts"]
+            check(f"{track['key']} {width}x{drop} shares the start and finish", (pts[0][0], pts[0][1]) == start and (pts[-1][0], pts[-1][1]) == end)
+            check(f"{track['key']} {width}x{drop} stays on the canvas", all(8 <= p[0] <= 792 and 8 <= p[1] <= 592 for p in pts), str(pts[0]) + " " + str(pts[-1]))
+            jump = max(math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) for i in range(1, len(pts)))
+            check(f"{track['key']} {width}x{drop} is one continuous stroke", jump < 80, str(jump))
+            check(f"{track['key']} {width}x{drop} time matches the reference", abs(track["time"] - ref[track["key"]]) < 1e-4)
+        check(f"cycloid screen time is fastest for {width}x{drop}", tracks[0]["time"] < min(t["time"] for t in tracks[1:]))
+    page = main.curve_race_html(2, 1, 9.81)
+    check("race page marks itself", "daedalus-curve-race" in page and 'id="leaderboard"' in page and 'id="race"' in page)
+    prose = "The cycloid is fastest, about 0.81 s.\n```html\n<canvas id='c'></canvas><script>ctx.scale(1, -1);</script>\n```"
+    swapped = main.apply_curve_race_page(prose, user)
+    check("a broken race artifact is replaced", "daedalus-curve-race" in swapped and "ctx.scale" not in swapped and swapped.startswith("The cycloid is fastest"))
+    check("installing the race page is idempotent", main.apply_curve_race_page(swapped, user) == swapped)
+    plain = "The cycloid time is 0.81 s."
+    check("a cycloid number with no preview is left alone", main.apply_curve_race_page(plain, "What is the cycloid time for 2 m right and 1 m lower?") == plain)
+    check("a three.js race is left to the WebGL path", main.apply_curve_race_page(plain, "Build a three.js brachistochrone") == plain)
+    west = main._geo_pair(28.39, -81.84)
+    check("west longitudes use W", west.endswith("W") and "E" not in west and "81.84" in west, west)
+    check("south latitudes use S", main._geo_pair(-33.87, 151.21).startswith("33.87° S") and main._geo_pair(-33.87, 151.21).endswith("E"))
+    if not main.shutil.which("node"):
+        print("SKIP curve race node harness (node not installed)")
+        return
+    blank = """<canvas id="c" width="800" height="600"></canvas><button id="race">Race</button><div id="leaderboard"></div><script>
+document.getElementById("race").addEventListener("click", function () {
+  const ctx = document.getElementById("c").getContext("2d");
+  ctx.beginPath(); ctx.arc(120, 80, 8, 0, 6.28); ctx.fill();
+});
+</script>"""
+    blank_render = main.render_check_html(blank, user_text=user)
+    check("a canvas that waits for Race is flagged", any("blank until Race" in s for s in blank_render.get("issues") or []), str(blank_render.get("issues"))[:400])
+    rendered = main.render_check_html(page, user_text=user)
+    check("canonical race page passes the node render check", rendered.get("engine") == "node" and rendered.get("ok"), str(rendered.get("issues"))[:800])
+    calls = []
+    saved = main.run_patch_heal_pass
+    main.run_patch_heal_pass = lambda *a, **k: calls.append("repair")
+    try:
+        trace = []
+        reply, info = main.render_and_repair(user, prose, {"enabled": True, "repairs": 2, "runtime": True, "repair_budget_s": 12}, trace=trace)
+    finally:
+        main.run_patch_heal_pass = saved
+    check("repair installs the curve race page", "daedalus-curve-race" in reply and "Curve Race Page" in trace, reply[:180])
+    check("the installed page has no render issues", info.get("issues_after") == [], str(info.get("issues_after"))[:800])
+    check("a passing race page does not call the repair model", calls == [] and info.get("repairs") == 0, str(calls))
+
+
+def test_plan_badge():
+    """Free, Plus, and Premium keep Sol and Astra hidden even when the server list is the commander set."""
+    chrome = main.shutil.which("google-chrome") or main.shutil.which("google-chrome-stable") or main.shutil.which("chromium")
+    if not chrome:
+        print("SKIP plan badge DOM (chrome not installed)")
+        return
+    import subprocess
+    import tempfile
+    script = r"""
+<script>
+try {
+  document.getElementById("landing").classList.remove("open");
+  document.getElementById("auth-screen").style.display = "none";
+  document.getElementById("chat-screen").style.display = "flex";
+  const out = [];
+  const check = (name, ok) => out.push((ok ? "PASS " : "FAIL ") + name);
+  const commanderModels = ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"];
+  const hidden = (id) => getComputedStyle(document.getElementById(id)).display === "none";
+  const badge = () => document.getElementById("plan-badge").textContent;
+  window.__daedalusSetPlan("premium", commanderModels);
+  check("premium badge is premium", badge() === "premium");
+  check("premium hides sol", hidden("tab-sol"));
+  check("premium hides astra", hidden("tab-astra"));
+  check("premium keeps 1.2", !document.getElementById("tab-1-1").classList.contains("locked") && !hidden("tab-1-1"));
+  window.__daedalusSetPlan("premium", ["daedalus-1.0"]);
+  check("stale server list still shows 1.2", !document.getElementById("tab-1-1").classList.contains("locked"));
+  check("stale server list still hides sol", hidden("tab-sol") && hidden("tab-astra"));
+  window.__daedalusSetPlan("plus", commanderModels);
+  check("plus badge is plus", badge() === "plus");
+  check("plus hides sol and astra", hidden("tab-sol") && hidden("tab-astra"));
+  window.__daedalusSetPlan("free", commanderModels);
+  check("free badge is free", badge() === "free");
+  check("free hides sol and astra", hidden("tab-sol") && hidden("tab-astra"));
+  window.__daedalusSetPlan("pilot", commanderModels);
+  check("pilot badge is pilot", badge() === "pilot");
+  check("pilot shows sol only", !hidden("tab-sol") && hidden("tab-astra"));
+  window.__daedalusSetPlan("commander", commanderModels);
+  check("commander badge is commander", badge() === "commander");
+  check("commander shows sol and astra", !hidden("tab-sol") && !hidden("tab-astra"));
+  document.body.insertAdjacentHTML("beforeend", "<pre id='badge-results'>" + out.join("\n") + "</pre>");
+} catch (err) {
+  document.body.insertAdjacentHTML("beforeend", "<pre id='badge-results'>FAIL exception " + err.message + "</pre>");
+}
+</script>
+"""
+    html = main.templates.get_template("index.html").render(
+        build_id="test", daedalus_version="test", free_daily_limit=25, plus_weekly_limit=400, plus_heavy_cost=2,
+        pilot_price=0, commander_price=0, pilot_model="", commander_model="",
+        pilot_prompt_cap="0", pilot_completion_cap="0", commander_prompt_cap="0", commander_completion_cap="0",
+    )
+    html = html.replace("<head>", "<head><script>window.requestAnimationFrame=function(){return 0;};window.setInterval=function(){return 0;};</script>", 1)
+    html = html.replace("</body>", script + "</body>")
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "badge.html")
+        with open(path, "w") as fh:
+            fh.write(html)
+        proc = subprocess.Popen(
+            [chrome, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--disable-dev-shm-usage",
+             "--user-data-dir=" + os.path.join(td, "profile"), "--dump-dom", "file://" + path],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        try:
+            blob, _err = proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            blob, _err = proc.communicate()
+    blob = blob or ""
+    start = blob.find("id=\"badge-results\"")
+    chunk = blob[start:start + 1200] if start >= 0 else (proc.stderr or "")[-500:]
+    check("plan badge DOM ran", "PASS premium badge is premium" in blob and "FAIL" not in chunk, chunk.replace("\n", " | ")[:500])
+
+
 if __name__ == "__main__":
     test_ladder()
     test_live()
     test_apps()
     test_engine()
+    test_curve_race_page()
+    test_plan_badge()
     print("quality ship checks passed")
