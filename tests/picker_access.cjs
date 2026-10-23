@@ -22,9 +22,8 @@ const ACCESS = {
 const UPSELL = {
   "daedalus-1.1": /Plus/,
   "daedalus-1.2": /Premium/,
-  "daedalus-sol": /Pilot/,
-  "daedalus-astra": /Commander/,
 };
+const PUBLIC_HIDDEN = ["daedalus-sol", "daedalus-astra"];
 
 const failures = [];
 function check(name, ok, detail) {
@@ -48,14 +47,21 @@ function check(name, ok, detail) {
       await page.evaluate((name) => window.__daedalusSetPlan(name), plan);
       await page.evaluate(() => document.getElementById("plans-modal").classList.remove("open"));
       for (const [sel, slug] of TABS) {
-        const locked = await page.locator(sel).evaluate((el) => el.classList.contains("locked"));
+        const state = await page.locator(sel).evaluate((el) => ({
+          locked: el.classList.contains("locked"),
+          hidden: getComputedStyle(el).display === "none",
+        }));
         const shouldLock = allowed.indexOf(slug) === -1;
-        check(plan + " " + slug + " lock", locked === shouldLock, "locked=" + locked);
+        check(plan + " " + slug + " lock", state.locked === shouldLock, "locked=" + state.locked);
+        if (PUBLIC_HIDDEN.indexOf(slug) !== -1) {
+          check(plan + " " + slug + " visibility", state.hidden === shouldLock, "hidden=" + state.hidden);
+          if (state.hidden) continue;
+        }
         await page.locator(sel).click();
         const modal = (await page.locator("#plans-modal.open").count()) > 0;
         if (shouldLock) {
           const text = modal ? await page.locator("#plans-upsell-banner").innerText() : "";
-          check(plan + " " + slug + " upsell", modal && UPSELL[slug].test(text), text);
+          check(plan + " " + slug + " upsell", modal && UPSELL[slug].test(text) && !/\$29/.test(text) && !/\$99/.test(text), text);
           await page.evaluate(() => document.getElementById("plans-modal").classList.remove("open"));
         } else {
           const active = await page.locator(sel).evaluate((el) => el.classList.contains("active") && !el.classList.contains("locked"));

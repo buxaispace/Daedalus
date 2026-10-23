@@ -1,5 +1,5 @@
 /**
- * Pricing view and model picker for Pilot and Commander.
+ * Public pricing and the model picker.
  * Run against a local server:
  *   NODE_PATH=/path/to/node_modules node tests/pricing_picker.cjs http://127.0.0.1:8000
  */
@@ -19,18 +19,17 @@ function check(name, ok, detail) {
   try {
     await page.goto(base + "/", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#landing.open", { timeout: 15000 });
-    await page.locator("#plan-pilot").scrollIntoViewIfNeeded();
+    await page.locator("#ld-pricing").scrollIntoViewIfNeeded();
     await page.screenshot({ path: "/opt/cursor/artifacts/pricing.png" });
 
-    const pilot = await page.locator("#plan-pilot").innerText();
-    const commander = await page.locator("#plan-commander").innerText();
     const pricing = await page.locator("#ld-pricing").innerText();
-    check("pilot price and model", pilot.includes("$29") && pilot.includes("openai/gpt-6.1-sol"), pilot.split("\n").slice(0, 4).join(" | "));
-    check("commander price and model", commander.includes("$99") && commander.includes("openai/gpt-6-astra"), commander.split("\n").slice(0, 4).join(" | "));
+    const faq = await page.locator("#ld-faq").innerText();
+    const html = await page.content();
     check("free plus premium remain", /\bFree\b/.test(pricing) && /\bPlus\b/.test(pricing) && /\bPremium\b/.test(pricing) && pricing.includes("$4") && pricing.includes("$8") && pricing.includes("$0"));
-    check("pilot computer use copy", /desktop computer use/i.test(pilot));
-    check("pilot includes premium models", /Daedalus 1\.0, 1\.1, and 1\.2/.test(pilot) && /GLM-5\.3 Flash/.test(pilot));
-    check("commander includes pilot models", /Everything in Pilot/.test(commander) && /1\.0, 1\.1, 1\.2, and Sol/.test(commander) && /GLM-5\.3 Flash/.test(commander));
+    check("premium is the top public paid tier", /top public paid plan/i.test(pricing) && !/\$29/.test(pricing) && !/\$99/.test(pricing));
+    check("pilot and commander cards are gone", (await page.locator("#plan-pilot").count()) === 0 && (await page.locator("#plan-commander").count()) === 0 && !/GLM-5\.3/.test(pricing + faq));
+    check("no stripe pay button", !/Pay with card/.test(html) && (await page.locator(".btn-stripe").count()) === 0 && (await page.locator("#stripe-note").count()) === 0);
+    check("cash app remains", /Cash App/i.test(pricing) && (await page.locator("#cashapp-checkout-box").count()) === 1);
 
     await page.evaluate(() => {
       document.getElementById("landing").classList.remove("open");
@@ -40,23 +39,8 @@ function check(name, ok, detail) {
     await page.locator("#tab-1-0").click();
     check("free 1.0 does not upsell", (await page.locator("#plans-modal.open").count()) === 0);
 
-    await page.locator("#tab-sol").click();
-    await page.waitForSelector("#plans-modal.open");
-    const solUpsell = await page.locator("#plans-upsell-banner").innerText();
-    const pilotBox = await page.locator("#plan-box-pilot").innerText();
-    check("pilot tab opens plans", /\$29/.test(solUpsell) && /gpt-6\.1-sol/.test(pilotBox), solUpsell);
-    await page.screenshot({ path: "/opt/cursor/artifacts/model-picker-pilot.png" });
-    await page.locator("#plans-close").click();
-    await page.waitForFunction(() => !document.getElementById("plans-modal").classList.contains("open"));
-
-    await page.locator("#tab-astra").click();
-    await page.waitForSelector("#plans-modal.open");
-    const astraUpsell = await page.locator("#plans-upsell-banner").innerText();
-    const commanderBox = await page.locator("#plan-box-commander").innerText();
-    check("commander tab opens plans", /\$99/.test(astraUpsell) && /gpt-6-astra/.test(commanderBox), astraUpsell);
-
-    await page.locator("#plans-close").click();
-    await page.waitForFunction(() => !document.getElementById("plans-modal").classList.contains("open"));
+    check("sol and astra tabs stay hidden on the public picker", await page.locator("#tab-sol").evaluate((el) => getComputedStyle(el).display === "none") && await page.locator("#tab-astra").evaluate((el) => getComputedStyle(el).display === "none"));
+    check("pilot and commander upgrade buttons are gone", (await page.locator("#btn-pilot").count()) === 0 && (await page.locator("#btn-commander").count()) === 0 && (await page.locator("#plan-box-pilot").count()) === 0);
     await page.locator("#tab-1-1v").click();
     await page.waitForSelector("#plans-modal.open");
     const plusUpsell = await page.locator("#plans-upsell-banner").innerText();
