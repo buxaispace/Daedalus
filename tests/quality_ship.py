@@ -1,7 +1,11 @@
 """Ladder, live-data routing, connector auth, and the engine guards shipped with this update."""
+import asyncio
+import json
 import math
 import os
 import sys
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import main
@@ -77,12 +81,15 @@ def test_ladder():
 
 
 class _Resp:
-    def __init__(self, status, payload):
+    def __init__(self, status, payload, headers=None):
         self.status_code = status
         self._payload = payload
-        self.text = __import__("json").dumps(payload)
+        self.text = payload if isinstance(payload, str) else json.dumps(payload)
+        self.headers = headers or {}
 
     def json(self):
+        if isinstance(self._payload, str):
+            return json.loads(self._payload)
         return self._payload
 
 
@@ -233,6 +240,349 @@ def test_engine():
     test_node_nan_race()
 
 
+def _or_ok(text, finish="stop", headers=None):
+    return _Resp(200, {"model": "served", "choices": [{"message": {"content": text}, "finish_reason": finish}]}, headers)
+
+
+def _or_err(status, message, headers=None):
+    return _Resp(status, {"error": {"message": message}}, headers)
+
+
+def _provider_is_free(body):
+    prov = (body or {}).get("provider") or {}
+    return (
+        "data_collection" not in prov
+        and prov.get("data_collection") != "deny"
+        and prov.get("max_price") == {"prompt": 0, "completion": 0}
+        and prov.get("allow_fallbacks") is False
+    )
+
+
+def _run_openrouter(queue, call):
+    """Drive call_openrouter / _strict_call with a scripted httpx.post. Pause is instant. Groq is counted."""
+    posts = []
+    pauses = []
+    groq_calls = {"n": 0}
+
+    def fake_post(url, json=None, timeout=None, headers=None):
+        posts.append(json)
+        if not queue:
+            raise SystemExit("unexpected openrouter post " + str((json or {}).get("model")))
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def fake_groq(*_a, **_k):
+        groq_calls["n"] += 1
+        return "from-groq"
+
+    old_key = os.environ.get("OPENROUTER_API_KEY")
+    os.environ["OPENROUTER_API_KEY"] = "test-not-a-real-key"
+    saved = (main.httpx.post, main._or12_pause, main._strict_groq_120b, main.STRICT_RAISE.get(), main.STRICT_TIER.get())
+    main.httpx.post = fake_post
+    main._or12_pause = lambda seconds: pauses.append(seconds)
+    main._strict_groq_120b = fake_groq
+    main._OR_COOLDOWN_UNTIL.clear()
+    main.STRICT_RAISE.set(True)
+    try:
+        return call(posts, pauses, groq_calls)
+    finally:
+        main.httpx.post, main._or12_pause, main._strict_groq_120b = saved[0], saved[1], saved[2]
+        main.STRICT_RAISE.set(saved[3])
+        main.STRICT_TIER.set(saved[4])
+        main._OR_COOLDOWN_UNTIL.clear()
+        if old_key is None:
+            os.environ.pop("OPENROUTER_API_KEY", None)
+        else:
+            os.environ["OPENROUTER_API_KEY"] = old_key
+
+
+def test_openrouter_retry_length_and_blocks():
+    """502/503 retry once, 429 does not, a cut-off answer continues or falls through to Gemma, and Groq never answers 1.2."""
+    primary = main.OPENROUTER_MODEL_12
+    gemma = main.OPENROUTER_MODEL_12_FALLBACK
+    check("tertiary stays empty", main.OPENROUTER_12_TERTIARY == "")
+    check("chain is primary then gemma", main.openrouter_12_chain() == [primary, gemma])
+    check("rate cooldown honors a short retry-after", main.openrouter_12_cooldown_seconds("rate", 12) == 12)
+    check("rate cooldown caps a long retry-after", main.openrouter_12_cooldown_seconds("rate", 300) == 45)
+    check("rate cooldown defaults to 20s", main.openrouter_12_cooldown_seconds("rate", None) == 20)
+    check("transient cooldown is short", main.openrouter_12_cooldown_seconds("transient") == 8)
+    check("a hard error does not cool down", main.openrouter_12_cooldown_seconds("hard") == 0)
+    saved_fb = main.OPENROUTER_MODEL_12_FALLBACK
+    saved_ter = main.OPENROUTER_12_TERTIARY
+    try:
+        for blocked in ("poolside/laguna-s-2.1:free", "z-ai/glm-4.5-air:free", "openai/gpt-oss-120b", "groq/llama-3.3-70b"):
+            main.OPENROUTER_12_TERTIARY = blocked
+            main.OPENROUTER_MODEL_12_FALLBACK = blocked
+            chain = main.openrouter_12_chain()
+            check("blocked id stays off the 1.2 chain: " + blocked, blocked not in chain and primary in chain and all(x.endswith(":free") for x in chain))
+    finally:
+        main.OPENROUTER_MODEL_12_FALLBACK = saved_fb
+        main.OPENROUTER_12_TERTIARY = saved_ter
+    check("chain restored", main.openrouter_12_chain() == [primary, gemma])
+
+    def no_groq_names(posts):
+        blob = " ".join(str(p.get("model") or "") for p in posts).lower()
+        return "groq" not in blob and "glm" not in blob and "laguna" not in blob and "gpt-oss" not in blob
+
+    def recover(posts, pauses, groq_calls):
+        out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=primary)
+        check("502 retries once then keeps the answer", out == "recovered" and [p["model"] for p in posts] == [primary, primary])
+        check("502 backoff is the short pause", pauses == [main._OR12_BACKOFF_S])
+        check("502 bodies stay free", all(_provider_is_free(p) for p in posts) and no_groq_names(posts))
+        check("502 recovery did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([_or_err(502, "bad gateway"), _or_ok("recovered")], recover)
+
+    def overloaded(posts, pauses, groq_calls):
+        out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=primary)
+        check("overloaded 500 retries once", out == "back" and len(posts) == 2 and pauses == [main._OR12_BACKOFF_S])
+        check("overloaded retry did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([_or_err(500, "provider overloaded"), _or_ok("back")], overloaded)
+
+    def both_down(posts, pauses, groq_calls):
+        try:
+            main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+            raise SystemExit("FAIL both-503 should be busy")
+        except main.DaedalusBusy as exc:
+            check("both transient failures use the busy message", str(exc) == main.BUSY_MESSAGE)
+        check("each model is retried once then Gemma", [p["model"] for p in posts] == [primary, primary, gemma, gemma])
+        check("busy path did not call groq", groq_calls["n"] == 0 and no_groq_names(posts))
+        check("busy bodies omit data_collection deny", all(_provider_is_free(p) for p in posts))
+
+    _run_openrouter([_or_err(503, "temporarily unavailable")] * 4, both_down)
+
+    def gemma_after_gateway(posts, pauses, groq_calls):
+        out = main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+        check("gateway failure still gives Gemma a real try", out == "from gemma" and [p["model"] for p in posts] == [primary, primary, gemma])
+        check("Gemma after a gateway failure did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([_or_err(504, "gateway timeout"), _or_err(504, "gateway timeout"), _or_ok("from gemma")], gemma_after_gateway)
+
+    def timeout_once(posts, pauses, groq_calls):
+        out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=primary)
+        check("a timeout retries once", out == "after timeout" and len(posts) == 2 and pauses == [main._OR12_BACKOFF_S])
+        check("timeout retry did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([TimeoutError("timed out"), _or_ok("after timeout")], timeout_once)
+
+    def hard_then_gemma(posts, pauses, groq_calls):
+        out = main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+        cooled = primary in main._OR_COOLDOWN_UNTIL and main._OR_COOLDOWN_UNTIL[primary] > __import__("time").monotonic()
+        check("a 404 still reaches Gemma", out == "gemma answer" and [p["model"] for p in posts] == [primary, gemma])
+        check("a 404 does not cool the primary down", not cooled and pauses == [])
+        check("404 path did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([_or_err(404, "No endpoints found"), _or_ok("gemma answer")], hard_then_gemma)
+
+    def rate_header(posts, pauses, groq_calls):
+        before = __import__("time").monotonic()
+        out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=primary)
+        left = main._OR_COOLDOWN_UNTIL.get(primary, 0) - before
+        check("429 posts once and skips the same model", out is None and len(posts) == 1 and pauses == [])
+        check("429 cooldown follows retry-after", 11 <= left <= 14)
+        check("429 body stays free", _provider_is_free(posts[0]) and groq_calls["n"] == 0)
+
+    _run_openrouter([_or_err(429, "rate-limited", {"retry-after": "12"})], rate_header)
+
+    long = ("The derivation keeps going and the working stays attached to the result. " * 4).strip()
+    check("continuation fixture is long enough", len(long) >= 180)
+
+    def continued(posts, pauses, groq_calls):
+        out = main.call_openrouter([{"role": "user", "content": "derive"}], 0.2, 64, "medium", model=primary)
+        check("a long cutoff is continued once", out is not None and long in out and "boxed result is 4" in out)
+        check("continuation does not call Gemma", [p["model"] for p in posts] == [primary, primary])
+        check("continuation uses the full 1.2 budget at low effort", posts[1]["max_tokens"] == main.OPENROUTER_12_MAX_TOKENS and posts[1]["reasoning"]["effort"] == "low")
+        check("continuation did not call groq", groq_calls["n"] == 0 and _provider_is_free(posts[1]))
+
+    _run_openrouter([_or_ok(long, "length"), _or_ok(" The boxed result is 4.", "stop")], continued)
+
+    def short_low(posts, pauses, groq_calls):
+        out = main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+        check("a short low-effort cutoff falls through to Gemma", out == "gemma finished" and [p["model"] for p in posts] == [primary, gemma])
+        check("short cutoff did not call groq", groq_calls["n"] == 0)
+
+    _run_openrouter([_or_ok("cut", "length"), _or_ok("gemma finished")], short_low)
+
+    def regen_then_gemma(posts, pauses, groq_calls):
+        out = main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "high")
+        check("a short medium cutoff retries once at low effort then uses Gemma", out == "gemma finished" and [p["model"] for p in posts] == [primary, primary, gemma])
+        check("the low-effort retry spends the full budget", posts[1]["max_tokens"] == main.OPENROUTER_12_MAX_TOKENS and posts[1]["reasoning"]["effort"] == "low")
+        check("regen path did not call groq", groq_calls["n"] == 0 and all(_provider_is_free(p) for p in posts))
+
+    _run_openrouter([_or_ok("cut", "length"), _or_ok("still cut", "length"), _or_ok("gemma finished")], regen_then_gemma)
+
+    def refused(posts, pauses, groq_calls):
+        out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model="poolside/laguna-s-2.1:free")
+        check("Laguna is refused before a post", out is None and posts == [])
+        main.STRICT_TIER.set("1.2")
+        try:
+            main.call_llm_with_failover(main.MODEL_PAID, [{"role": "user", "content": "ping"}], 0.2, 80, False, "low")
+            raise SystemExit("FAIL 1.2 failover should be busy")
+        except main.DaedalusBusy as exc:
+            check("120b failover on 1.2 is the busy message", str(exc) == main.BUSY_MESSAGE)
+        check("120b failover on 1.2 never called groq", groq_calls["n"] == 0 and [p["model"] for p in posts] == [primary, gemma])
+        check("failover bodies omit data_collection deny", all(_provider_is_free(p) for p in posts))
+
+    _run_openrouter([_or_err(429, "rate-limited"), _or_err(429, "rate-limited")], refused)
+
+
+def test_hemisphere_and_news():
+    check("west longitude uses W", main.format_lat_lon(25.76, -81.84) == "25.76° N, 81.84° W")
+    check("south latitude uses S", main.format_lat_lon(-33.87, 151.21) == "33.87° S, 151.21° E")
+    check("zero is north and east", main.format_lat_lon(0, 0) == "0.00° N, 0.00° E")
+    signed = main.normalize_coordinate_hemispheres("Miami is near -81.84° E and Sydney is near -33.87° N.")
+    check("a negative longitude is rewritten west", "81.84° W" in signed and "-81.84° E" not in signed)
+    check("a negative latitude is rewritten south", "33.87° S" in signed and "-33.87° N" not in signed)
+    check("an unsigned hemisphere letter stays", main.normalize_coordinate_hemispheres("81.84° W and 40.71° N") == "81.84° W and 40.71° N")
+    fenced = "outside -81.84° E\n```\nkeep -81.84° E\n```\n"
+    fixed_fence = main.normalize_coordinate_hemispheres(fenced)
+    check("code fences keep signed coordinates", "outside 81.84° W" in fixed_fence and "```\nkeep -81.84° E\n```" in fixed_fence)
+
+    q = "Cite sources for the latest SpaceX news today"
+    check("a real SpaceX headline stays relevant", main.source_is_relevant({"title": "SpaceX to attempt Starship catch", "snippet": ""}, q))
+    check("a headline without the topic is dropped", not main.source_is_relevant({"title": "NASA announces a budget hearing", "snippet": "committee"}, q))
+    check("news focus keeps the proper noun", main.news_focus_query(q) == "SpaceX")
+
+    gdelt_ts = main.parse_gdelt_seendate("20261022T120000Z")
+    now = gdelt_ts + 3600
+    check("gdelt seendate is a clock time", gdelt_ts > 1_000_000_000)
+    gdelt = main.articles_from_gdelt({
+        "articles": [
+            {"url": "https://www.theguardian.com/science/spacex-today", "title": "SpaceX rolls Starship", "domain": "theguardian.com", "seendate": "20261022T120000Z"},
+            {"url": "https://news.google.com/rss/articles/abc", "title": "SpaceX via Google", "domain": "news.google.com", "seendate": "20261022T120000Z"},
+            {"url": "https://www.nytimes.com/stale-gdelt-spacex", "title": "SpaceX years ago", "domain": "nytimes.com", "seendate": "20240101T000000Z"},
+        ]
+    })
+    check("gdelt parser keeps the article and drops the google redirect", [a["url"] for a in gdelt] == ["https://www.theguardian.com/science/spacex-today", "https://www.nytimes.com/stale-gdelt-spacex"])
+    hn = main.articles_from_hn({
+        "hits": [{"title": "SpaceX catch attempt", "url": "https://example.com/hn-spacex", "created_at": "2026-10-22T12:05:00Z", "objectID": "1"}]
+    })
+    check("hn parser keeps a clock time", hn and hn[0]["ts"] > 1_000_000_000 and "Hacker News" in hn[0]["title"])
+    reuters = [
+        {"title": "SpaceX flight window", "url": f"https://www.reuters.com/spacex-{i}", "snippet": "SpaceX", "site": "reuters.com", "ts": now - 1000 * (i + 1)}
+        for i in range(3)
+    ]
+    others = [
+        {"title": "SpaceX pad", "url": "https://www.bbc.com/news/spacex-pad", "snippet": "SpaceX", "site": "bbc.com", "ts": now - 1500},
+        {"title": "SpaceX engine", "url": "https://apnews.com/article/spacex-engine", "snippet": "SpaceX", "site": "apnews.com", "ts": now - 2500},
+        {"title": "SpaceX wire", "url": "https://news.google.com/rss/articles/wire", "snippet": "SpaceX", "site": "CNN", "ts": now - 400},
+        {"title": "SpaceX (Wikipedia)", "url": "https://en.wikipedia.org/wiki/SpaceX", "snippet": "SpaceX", "site": "en.wikipedia.org", "ts": 150.0},
+    ]
+    ranked = main.assemble_news_sources([gdelt, hn, reuters, others], q, limit=8, now=now)
+    urls = [s["url"] for s in ranked]
+    hosts = [(urllib.parse.urlparse(u).hostname or "") for u in urls]
+    check("fresh news keeps several sources", len(ranked) >= 4, str(len(ranked)))
+    check("fresh news keeps several domains", len({h[4:] if h.startswith("www.") else h for h in hosts}) >= 3, str(hosts))
+    check("one domain is capped at two", sum("reuters.com" in h for h in hosts) <= 2)
+    check("stale dated news is dropped", not any("stale" in u or "years" in (s.get("title") or "") for s, u in zip(ranked, urls)))
+    check("undated wiki waits behind dated articles", "en.wikipedia.org" not in hosts)
+    check("dated direct articles lead", hosts and "news.google.com" not in hosts[0] and main._direct_article(ranked[0]) == 1)
+
+    fresh = datetime.now(timezone.utc) - timedelta(hours=5)
+    stale = datetime.now(timezone.utc) - timedelta(days=40)
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+    def rfc(dt):
+        return f"{dt.day} {months[dt.month - 1]} {dt.year} {dt.strftime('%H:%M:%S')} GMT"
+
+    bing_xml = f"""<?xml version="1.0"?><rss><channel>
+<item><title>SpaceX to attempt Starship catch</title><link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fwww.reuters.com%2Fworld%2Fspacex-starship-catch</link><description>SpaceX Starship</description><pubDate>{rfc(fresh)}</pubDate></item>
+<item><title>SpaceX pads the next flight</title><link>https://www.bbc.com/news/spacex-pad-live</link><description>SpaceX</description><pubDate>{rfc(fresh)}</pubDate></item>
+<item><title>SpaceX engine test</title><link>https://apnews.com/article/spacex-engine-live</link><description>SpaceX</description><pubDate>{rfc(fresh)}</pubDate></item>
+<item><title>SpaceX old clipping</title><link>https://www.nytimes.com/old-spacex-clip</link><description>SpaceX</description><pubDate>{rfc(stale)}</pubDate></item>
+</channel></rss>"""
+    google_xml = f"""<?xml version="1.0"?><rss><channel><item>
+<title>SpaceX headline wire</title><link>https://news.google.com/rss/articles/xyz</link><description>SpaceX</description><pubDate>{rfc(fresh)}</pubDate><source url="https://www.reuters.com">Reuters</source>
+</item></channel></rss>"""
+    iso = fresh.strftime("%Y-%m-%dT%H:%M:%SZ")
+    gdelt_iso = fresh.strftime("%Y%m%dT%H%M%SZ")
+    payloads = {
+        "spaceflight": {"results": [{"title": "SpaceX Starship update", "url": "https://spaceflightnow.com/spacex-update", "summary": "SpaceX Starship", "news_site": "Spaceflight Now", "published_at": iso}]},
+        "gdelt": {"articles": [{"url": "https://www.theguardian.com/science/spacex-live", "title": "SpaceX live roll", "domain": "theguardian.com", "seendate": gdelt_iso}]},
+        "hn": {"hits": [{"title": "SpaceX catch attempt", "url": "https://example.com/hn-spacex-live", "created_at": iso, "objectID": "9"}]},
+    }
+
+    class _Net:
+        def __init__(self):
+            self.urls = []
+
+        async def get(self, url, **_kwargs):
+            self.urls.append(url)
+            if "spaceflightnewsapi.net" in url:
+                return _Resp(200, payloads["spaceflight"])
+            if "bing.com/news" in url:
+                return _Resp(200, bing_xml)
+            if "news.google.com" in url:
+                return _Resp(200, google_xml)
+            if "gdeltproject.org" in url:
+                return _Resp(200, payloads["gdelt"])
+            if "hn.algolia.com" in url and "search_by_date" in url:
+                return _Resp(200, payloads["hn"])
+            return _Resp(404, {"ok": False})
+
+        async def post(self, url, **_kwargs):
+            self.urls.append(url)
+            return _Resp(404, "")
+
+    saved_http = main.get_shared_http
+    main.TELEMETRY_CACHE.clear()
+    client = _Net()
+    main.get_shared_http = lambda: client
+    try:
+        found = asyncio.run(main.execute_python_rag(q, max_sources=4, deep_niche=True, crawl_count=1))
+    finally:
+        main.get_shared_http = saved_http
+        main.TELEMETRY_CACHE.clear()
+    found_urls = [s.get("url") or "" for s in found]
+    found_hosts = {(urllib.parse.urlparse(u).hostname or "").removeprefix("www.") for u in found_urls}
+    check("news fetch returns several real sources", len(found) >= 4, str(found_urls))
+    check("news fetch spans several domains", len(found_hosts - {"news.google.com"}) >= 3, str(found_hosts))
+    check("bing redirect is unwrapped to the article", "https://www.reuters.com/world/spacex-starship-catch" in found_urls)
+    check("stale clipping is not cited", not any("old-spacex" in u for u in found_urls))
+    check("news fetch asked GDELT and Hacker News", any("gdeltproject.org" in u for u in client.urls) and any("search_by_date" in u for u in client.urls))
+
+
+def test_quality_repairs():
+    fixed, issues = main.apply_math_quantity_checks("2 * sin(0.5) = 0.50", None, "calculate")
+    check("a wrong numeric result is corrected", "0.958" in fixed and "0.50" not in fixed and issues == [], fixed)
+    kept, kept_issues = main.apply_math_quantity_checks("2 * sin(0.5) = 0.9589", None, "calculate")
+    check("a close numeric result stays", kept == "2 * sin(0.5) = 0.9589" and kept_issues == [], kept)
+    check("degree sine is accepted", not main.expression_result_mismatches("sin(30°) = 0.5"))
+    deg_fixed, deg_issues = main.apply_math_quantity_checks("sin(30°) = 0.2", None, "calculate")
+    check("a wrong degree result is corrected", "0.5" in deg_fixed and "0.2" not in deg_fixed and deg_issues == [], deg_fixed)
+    fenced_math = main.correct_numeric_expressions("keep 2 * sin(0.5) = 0.50\n```\n2 * sin(0.5) = 0.50\n```")
+    check("numeric repair leaves code fences", "```\n2 * sin(0.5) = 0.50\n```" in fenced_math and "0.958" in fenced_math.split("```")[0])
+    local = main.local_math_sandbox("Calculate sin(30°) * 2.")
+    named = {n: v for n, v, _ in main.sandbox_named_values(local)}
+    check("a pure expression is sandboxed locally", abs(named.get("expression_value", 0) - 1) < 1e-9, local or "")
+    check("the local sandbox covers that expression", main.local_covers_prompt("Calculate sin(30°) * 2.", local))
+
+    prompt = "You must box each final result, show the derivation, and cite sources. Provide at least 3 sources."
+    items = main.derive_checklist_heuristic(prompt)
+    blob = " | ".join(items).lower()
+    check("checklist keeps the count", "at least 3" in blob, blob)
+    check("checklist keeps the box", "box each final result" in blob, blob)
+    check("checklist keeps the derivation", "derivation" in blob, blob)
+    check("checklist keeps the cite", "cite only fetched sources" in blob, blob)
+    covered = "a = 1\nb = 2\n\\boxed{3}"
+    gaps = main.checklist_gaps(["box each final result", "show the derivation steps before the result"], covered)
+    check("boxed work is not a checklist gap", gaps == [], str(gaps))
+    missing = main.checklist_gaps(["box each final result", "show the derivation steps before the result"], "The answer is ready.")
+    check("missing box and derivation are gaps", len(missing) == 2, str(missing))
+
+    html = "<canvas id='c'></canvas><script>const ctx=document.getElementById('c').getContext('2d'); ctx.fillText('NaN s', 10, 20);</script>"
+    check("a hardcoded NaN readout is flagged", bool(main.static_nonfinite_readout_issues(html)))
+    static_issues = main.sim_static_issues("bead readout", html)
+    check("NaN readout leads the static issues", bool(static_issues) and "NaN" in static_issues[0], str(static_issues))
+    pol = dict(main.review_policy("premium"))
+    pol["repairs"] = 0
+    _reply, info = main.render_and_repair("show a readout", "```html\n" + html + "\n```", pol)
+    check("NaN readout fails the render check without a repair", info.get("checked") and info.get("repairs") == 0 and any("NaN" in s for s in info.get("issues_before") or []), str(info.get("issues_before"))[:300])
+
+
 def test_node_nan_race():
     """Run a brachistochrone page that integrates to NaN through the node harness."""
     if not main.shutil.which("node"):
@@ -274,7 +624,10 @@ requestAnimationFrame(frame);
 
 if __name__ == "__main__":
     test_ladder()
+    test_openrouter_retry_length_and_blocks()
     test_live()
+    test_hemisphere_and_news()
     test_apps()
     test_engine()
+    test_quality_repairs()
     print("quality ship checks passed")
