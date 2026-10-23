@@ -59,7 +59,7 @@ def main_check():
 
     upgrade = main.computer_use_upgrade_reply()
     website = main.computer_use_website_reply()
-    check("upgrade reply names the plans", "Pilot" in upgrade and "Commander" in upgrade and "impossible" not in upgrade.lower())
+    check("upgrade reply does not sell hidden tiers", "Pilot" not in upgrade and "Commander" not in upgrade and "$29" not in upgrade and "$99" not in upgrade and "impossible" not in upgrade.lower() and "not available" in upgrade.lower())
     check("website reply links the desktop app", "desktop app" in website and "/desktop/download" in website)
     note = main.DESKTOP_CAPABILITY_NOTE
     check("desktop prompt can control the computer", "can control" in note and "cannot control" in note)

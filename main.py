@@ -244,12 +244,33 @@ _MODEL_TPM_LIMIT: Dict[str, int] = {}
 SERVED_MODELS: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("served_models", default=None)
 USE_OPENROUTER: "contextvars.ContextVar[bool]" = contextvars.ContextVar("use_openrouter", default=False)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "z-ai/glm-5.3-flash")
-# Fastest endpoint among the low-cost hosts (USD per million tokens); OpenRouter falls through to other hosts inside the cap.
-OPENROUTER_PROVIDER = {"sort": "throughput", "max_price": {"prompt": 0.2, "completion": 0.6}, "allow_fallbacks": True, "data_collection": "deny"}
-_OR_COOLDOWN_UNTIL = [0.0]
+# Daedalus 1.2. One knob, OPENROUTER_12_MAX_TOKENS, is the completion budget. Free reasoning models
+# spend part of that budget before the visible answer, so it has to be large enough that the answer is not cut off.
+OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "nvidia/nemotron-3-ultra-550b-a55b:free")
+OPENROUTER_MODEL_12_FALLBACK = os.getenv("OPENROUTER_MODEL_12_FALLBACK", "google/gemma-4-31b-it:free")
+
+
+def _parse_or_max_tokens() -> int:
+    """Single completion budget for Daedalus 1.2. Free reasoning models spend part of it before the visible answer."""
+    raw = (os.getenv("OPENROUTER_12_MAX_TOKENS", "16384") or "16384").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        n = 16384
+    return max(1024, min(n, 32000))
+
+
+OPENROUTER_12_MAX_TOKENS = _parse_or_max_tokens()
+OPENROUTER_12_REASONING = (os.getenv("OPENROUTER_12_REASONING", "medium") or "medium").strip().lower()
+# Price ceiling is zero and fallbacks are off, so a :free id cannot be silently moved onto a paid host.
+# data_collection is omitted. Sending "deny" makes OpenRouter 404 free models that train on prompts
+# ("No endpoints found matching your data policy (Free model training)"). Paid Sol and Astra calls
+# keep their own provider dict.
+OPENROUTER_PROVIDER = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
+_OR_COOLDOWN_UNTIL: Dict[str, float] = {}
 HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
-# 1.1 and 1.2 never answer from a smaller model: only Groq 120B and the OpenRouter model (OPENROUTER_MODEL_12) are allowed.
+# 1.1 answers only from Groq gpt-oss-120b. 1.2 answers only from the two free OpenRouter models above.
+# Neither tier may answer the user from gpt-oss-20b or from any other model.
 STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier", default="")
 STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
 BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
@@ -427,8 +448,13 @@ def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
     return None
 
 
+def _answers_as_latest(internal_model: str) -> bool:
+    m = (internal_model or "").lower()
+    return "120b" in m or "qwen" in m or m.startswith("openrouter:")
+
+
 def public_model_label(internal_model: str) -> str:
-    return f"Daedalus {DAEDALUS_VERSION}" if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "Daedalus 1.0"
+    return f"Daedalus {DAEDALUS_VERSION}" if _answers_as_latest(internal_model) else "Daedalus 1.0"
 
 
 def request_model_label(plan: str, requested_model: Optional[str], internal_model: str) -> str:
@@ -446,8 +472,8 @@ def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
 
 def served_version(plan: str, requested_model: Optional[str]) -> str:
     """Public version that answers this request: free plans and a 1.0 pick get 1.0, a paid 1.1 pick gets 1.1, otherwise 1.2.
-    Pilot and Commander are supersets of Premium, so a 1.0, 1.1, or 1.2 pick uses that same ladder
-    (1.2 stays on GLM-5.3 Flash). Sol and Astra are only used when this plan includes that agent model."""
+    Pilot and Commander are supersets of Premium, so a 1.0, 1.1, or 1.2 pick uses that same ladder.
+    Sol and Astra are only used when this plan includes that agent model."""
     slug = normalize_model_slug(requested_model)
     plan_l = (plan or "free").lower()
     if slug in AGENT_VERSION_BY_SLUG and slug in allowed_models_for_plan(plan_l):
@@ -468,7 +494,7 @@ def version_identity(version: str) -> str:
 
 
 def public_model_slug(internal_model: str) -> str:
-    return DAEDALUS_LATEST_SLUG if ("120b" in (internal_model or "").lower() or "qwen" in (internal_model or "").lower()) else "daedalus-1.0"
+    return DAEDALUS_LATEST_SLUG if _answers_as_latest(internal_model) else "daedalus-1.0"
 
 
 BASE_SYSTEM_PROMPT = (
@@ -493,8 +519,15 @@ DESKTOP_CAPABILITY_NOTE = (
 )
 
 TIER_BOOSTER_FREE = "Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
-TIER_BOOSTER_PLUS = "Give analytical depth: step-by-step math and modular production code."
-TIER_BOOSTER_PREMIUM = "Give first-principles depth, precise specs and complete production-hardened code."
+TIER_BOOSTER_PLUS = (
+    "Give one careful pass with more depth than a short answer: name the governing relation, show the key step, and write modular code when code is asked. "
+    "Do not run a second self-review or a long checklist."
+)
+TIER_BOOSTER_PREMIUM = (
+    "Work from first principles. Before the answer, list every quantity or deliverable the user asked for and check that each one is present. "
+    "Show the derivation, then the result. For code, write a complete file that runs. "
+    "When a verified block above gives numbers, copy those numbers. Do not name the underlying model."
+)
 
 STEM_DIRECTIVE = (
     "Code protocol (check silently before answering):\n"
@@ -722,7 +755,8 @@ CURVE_RACE_NOTE = (
     "Parabola: y = b*(x/a)*(2 - x/a), steep at the start and horizontal at the end. Do not use y = b*(x/a)*(x/a): that tangent is horizontal at the start and the travel time diverges. "
     "Cycloid: the brachistochrone x = r*(phi - sin phi), y = r*(1 - cos phi), with r and phi chosen so the curve ends at (a, b); time = phi*sqrt(r/g). "
     "Integrate each bead from rest along its own arc. The cycloid is fastest, then the circle and the steep parabola, then the straight ramp. Recompute the curves when the end-point slider moves. "
-    "Stop each bead's timer at the finish and write that time into the leaderboard. For a = 2, b = 1 and g = 9.81 the times are about 0.81 s (cycloid), 0.83 s (circle), 0.86 s (parabola) and 1.01 s (straight)."
+    "Stop each bead's timer at the finish and write that time into the leaderboard. For a = 2, b = 1 and g = 9.81 the times are about 0.81 s (cycloid), 0.83 s (circle), 0.86 s (parabola) and 1.01 s (straight). "
+    "Before drawing or printing a speed or time, require Number.isFinite. If a step is not finite, stop that bead and do not write NaN or Infinity."
 )
 
 
@@ -773,14 +807,20 @@ def _rewrite_sci_exp(token: str, new_e: int) -> str:
     return token
 
 
-def snap_to_sandbox(raw: str, sandbox_math: Optional[str]) -> str:
+def snap_to_sandbox(raw: str, sandbox_math: Optional[str], user_text: str = "") -> str:
     """Numbers that differ from a sandbox value only by hand-rounding drift are replaced by the sandbox value at the same precision.
-    Boxed result lines get a wider tolerance, so early-rounded intermediates never leak into final answers."""
-    vals = sandbox_values(sandbox_math)
+    Boxed result lines get a wider tolerance, so early-rounded intermediates never leak into final answers.
+    Numbers the user already wrote, and non-finite values, are left alone."""
+    vals = [v for v in sandbox_values(sandbox_math) if isinstance(v, float) and math.isfinite(v) and v != 0]
     if not vals or not raw:
         return raw
+    user_vals = _user_stated_numbers(user_text) if user_text else []
 
     def nearest(n: float, tol: float) -> Optional[float]:
+        if not isinstance(n, float) or not math.isfinite(n):
+            return None
+        if user_vals and _is_prompt_number(n, user_vals):
+            return None
         best = None
         for v in vals:
             d = abs(n - v) / abs(v)
@@ -1419,34 +1459,83 @@ def join_continuation(out: str, cont: str) -> str:
     return out + c
 
 
-def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str]) -> Optional[str]:
-    """Daedalus 1.2 primary provider. Returns None on a missing key, an error, a timeout or a 429 so the Groq chain answers instead."""
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not key or time.monotonic() < _OR_COOLDOWN_UNTIL[0]:
-        return None
-    body: Dict[str, Any] = {"model": OPENROUTER_MODEL_12, "messages": merge_system_messages(messages), "temperature": temperature,
-                            "max_tokens": min(max_tokens, 32000), "provider": OPENROUTER_PROVIDER}
+def _openrouter_busy(status: int, body_text: str) -> bool:
+    """Rate limit or a down provider on this one model. The next free 1.2 model is still called."""
+    if status == 429:
+        return True
+    if status == 200:
+        return False
+    if status in (408, 502, 503, 504, 529):
+        return True
+    low = (body_text or "").lower()
+    return any(s in low for s in ("rate-limited", "rate limited", "rate_limit", "overloaded", "provider busy", "temporarily unavailable"))
+
+
+def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
+    """Provider object for a user-visible 1.2 completion.
+
+    The price ceiling stays at zero and provider fallbacks stay off. data_collection is omitted on every
+    1.2 body. OpenRouter returns 404 for a :free id such as nvidia/nemotron-3-ultra-550b-a55b:free when the
+    field is deny ("No endpoints found matching your data policy (Free model training)").
+    Omitting the field is the confirmed working request. Sending allow also works for a :free id;
+    deny does not. This function never sends either value.
+    """
+    free = (model_id or "").strip().lower().endswith(":free")
+    provider: Dict[str, Any] = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
+    if free:
+        return provider
+    return provider
+
+
+def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model_id: str) -> Dict[str, Any]:
+    """JSON body for one free 1.2 completion. The provider object never contains data_collection deny."""
+    budget = min(max(int(max_tokens or 1), 1), OPENROUTER_12_MAX_TOKENS)
+    body: Dict[str, Any] = {
+        "model": model_id,
+        "messages": merge_system_messages(messages),
+        "temperature": temperature,
+        "max_tokens": budget,
+        "provider": openrouter_12_provider(model_id),
+    }
     if reasoning_effort in ("low", "medium", "high"):
         body["reasoning"] = {"effort": reasoning_effort, "exclude": True}
+    return body
+
+
+def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
+    """One free OpenRouter completion. None when the key is missing, the call errors, this model is rate-limited, or the answer is cut off.
+
+    A 429 cools down only that model id. The caller still tries the next free 1.2 model.
+    """
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    model_id = (model or OPENROUTER_MODEL_12).strip()
+    if not key or not model_id or time.monotonic() < _OR_COOLDOWN_UNTIL.get(model_id, 0.0):
+        return None
+    body = openrouter_12_body(messages, temperature, max_tokens, reasoning_effort, model_id)
     try:
-        r = httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(60.0, connect=5.0),
+        r = httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(90.0, connect=5.0),
                        headers={"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"})
-        if r.status_code == 429:
-            _OR_COOLDOWN_UNTIL[0] = time.monotonic() + 30.0
-            print("[openrouter] 429, using Groq for 30s", flush=True)
+        try:
+            err_text = r.text or ""
+        except Exception:
+            err_text = ""
+        if _openrouter_busy(r.status_code, err_text):
+            _OR_COOLDOWN_UNTIL[model_id] = time.monotonic() + 20.0
+            print(f"[openrouter] busy {r.status_code} on {model_id}", flush=True)
             return None
         if r.status_code != 200:
-            print(f"[openrouter] status {r.status_code}", flush=True)
+            print(f"[openrouter] status {r.status_code} on {model_id}", flush=True)
             return None
         j = r.json()
         ch = (j.get("choices") or [{}])[0]
         out = ((ch.get("message") or {}).get("content") or "").strip()
-        if not out or ch.get("finish_reason") == "length" and len(out) < 200:
+        if not out or ch.get("finish_reason") == "length":
+            print(f"[openrouter] incomplete answer on {model_id}", flush=True)
             return None
-        _LLM_TL.model = "openrouter:" + (j.get("model") or OPENROUTER_MODEL_12) + ("@" + j["provider"] if j.get("provider") else "")
+        _LLM_TL.model = "openrouter:" + (j.get("model") or model_id) + ("@" + j["provider"] if j.get("provider") else "")
         return out
     except Exception as e:
-        print(f"[openrouter] {type(e).__name__}", flush=True)
+        print(f"[openrouter] {type(e).__name__} on {model_id}", flush=True)
         return None
 
 
@@ -1525,20 +1614,69 @@ def _strict_groq_120b(msgs: List[dict], temp: float, mt: int, eff: Optional[str]
     return None
 
 
+_EFFORT_ORDER = ("low", "medium", "high")
+
+
+def cap_free_12_reasoning(effort: Optional[str], complexity: str) -> str:
+    """Free 1.2 reasoning stays at the configured ceiling. Trivial stays low. Anything that is not hard stays at most medium."""
+    cap = OPENROUTER_12_REASONING if OPENROUTER_12_REASONING in _EFFORT_ORDER else "medium"
+    if (complexity or "") == "trivial":
+        chosen = "low"
+    elif (complexity or "") != "hard":
+        asked = effort if effort in _EFFORT_ORDER else "medium"
+        chosen = asked if _EFFORT_ORDER.index(asked) <= _EFFORT_ORDER.index("medium") else "medium"
+    else:
+        chosen = effort if effort in _EFFORT_ORDER else cap
+    if _EFFORT_ORDER.index(chosen) > _EFFORT_ORDER.index(cap):
+        chosen = cap
+    return chosen
+
+
+def premium_12_max_tokens(requested: int, complexity: str) -> int:
+    """The user-visible 1.2 call uses OPENROUTER_12_MAX_TOKENS so a reasoning model can finish. Trivial chat stays short."""
+    if (complexity or "") == "trivial":
+        return min(int(requested or 800), 800)
+    return OPENROUTER_12_MAX_TOKENS
+
+
+def _strict_12_budget(mt: int) -> int:
+    """Helpers that ask for a short completion still get enough room that a reasoning model is not cut off mid-answer."""
+    ceiling = OPENROUTER_12_MAX_TOKENS
+    asked = int(mt or 0)
+    if asked >= ceiling:
+        return ceiling
+    if asked < 4096:
+        return min(4096, ceiling)
+    return min(asked, ceiling)
+
+
 def _strict_call(tier: str, msgs: List[dict], temp: float, mt: int, eff: Optional[str]) -> str:
-    """1.2: OpenRouter, then Groq 120B. 1.1: Groq 120B (with one brief retry), then OpenRouter. Raises DaedalusBusy when neither answers."""
-    order = ("openrouter", "groq") if tier == "1.2" else ("groq", "openrouter")
-    for prov in order:
+    """1.2: OpenRouter primary, then the free fallback. 1.1: Groq 120B only. Raises DaedalusBusy when that tier's models do not answer."""
+    if tier == "1.2":
+        effort = cap_free_12_reasoning(eff, "hard" if eff == "high" else "standard")
+        budget = _strict_12_budget(mt)
+        seen: List[str] = []
+        for model_id in (OPENROUTER_MODEL_12, OPENROUTER_MODEL_12_FALLBACK):
+            if not model_id or model_id in seen:
+                continue
+            seen.append(model_id)
+            _LLM_TL.model = None
+            out = call_openrouter(msgs, temp, budget, effort, model=model_id)
+            if out and out.strip():
+                return out
         _LLM_TL.model = None
-        out = call_openrouter(msgs, temp, mt, eff) if prov == "openrouter" else _strict_groq_120b(msgs, temp, mt, eff)
-        if out and out.strip():
-            if prov == "groq":
-                _LLM_TL.model = MODEL_PAID
-            return out
+        if STRICT_RAISE.get():
+            raise DaedalusBusy(BUSY_MESSAGE)
+        return ""
+    _LLM_TL.model = None
+    out = _strict_groq_120b(msgs, temp, mt, eff)
+    if out and out.strip():
+        _LLM_TL.model = MODEL_PAID
+        return out
     _LLM_TL.model = None
     if STRICT_RAISE.get():
         raise DaedalusBusy(BUSY_MESSAGE)
-    return ""  # a helper pass (repair, review, prepass) simply keeps the main answer when no full-size model is free
+    return ""  # a helper pass keeps the main answer when the tier's model is unavailable
 
 
 def call_llm_with_failover(*args, **kwargs) -> str:
@@ -2027,8 +2165,8 @@ def _wrap_math_sandbox(body: Optional[str]) -> Optional[str]:
 
 
 def verified_math_pill(sandbox_math: Optional[str]) -> bool:
-    """The trace pill is only for a sandbox that actually returned numbers."""
-    return bool(sandbox_named_values(sandbox_math))
+    """The trace pill is only for a sandbox that returned at least one finite number."""
+    return any(math.isfinite(v) for _name, v, _raw in sandbox_named_values(sandbox_math))
 
 
 def _gc_rad(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -2048,11 +2186,21 @@ def _quad(fn, a: float, b: float, n: int = 1600) -> float:
     return acc * h
 
 
+def _positive_finite(value: Any, fallback: float) -> float:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(n) or n == 0:
+        return fallback
+    return abs(n)
+
+
 def curve_race_reference(width_m: float, drop_m: float, g: float = 9.81) -> Dict[str, float]:
     """Analytic descent times for the four standard race curves, y positive downward."""
-    a = abs(float(width_m)) or 1.0
-    b = abs(float(drop_m)) or 1.0
-    g = abs(float(g)) or 9.81
+    a = _positive_finite(width_m, 1.0)
+    b = _positive_finite(drop_m, 1.0)
+    g = _positive_finite(g, 9.81)
     straight = math.sqrt(2.0 * (a * a + b * b) / (g * b))
     ratio = a / b
     lo, hi = 1e-4, 2.0 * math.pi - 1e-4
@@ -2088,7 +2236,11 @@ def curve_race_reference(width_m: float, drop_m: float, g: float = 9.81) -> Dict
         return ds * (2.0 * u) / math.sqrt(2.0 * g * y)
 
     parabola = _quad(parabola_du, 0.0, math.sqrt(a))
-    return {"cycloid": cycloid, "straight": straight, "circle": circle, "parabola": parabola}
+    out = {"cycloid": cycloid, "straight": straight, "circle": circle, "parabola": parabola}
+    if not all(math.isfinite(v) and v > 0 for v in out.values()):
+        straight = math.sqrt(2.0 * (a * a + b * b) / (g * b))
+        out = {"cycloid": straight, "straight": straight, "circle": straight, "parabola": straight}
+    return out
 
 
 def _race_span(user_text: str) -> Tuple[float, float, float]:
@@ -2826,9 +2978,13 @@ def get_temperature_for_plan(plan: str) -> float:
 
 
 def get_tier_directive_for_plan(plan: str, version: str = "") -> str:
-    p = _plan_tier(plan)
     if version == "1.0":
         return TIER_BOOSTER_FREE
+    if version == "1.1":
+        return TIER_BOOSTER_PLUS
+    if version == "1.2":
+        return TIER_BOOSTER_PREMIUM
+    p = _plan_tier(plan)
     return TIER_BOOSTER_PREMIUM if p == "premium" else (TIER_BOOSTER_PLUS if p == "plus" else TIER_BOOSTER_FREE)
 
 
@@ -3339,7 +3495,8 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
         "finance.yahoo.com", "arxiv.org", "export.arxiv.org", "wikipedia.org",
         "github.com", "stackoverflow.com", "stackexchange.com", "doi.org",
         "nasa.gov", "spacex.com", "rockstargames.com", "nobelprize.org", "britannica.com", "nih.gov", "who.int",
-        "nature.com", "science.org", "royalsocietypublishing.org", "cern.ch", "esa.int", "noaa.gov", "nist.gov"
+        "nature.com", "science.org", "royalsocietypublishing.org", "cern.ch", "esa.int", "noaa.gov", "nist.gov",
+        "binance.com", "news.ycombinator.com", "learn.microsoft.com", "huggingface.co"
     }
 
     def is_url_permitted(u_str: str) -> bool:
@@ -3959,18 +4116,32 @@ def _condense_old_turn(text: str, limit: int) -> str:
     return c if len(c) <= limit else c[:limit].rstrip() + " [...]"
 
 
+_STATIC_PREFIX_CACHE: Dict[Tuple[str, str, bool], str] = {}
+
+
+def static_instruction_prefix(plan: str, version: str, desktop: bool) -> str:
+    """Identity, tier directive, and the desktop note do not change per turn. The clock and user notes stay outside the cache."""
+    key = ((plan or "free").lower(), version or "", bool(desktop))
+    hit = _STATIC_PREFIX_CACHE.get(key)
+    if hit is not None:
+        return hit
+    shown = version or served_version(plan, None)
+    text = f"{BASE_SYSTEM_PROMPT}\n{version_identity(shown)}\n{get_tier_directive_for_plan(plan, version)}"
+    if desktop:
+        text += "\n" + DESKTOP_CAPABILITY_NOTE
+    if len(_STATIC_PREFIX_CACHE) > 64:
+        _STATIC_PREFIX_CACHE.clear()
+    _STATIC_PREFIX_CACHE[key] = text
+    return text
+
+
 def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "", desktop: bool = False) -> List[dict]:
     user_plan = access_plan(user)
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
     rows = list(reversed(rows))
     now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
     ctx = user_and_chat_context_block(user, conv)
-    system = (
-        f"{BASE_SYSTEM_PROMPT}\n{version_identity(version or served_version(user_plan, None))}\n{get_tier_directive_for_plan(user_plan, version)}\n"
-        f"Now: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
-    )
-    if desktop:
-        system += "\n" + DESKTOP_CAPABILITY_NOTE
+    system = static_instruction_prefix(user_plan, version, desktop) + f"\nNow: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
     history = [{"role": "system", "content": system}]
     cleaned_rows = []
     i = 0
@@ -4526,7 +4697,15 @@ def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, str
                 "No other text.")},
             {"role": "user", "content": f"Request:\n{user_text[:1200]}\n\nDraft:\n{draft_reply[:24000]}"},
         ]
-        patch = call_openrouter(msgs, 0.1, 4000, "medium") if strong else None
+        patch = None
+        if strong and STRICT_TIER.get() == "1.2":
+            budget = _strict_12_budget(4000)
+            effort = cap_free_12_reasoning("medium", "standard")
+            patch = call_openrouter(msgs, 0.1, budget, effort, model=OPENROUTER_MODEL_12)
+            if not patch and OPENROUTER_MODEL_12_FALLBACK != OPENROUTER_MODEL_12:
+                patch = call_openrouter(msgs, 0.1, budget, effort, model=OPENROUTER_MODEL_12_FALLBACK)
+        elif strong:
+            patch = call_openrouter(msgs, 0.1, 4000, "medium")
         if not patch:
             patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
         healed = apply_search_replace(draft_reply, patch)
@@ -4758,11 +4937,16 @@ const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','stroke
 function pushPt(kind, args) {
   draws++;
   let text = null; const nums = [];
+  let bad = 0;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (typeof a === 'string' && text === null) text = a.slice(0, 80);
-    else if (typeof a === 'number' && Number.isFinite(a)) nums.push(a);
+    else if (typeof a === 'number') {
+      if (Number.isFinite(a)) nums.push(a);
+      else bad++;
+    }
   }
+  if (bad && trace.length < 2500) trace.push({k: kind, bad: bad, t: Math.round(now)});
   if (kind === 'clear' || kind === 'fill' || kind === 'stroke' || kind === 'render') return;
   if (kind === 'fillRect' && nums.length >= 4 && nums[2] >= 700 && nums[3] >= 500) return;
   if (nums.length >= 2 && trace.length < 2500) {
@@ -5130,8 +5314,10 @@ def sim_entity_issues(user_text: str, html_src: str) -> List[str]:
                 out.append("The two pendulums share one pivot, so the arms overlap and leave the canvas. "
                            "Place the pivots side by side (about 30% and 70% of the width) and scale both so all four bobs stay inside.")
     if re.search(r"\b(?:race|beads?|brachistochrone|cycloid)\b", lt) and re.search(r"requestAnimationFrame", scripts):
-        if not re.search(r"leaderboard|finished|finishLine|finish_line|\bfinishedAt\b|\bplaces\b", scripts, re.I):
+        if not re.search(r"leaderboard|finished|finishLine|finish_line|\bfinishedAt\b|\bplaces\b|\barrived\b|\bcompleted\b", scripts, re.I):
             out.append("A race must stop each racer's timer when it reaches the finish, store that time, and fill the leaderboard. Do not let the timer run forever.")
+        if re.search(r"/", scripts) and not re.search(r"isFinite|isNaN", scripts):
+            out.append("A race divides without checking isFinite. Guard speeds and times with Number.isFinite, and stop a bead that becomes NaN instead of drawing it.")
         if len(re.findall(r"\.arc\s*\(", scripts)) < 2 and not re.search(r"for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+", scripts):
             out.append("Draw one moving marker per bead, and keep every marker inside the canvas.")
     return out[:3]
@@ -5174,12 +5360,26 @@ def _distinct_points(points: List[Dict[str, Any]], tol: float = 14.0) -> int:
 
 def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> List[str]:
     """Headless draw trace: static markers, geometry off the 800x600 canvas, a sim clock that is not real time, missing bodies.
-    Text readouts (energy, angle difference, finish times) are checked even when few strokes were recorded."""
+    Text readouts (energy, angle difference, finish times) are checked even when few strokes were recorded.
+    Non-finite coordinates and NaN readouts fail even when the harness dropped those points."""
     raw = [p for p in (trace or []) if isinstance(p, dict)]
+    bad_n = 0
+    for p in raw:
+        try:
+            bad_n += int(p.get("bad") or 0)
+        except (TypeError, ValueError):
+            if p.get("bad"):
+                bad_n += 1
+    nan_text = any(re.search(r"\b(?:nan|infinity)\b", str(p.get("text") or ""), re.I) for p in raw)
+    head: List[str] = []
+    if bad_n:
+        head.append("A draw call used a non-finite coordinate (NaN or Infinity). Guard every position with Number.isFinite before drawing or integrating, and do not publish a NaN readout.")
+    if nan_text:
+        head.append("A readout shows NaN or Infinity. Stop the integration when a value is not finite and do not write that value to the page.")
     pts = [p for p in raw if "x" in p and "y" in p and p.get("k") != "text"]
     texts = [p for p in raw if p.get("text") and p.get("k") in ("fillText", "strokeText", "text")]
     if len(pts) < 4 and not texts:
-        return []
+        return head[:6]
     out: List[str] = []
     W, H = 800.0, 600.0
     lt = (user_text or "").lower()
@@ -5295,7 +5495,7 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
                     out.append(f"The scene draws about {avg:.0f} pendulum bob(s) per frame, but the request needs {need}. Draw both rods and both bobs of every pendulum.")
             elif re.search(r"\b(?:race|beads?|brachistochrone)\b", lt) and avg + 0.25 < 2:
                 out.append("A bead race needs one moving marker per bead. Draw each bead every frame.")
-    return out[:6]
+    return (head + out)[:6]
 
 
 def sim_static_issues(user_text: str, html_src: str) -> List[str]:
@@ -5609,7 +5809,8 @@ def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[
         uses_gl = bool(re.search(r"getContext\(\s*[\"'](?:webgl|webgl2|experimental-webgl)|THREE\.", html_src))
         if not uses_gl and REVIEW_RENDER_ENGINE in ("auto", "node"):
             res = _node_runtime_check(html_src, user_text)
-        if res is None and REVIEW_RENDER_ENGINE in ("auto", "playwright"):
+        # 2D canvas never falls through to Playwright. Only WebGL and Three.js use that browser.
+        if res is None and uses_gl and REVIEW_RENDER_ENGINE in ("auto", "playwright"):
             res = _playwright_runtime_check(html_src, facts)
         if res is not None:
             engine = res.get("engine", engine)
@@ -6013,6 +6214,118 @@ def needs_web_lookup(text: str) -> bool:
     return bool(re.search(r"\b(?:who|what|when|where|which)\b", t, re.IGNORECASE)) and len(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-zA-Z]{2,}", t)) >= 2
 
 
+def lookup_plan(text: str) -> Dict[str, Any]:
+    """Decide which live fetches a prompt needs. A spot price or a forecast does not also crawl the web. A citation or a news question does."""
+    t = (text or "").strip()
+    kinds: List[str] = []
+    if re.search(r"\b(?:bitcoin|btc|ethereum|eth|solana|dogecoin|crypto|xrp|cardano)\b", t, re.I) and re.search(r"\b(?:price|prices|spot|worth|trading at|quote)\b", t, re.I):
+        kinds.append("crypto")
+    if re.search(r"\b(?:weather|forecast)\b", t, re.I):
+        kinds.append("weather")
+    if re.search(r"\b(?:news|headline)\b", t, re.I):
+        kinds.append("news")
+    web = needs_web_lookup(t)
+    if kinds and set(kinds) <= {"crypto", "weather"} and not re.search(r"\b(?:cite|sources?|citations?|news|article|why|who|search)\b", t, re.I):
+        web = False
+    if web and re.search(r"\b(?:calculate|compute|solve|integrate|prove)\b", t, re.I) and not _LOOKUP_WORDS.search(t):
+        web = False
+    return {"web": bool(web), "kinds": kinds}
+
+
+def news_item_fresh(ts: float, query: str, now: Optional[float] = None, max_age_s: float = 36 * 3600) -> bool:
+    """Clock timestamps must be recent when the question says today or latest. Ranking scores below 1e9 are not clock times."""
+    now_s = time.time() if now is None else float(now)
+    wants_fresh = bool(re.search(r"\b(?:today|latest|breaking|right now|this morning)\b", query or "", re.I))
+    try:
+        stamp = float(ts or 0)
+    except (TypeError, ValueError):
+        stamp = 0.0
+    if stamp < 1_000_000_000:
+        return not wants_fresh
+    age = now_s - stamp
+    if age < -3600:
+        return False
+    if wants_fresh:
+        return age <= max_age_s
+    return age <= 21 * 24 * 3600
+
+
+def filter_stale_news(sources: List[Dict[str, Any]], query: str) -> List[Dict[str, Any]]:
+    if not re.search(r"\b(?:today|latest|breaking|this morning|right now)\b", query or "", re.I):
+        return sources
+    kept = []
+    for src in sources:
+        try:
+            stamp = float(src.get("ts") or 0)
+        except (TypeError, ValueError):
+            stamp = 0.0
+        if stamp < 1_000_000_000 or news_item_fresh(stamp, query):
+            kept.append(src)
+    return kept
+
+
+def reconcile_spot_prices(quotes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Agreeing quotes can be averaged. A spread above 3 percent is reported as two prices, never averaged."""
+    clean = []
+    for q in quotes or []:
+        try:
+            price = float(q.get("price"))
+        except (TypeError, ValueError):
+            continue
+        if price > 0 and math.isfinite(price):
+            clean.append({"source": str(q.get("source") or "exchange"), "price": price, "url": q.get("url") or ""})
+    if not clean:
+        return {"ok": False, "agree": False, "quotes": [], "reason": "empty"}
+    prices = [q["price"] for q in clean]
+    lo, hi = min(prices), max(prices)
+    spread = (hi - lo) / lo if lo else 0.0
+    if len(clean) >= 2 and spread > 0.03:
+        return {"ok": True, "agree": False, "quotes": clean, "spread": spread}
+    return {"ok": True, "agree": True, "price": sum(prices) / len(prices), "quotes": clean, "spread": spread}
+
+
+def empty_live_note(kind: str) -> str:
+    notes = {
+        "web": "WEB SEARCH: no pages were fetched for this question. Say you could not retrieve live sources and do not invent links, headlines, or figures.",
+        "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
+        "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
+        "news": "NEWS: no fresh headlines were fetched. Say headlines are unavailable right now and do not invent stories.",
+    }
+    return notes.get(kind, "LIVE DATA: nothing was fetched. Do not invent figures or links.")
+
+
+def citation_block(sources: List[Dict[str, Any]]) -> str:
+    lines = []
+    for i, src in enumerate(sources or [], 1):
+        title = str(src.get("title") or src.get("url") or "source")[:160]
+        url = str(src.get("url") or "")
+        lines.append(f"[{i}] {title} — {url}")
+    return "SOURCES (cite only these numbers):\n" + "\n".join(lines)
+
+
+def citation_issues(reply: str, n_sources: int) -> List[str]:
+    """Bracket citations must point at a fetched source. Markdown links are not bracket citations."""
+    bad: List[str] = []
+    for m in re.finditer(r"(?<![\w\[])\[(\d{1,2})\](?!\()", reply or ""):
+        k = int(m.group(1))
+        if n_sources <= 0 or k < 1 or k > n_sources:
+            token = f"[{k}]"
+            if token not in bad:
+                bad.append(token)
+    return [f"Citation {token} is outside the fetched sources (1..{n_sources})." for token in bad[:8]]
+
+
+def strip_out_of_range_citations(text: str, n_sources: int) -> str:
+    def repl(m: "re.Match") -> str:
+        k = int(m.group(1))
+        if n_sources <= 0 or k < 1 or k > n_sources:
+            return ""
+        return m.group(0)
+
+    parts = re.split(r"(```[\s\S]*?```)", text or "")
+    return "".join(p if p.startswith("```") else re.sub(r"(?<![\w\[])\[(\d{1,2})\](?!\()", repl, p) for p in parts)
+
+
 _RESOURCE_INTENT = re.compile(r"\b(?:hugging\s?face|hf hub|models?|checkpoints?|datasets?|repos?|repositor(?:y|ies)|github|packages?|librar(?:y|ies)|pip|npm|crates?|weights)\b", re.IGNORECASE)
 _HF_TASKS = [
     (r"text[- ]to[- ]speech|\btts\b|speech synthesis|voice (?:clone|cloning|generation)", "text-to-speech"),
@@ -6323,6 +6636,25 @@ async def fetch_webpage_content(url: str, max_chars: int = 2000) -> Optional[Dic
     if cached:
         return cached
     http = get_shared_http()
+    wiki = re.search(r"https?://(?:[\w-]+\.)?wikipedia\.org/wiki/([^?#]+)", url or "", re.I)
+    if wiki:
+        title = urllib.parse.unquote(wiki.group(1))
+        try:
+            wr = await http.get(
+                "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title, safe=""),
+                timeout=4.0,
+                headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; contact@astrovect.online)", "Accept": "application/json"},
+            )
+            if wr.status_code == 200:
+                j = wr.json() or {}
+                extract = (j.get("extract") or "").strip()
+                if len(extract) > 80:
+                    page = j.get("content_urls", {}).get("desktop", {}).get("page") or url
+                    out = {"title": (j.get("title") or title)[:200], "url": page, "snippet": extract[:380], "content": extract[:max_chars], "site": "en.wikipedia.org"}
+                    cache_set(f"page:{url}", out)
+                    return out
+        except Exception:
+            pass
     try:
         res = await http.get(url, timeout=4.2)
         if res.status_code == 200:
@@ -6394,35 +6726,61 @@ def utc_stamp() -> str:
     return utc_et(datetime.now(timezone.utc))
 
 
+async def _crypto_quotes(symbol: str, label: str) -> List[Dict[str, Any]]:
+    """Public spot quotes. Each venue fails on its own so one outage does not hide the others."""
+    http = get_shared_http()
+    quotes: List[Dict[str, Any]] = []
+
+    async def coinbase() -> None:
+        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.5)
+        if r.status_code == 200:
+            amt = float((r.json().get("data") or {}).get("amount") or 0)
+            if amt > 0:
+                quotes.append({"source": "Coinbase", "price": amt, "url": f"https://www.coinbase.com/price/{label.lower()}"})
+
+    async def kraken() -> None:
+        pair = "XBTUSD" if symbol == "BTC" else f"{symbol}USD"
+        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=3.5)
+        if r.status_code == 200:
+            res_d = (r.json() or {}).get("result") or {}
+            if res_d:
+                last_t = float(res_d[next(iter(res_d))]["c"][0])
+                if last_t > 0:
+                    quotes.append({"source": "Kraken", "price": last_t, "url": f"https://www.kraken.com/prices/{label.lower()}"})
+
+    async def binance() -> None:
+        r = await http.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": f"{symbol}USDT"}, timeout=3.5)
+        if r.status_code == 200:
+            amt = float((r.json() or {}).get("price") or 0)
+            if amt > 0:
+                quotes.append({"source": "Binance", "price": amt, "url": f"https://www.binance.com/en/trade/{symbol}_USDT"})
+
+    await asyncio.gather(coinbase(), kraken(), binance(), return_exceptions=True)
+    return quotes
+
+
 async def fetch_single_crypto_price(symbol: str, label: str) -> Optional[str]:
     cached = cache_get(f"crypto:{symbol}", 25.0)
     if cached:
         return cached
-    http = get_shared_http()
     try:
-        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.5)
-        if r.status_code == 200:
-            amt = float(r.json().get("data", {}).get("amount", 0))
-            if amt > 0:
-                res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: {format_usd(amt)} USD (fetched {utc_stamp()}) — [Coinbase Live Spot API](https://www.coinbase.com/price/{label.lower()})"
-                cache_set(f"crypto:{symbol}", res)
-                return res
+        quotes = await _crypto_quotes(symbol, label)
     except Exception:
-        pass
-    try:
-        kr_pair = "XBTUSD" if symbol == "BTC" else f"{symbol}USD"
-        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={kr_pair}", timeout=3.5)
-        if r.status_code == 200:
-            res_d = r.json().get("result", {})
-            if res_d:
-                last_t = float(res_d[next(iter(res_d))]["c"][0])
-                if last_t > 0:
-                    res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: {format_usd(last_t)} USD (fetched {utc_stamp()}) — [Kraken Live Ticker API](https://www.kraken.com/prices/{label.lower()})"
-                    cache_set(f"crypto:{symbol}", res)
-                    return res
-    except Exception:
-        pass
-    return None
+        return None
+    rec = reconcile_spot_prices(quotes)
+    if not rec.get("ok"):
+        return None
+    stamp = utc_stamp()
+    if not rec.get("agree"):
+        parts = ", ".join(f"{q['source']} {format_usd(q['price'])}" for q in rec["quotes"])
+        links = " ".join(f"[{q['source']}]({q['url']})" for q in rec["quotes"] if q.get("url"))
+        res = f"• LIVE {label} ({symbol}-USD): sources disagree by more than 3% ({parts}), fetched {stamp}. Do not average them. {links}"
+        cache_set(f"crypto:{symbol}", res)
+        return res
+    links = " ".join(f"[{q['source']}]({q['url']})" for q in rec["quotes"] if q.get("url"))
+    res = f"• VERIFIED LIVE {label} ({symbol}-USD) SPOT PRICE: {format_usd(rec['price'])} USD (fetched {stamp}; {len(rec['quotes'])} public venues) — {links}"
+    cache_set(f"crypto:{symbol}", res)
+    return res
 
 
 async def fetch_yahoo_finance_quote(ticker: str, label: str) -> Optional[str]:
@@ -6535,11 +6893,16 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                 matched_assets.append((sym, sym))
     if matched_assets:
         prs = await asyncio.gather(*(fetch_single_crypto_price(s, l) for s, l in matched_assets), return_exceptions=True)
+        got_crypto = False
         for pr in prs:
             if isinstance(pr, str) and pr:
                 telemetry_lines.append(pr)
-        if telemetry_lines:
+                got_crypto = True
+        if got_crypto:
             trace_log.append(f"Live Crypto Spot ({', '.join(s for s, _ in matched_assets)})")
+        else:
+            telemetry_lines.append("• " + empty_live_note("crypto"))
+            trace_log.append("Crypto Spot Empty")
 
     stock_catalog = [(["nvidia", "nvda"], "NVDA", "NVIDIA"), (["tesla", "tsla"], "TSLA", "Tesla"), (["apple stock", "aapl"], "AAPL", "Apple"), (["s&p 500", "s&p500", "sp500", "spy", "s and p 500"], "^GSPC", "S&P 500"), (["nasdaq", "qqq"], "^IXIC", "NASDAQ Composite"), (["dow jones", "djia", "the dow", "dow industrial", "dow 30", "dow index", "dow level"], "^DJI", "Dow Jones Industrial Average"), (["russell 2000", "russell2000"], "^RUT", "Russell 2000"), (["vix", "volatility index"], "^VIX", "CBOE Volatility Index"), (["nikkei"], "^N225", "Nikkei 225"), (["ftse 100", "ftse"], "^FTSE", "FTSE 100"), (["dax"], "^GDAXI", "DAX"), (["hang seng"], "^HSI", "Hang Seng"), (["gold price", "price of gold", "gold per", "gold spot", "gold futures", "xau", "gc=f"], "GC=F", "Gold Futures"), (["silver price", "price of silver", "silver per", "xag"], "SI=F", "Silver Futures"), (["crude oil", "wti", "cl=f", "oil price", "price of oil"], "CL=F", "WTI Crude Oil"), (["brent"], "BZ=F", "Brent Crude Oil"), (["natural gas"], "NG=F", "Natural Gas Futures"), (["eur/usd", "eurusd", "euro dollar", "euro to dollar", "euro exchange rate", "eur to usd"], "EURUSD=X", "EUR/USD"), (["gbp/usd", "gbpusd", "pound to dollar"], "GBPUSD=X", "GBP/USD"), (["usd/jpy", "usdjpy", "dollar to yen"], "JPY=X", "USD/JPY"), (["10-year", "10 year", "ten-year", "10yr", "10y treasury", "treasury yield", "^tnx", " tnx"], "^TNX", "US 10-Year Treasury Yield")]
     stock_ctx = re.search(r"\b(?:stocks?|shares?|share price|stock price|quote|ticker|market cap|trading)\b", lower)
@@ -6595,14 +6958,23 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                     cur = wr.json().get("current", {})
                     tc = cur.get("temperature_2m")
                     tf = round(tc * 9 / 5 + 32, 1) if isinstance(tc, (int, float)) else None
+                    observed = cur.get("time") or ""
                     telemetry_lines.append(
                         f"• VERIFIED LIVE WEATHER FOR {loc.get('name')}, {loc.get('country', '')} ({lat:.2f}°N, {lon:.2f}°E): "
                         f"Temperature = {tc} °C ({tf} °F), Humidity = {cur.get('relative_humidity_2m')}%, "
-                        f"Wind = {cur.get('wind_speed_10m')} km/h, Pressure = {cur.get('surface_pressure')} hPa — [Open-Meteo Live API](https://open-meteo.com/)"
+                        f"Wind = {cur.get('wind_speed_10m')} km/h, Pressure = {cur.get('surface_pressure')} hPa, "
+                        f"observation time {observed} (station local), fetched {utc_stamp()} — [Open-Meteo Live API](https://open-meteo.com/)"
                     )
                     trace_log.append(f"Open-Meteo Weather ({loc.get('name')})")
+                else:
+                    telemetry_lines.append("• " + empty_live_note("weather"))
+                    trace_log.append("Weather Empty")
+            else:
+                telemetry_lines.append("• " + empty_live_note("weather"))
+                trace_log.append("Weather Empty")
         except Exception:
-            pass
+            telemetry_lines.append("• " + empty_live_note("weather"))
+            trace_log.append("Weather Empty")
 
     space_ctx = re.search(r"\b(?:spacex|starship|falcon|nasa|rockets?|artemis|starbase|ula|blue origin|new glenn|rocket lab|electron|soyuz|ariane|vulcan|isro|esa|jaxa|cnsa|satellites?|starlink|iss|orbit(?:al)?|spacecraft|space)\b", lower)
     if space_ctx and re.search(r"\b(?:launch(?:es|ed|ing)?|lift-?off|next|upcoming|scheduled|flight|mission)\b|spacex|starship", lower) and not re.search(r"\bprojectile|\bthrown\b|\bball\b|\bat \d+(?:\.\d+)?\s*m/s\b.*°|above (?:the )?horizontal", lower):
@@ -6709,6 +7081,20 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
                         vec_out.append({"title": f"Wikipedia: {pt}", "url": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(pt.replace(' ', '_'))}", "snippet": clean_html(item.get("snippet", ""), 360), "site": "en.wikipedia.org"})
         except Exception:
             pass
+        if re.search(r"\b(?:news|latest|ai|github|programming|software|startup|release)\b", q_raw, re.I):
+            try:
+                hr = await http.get("https://hn.algolia.com/api/v1/search", params={"query": q_clean, "tags": "story", "hitsPerPage": 3}, timeout=4.0)
+                if hr.status_code == 200:
+                    for hit in (hr.json() or {}).get("hits") or []:
+                        title = (hit.get("title") or "").strip()
+                        if not title:
+                            continue
+                        story = hit.get("url") or (f"https://news.ycombinator.com/item?id={hit.get('objectID')}" if hit.get("objectID") else "")
+                        if story.startswith("http"):
+                            created = hit.get("created_at") or ""
+                            vec_out.append({"title": f"Hacker News: {title[:180]}", "url": story, "snippet": f"{title} ({created[:10]})", "site": urllib.parse.urlparse(story).netloc or "news.ycombinator.com", "ts": parse_rss_timestamp(created)})
+            except Exception:
+                pass
         if vec_out:
             cache_set(f"uweb:{q_clean.lower()}", vec_out)
         return vec_out
@@ -6949,6 +7335,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
         if s.get("url") and s["url"] not in seen:
             seen.add(s["url"])
             unique.append(s)
+    unique = filter_stale_news(unique, query)
     unique.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
     unique.sort(key=lambda x: "news.google.com" in x["url"])
     if unique[:crawl_count]:
@@ -6964,7 +7351,7 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
 # MCP (Model Context Protocol) client: Connect Apps
 # Remote servers over Streamable HTTP with legacy HTTP+SSE fallback, OAuth 2.1
 # (PKCE, RFC 9728 / RFC 8414 discovery, RFC 7591 dynamic registration) or a
-# pasted API key. Premium tier only, behind MCP_ENABLED.
+# personal access token. OAuth apps never show an API-key form. Premium tier only, behind MCP_ENABLED.
 # ---------------------------------------------------------------------------
 MCP_ENABLED = os.getenv("MCP_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 MCP_TIERS = {t.strip().lower() for t in os.getenv("MCP_TIERS", "premium").split(",") if t.strip()}
@@ -6990,31 +7377,100 @@ MCP_STOPWORDS = {
     "do", "does", "did", "i", "we", "us", "list", "find",
 }
 
-# Catalog of hosted remote MCP servers. Each endpoint was probed on 2026-10-20:
-# OAuth ones answered 401 with RFC 9728 metadata; "none" ones answered initialize without auth.
+# Remote MCP servers. A listed app has verified_tool set only after initialize, tools/list, and one read tool
+# succeeded in this environment (2026-10-23, no user secrets). Anything else stays in the catalog as hidden.
 MCP_CATALOG: List[Dict[str, Any]] = [
-    {"slug": "github", "name": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "auth": "key", "color": "#24292f",
-     "desc": "Repositories, issues, pull requests and code search.",
-     "key_help": "GitHub's OAuth server has no dynamic client registration, so paste a fine-grained personal access token."},
-    {"slug": "notion", "name": "Notion", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "color": "#111111",
-     "desc": "Search and read pages and databases in your workspace."},
-    {"slug": "linear", "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "color": "#5e6ad2",
-     "desc": "Issues, projects and cycles from Linear."},
-    {"slug": "sentry", "name": "Sentry", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "color": "#362d59",
-     "desc": "Errors, issues and releases from Sentry."},
-    {"slug": "atlassian", "name": "Atlassian", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "color": "#0052cc",
-     "desc": "Jira issues and Confluence pages."},
-    {"slug": "stripe", "name": "Stripe", "url": "https://mcp.stripe.com", "auth": "oauth", "color": "#635bff",
-     "desc": "Customers, payments and invoices (restricted key recommended).",
-     "key_help": "You can also paste a Stripe restricted API key (rk_...)."},
     {"slug": "huggingface", "name": "Hugging Face", "url": "https://huggingface.co/mcp", "auth": "none", "color": "#ff9d00",
-     "desc": "Search models, datasets, Spaces and papers."},
+     "desc": "Search models, datasets and Spaces. Checked tool: hub_repo_search.",
+     "verified_tool": "hub_repo_search"},
     {"slug": "deepwiki", "name": "DeepWiki", "url": "https://mcp.deepwiki.com/mcp", "auth": "none", "color": "#111318",
-     "desc": "Ask questions about any public GitHub repository."},
+     "desc": "Read the structure of a public GitHub repository. Checked tool: read_wiki_structure.",
+     "verified_tool": "read_wiki_structure"},
     {"slug": "context7", "name": "Context7", "url": "https://mcp.context7.com/mcp", "auth": "none", "color": "#16a34a",
-     "desc": "Up-to-date library and framework documentation."},
+     "desc": "Resolve a library id and read current docs. Checked tool: resolve-library-id.",
+     "verified_tool": "resolve-library-id"},
+    {"slug": "microsoft-learn", "name": "Microsoft Learn", "url": "https://learn.microsoft.com/api/mcp", "auth": "none", "color": "#0078d4",
+     "desc": "Search Microsoft docs. Checked tool: microsoft_docs_search.",
+     "verified_tool": "microsoft_docs_search"},
+    {"slug": "github", "name": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "auth": "token", "color": "#24292f",
+     "desc": "Repositories, issues and pull requests.",
+     "token_label": "Personal access token",
+     "token_help": "GitHub answers only with an access token in the Authorization header, or with OAuth. This is not an API key signup.",
+     "hidden_reason": "GitHub's MCP server answered 401 because no access token was provided. No live tool call was completed here, so GitHub is not listed. Connect would be a personal access token or OAuth, never an API-key form."},
+    {"slug": "notion", "name": "Notion", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "color": "#111111",
+     "desc": "Pages and databases.",
+     "hidden_reason": "Notion's MCP host returned Cloudflare 1010 from this environment, so a tool call was not completed. It stays hidden. Sign-in is OAuth, not an API key."},
+    {"slug": "linear", "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "color": "#5e6ad2",
+     "desc": "Issues and projects.",
+     "hidden_reason": "Linear's MCP server answered 401 and published OAuth resource metadata. No live tool call was completed, so Linear stays hidden. Sign-in is OAuth, not an API key."},
+    {"slug": "sentry", "name": "Sentry", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "color": "#362d59",
+     "desc": "Errors and releases.",
+     "hidden_reason": "Sentry's MCP server required authentication and no live tool call was completed from this environment. It stays hidden. Sign-in is OAuth, not an API key."},
+    {"slug": "atlassian", "name": "Atlassian", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "color": "#0052cc",
+     "desc": "Jira and Confluence.",
+     "hidden_reason": "Atlassian's MCP host returned Cloudflare 1010 from this environment, so a tool call was not completed. It stays hidden. Sign-in is OAuth, not an API key."},
+    {"slug": "stripe", "name": "Stripe", "url": "https://mcp.stripe.com", "auth": "oauth", "color": "#635bff",
+     "desc": "Customers and payments.",
+     "hidden_reason": "Stripe's MCP server answered 401 (its body said missing_api_key) and no live tool call was completed, so Stripe stays hidden. The connect screen does not offer an API-key form."},
 ]
 MCP_CATALOG_BY_SLUG = {c["slug"]: c for c in MCP_CATALOG}
+
+
+def mcp_auth_mode(cat: Optional[Dict[str, Any]]) -> str:
+    """none, oauth, or token. Older 'key' entries are tokens: Daedalus never shows an API-key signup for OAuth-only apps."""
+    raw = str((cat or {}).get("auth") or "none").strip().lower()
+    if raw in ("key", "api_key", "apikey", "token", "pat", "bearer"):
+        return "token"
+    if raw in ("oauth", "oidc"):
+        return "oauth"
+    return "none"
+
+
+def mcp_connect_plan(slug: str) -> Dict[str, Any]:
+    """How the connect screen may treat one catalog app. api_key_ui is always false. Unverified apps are not listed."""
+    cat = MCP_CATALOG_BY_SLUG.get(slug) or {}
+    mode = mcp_auth_mode(cat)
+    verified = bool(cat.get("verified_tool"))
+    plan: Dict[str, Any] = {
+        "slug": slug,
+        "auth": mode,
+        "listed": verified,
+        "api_key_ui": False,
+        "needs_token": False,
+        "label": "",
+        "help": "",
+        "hidden_reason": str(cat.get("hidden_reason") or ""),
+        "verified_tool": cat.get("verified_tool") or "",
+    }
+    if mode == "token":
+        plan["label"] = str(cat.get("token_label") or "Personal access token")
+        plan["help"] = str(cat.get("token_help") or "Paste a personal access token. This is not an API key signup.")
+        plan["needs_token"] = verified
+    elif mode == "oauth":
+        plan["label"] = "Sign in"
+        plan["help"] = "Sign in with the provider. Daedalus does not ask for an API key."
+    if not verified:
+        plan["listed"] = False
+        plan["needs_token"] = False
+        if not plan["hidden_reason"]:
+            plan["hidden_reason"] = "This app is hidden because a live tool call was not completed."
+    return plan
+
+
+def mcp_catalog_public() -> Dict[str, List[Dict[str, Any]]]:
+    listed: List[Dict[str, Any]] = []
+    hidden: List[Dict[str, Any]] = []
+    for cat in MCP_CATALOG:
+        plan = mcp_connect_plan(cat["slug"])
+        if plan["listed"]:
+            listed.append({
+                "slug": cat["slug"], "name": cat["name"], "url": cat["url"], "auth": plan["auth"],
+                "color": cat.get("color") or "#27272a", "desc": cat.get("desc") or "",
+                "verified_tool": plan["verified_tool"],
+            })
+        else:
+            hidden.append({"slug": cat["slug"], "name": cat["name"], "auth": plan["auth"], "reason": plan["hidden_reason"]})
+    return {"catalog": listed, "unavailable": hidden}
 
 
 class McpConnection(Base):
@@ -7622,29 +8078,45 @@ async def mcp_catalog(user: User = Depends(get_current_user), db: Session = Depe
     _mcp_require(user)
     conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).order_by(McpConnection.id).all()
     by_url = {c.url: c for c in conns}
-    catalog = [dict({k: v for k, v in c.items()}, connected=c["url"] in by_url, connection_id=by_url[c["url"]].id if c["url"] in by_url else None) for c in MCP_CATALOG]
-    return JSONResponse({"catalog": catalog, "connections": [mcp_connection_public(c) for c in conns]})
+    public = mcp_catalog_public()
+    catalog = []
+    for row in public["catalog"]:
+        item = dict(row)
+        item["connected"] = row["url"] in by_url
+        item["connection_id"] = by_url[row["url"]].id if row["url"] in by_url else None
+        catalog.append(item)
+    return JSONResponse({"catalog": catalog, "unavailable": public["unavailable"], "connections": [mcp_connection_public(c) for c in conns]})
 
 
 @app.post("/mcp/connect")
 async def mcp_connect(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Body: {slug} for a catalog app or {url, name} for a custom server; optional {token, header_name} to use an API key.
-    Returns {connected: true}, {authorize_url} for OAuth, or {needs_key: true, reason} when OAuth is not possible."""
+    """Body: {slug} for a catalog app or {url, name} for a custom server.
+    Listed apps return {connected: true} or {authorize_url}. A token app that is listed returns {needs_token}.
+    Hidden catalog apps return 400 with the reason they are hidden. OAuth never falls back to an API-key form."""
     _mcp_require(user)
     body = await request.json()
     cat = MCP_CATALOG_BY_SLUG.get(str(body.get("slug") or ""))
+    if cat:
+        plan = mcp_connect_plan(cat["slug"])
+        if not plan["listed"]:
+            return JSONResponse({"error": plan["hidden_reason"]}, status_code=400)
+    else:
+        plan = {"auth": "none", "listed": True, "label": "", "help": ""}
     url = cat["url"] if cat else _mcp_validate_url(str(body.get("url") or ""))
     name = cat["name"] if cat else (_cap(body.get("name"), 60) or urllib.parse.urlparse(url).netloc)
     slug = cat["slug"] if cat else "custom"
     token = str(body.get("token") or "").strip()
     header_name = str(body.get("header_name") or "").strip()[:100]
+    mode = plan["auth"] if cat else ("token" if token else "none")
     try:
         if token:
             if header_name and not re.fullmatch(r"[A-Za-z0-9-]{1,100}", header_name):
                 return JSONResponse({"error": "Invalid header name."}, status_code=400)
             conn = await mcp_save_connection(db, user, slug, name, url, "header" if header_name and header_name.lower() != "authorization" else "bearer", {"token": token}, header_name or None)
             return JSONResponse({"connected": True, "connection": mcp_connection_public(conn)})
-        if not cat or cat["auth"] == "none":
+        if mode == "token":
+            return JSONResponse({"needs_token": True, "label": plan.get("label") or "Personal access token", "reason": plan.get("help") or "Paste a personal access token."})
+        if mode == "none":
             try:
                 conn = await mcp_save_connection(db, user, slug, name, url, "none", {})
                 return JSONResponse({"connected": True, "connection": mcp_connection_public(conn)})
@@ -7654,18 +8126,18 @@ async def mcp_connect(request: Request, user: User = Depends(get_current_user), 
                 db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.url == url).delete()
                 db.commit()
                 www = e.www_auth
+                if cat and mcp_auth_mode(cat) == "none":
+                    return JSONResponse({"error": "This server refused the connection and does not use an API-key form."}, status_code=400)
         else:
             www = ""
-        if cat and cat["auth"] == "key":
-            return JSONResponse({"needs_key": True, "reason": cat.get("key_help", "This app needs an API key.")})
         disc = await mcp_discover_oauth(url, www)
         meta = disc["meta"]
         if not meta or "S256" not in (meta.get("code_challenge_methods_supported") or ["S256"]):
-            return JSONResponse({"needs_key": True, "reason": "This server does not publish OAuth metadata Daedalus can use. Paste an API key instead."})
+            return JSONResponse({"error": "This server's sign-in could not be started. Daedalus does not fall back to an API key."}, status_code=400)
         redirect_uri = mcp_redirect_uri(request)
         client = await mcp_register_client(meta, redirect_uri)
         if not client:
-            return JSONResponse({"needs_key": True, "reason": "This server does not support dynamic client registration. Paste an API key or access token instead."})
+            return JSONResponse({"error": "This server does not support the sign-in Daedalus can start. Daedalus does not fall back to an API key."}, status_code=400)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         state = secrets.token_urlsafe(24)
@@ -8242,7 +8714,7 @@ def computer_use_allowed(user: Optional["User"]) -> bool:
 
 
 def computer_use_upgrade_reply() -> str:
-    return "Controlling the computer is included with Pilot and Commander."
+    return "Controlling the computer is not available on this plan."
 
 
 def computer_use_website_reply() -> str:
@@ -8395,6 +8867,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "pilot", "commander"):
             max_out = max(max_out, 16384)
         effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
+        if served_version(user_plan, model) == "1.2":
+            max_out = premium_12_max_tokens(max_out, complexity)
         temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
         version = served_version(user_plan, model)
         served_models: List[str] = []
@@ -8408,7 +8882,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
         self_contained = is_self_contained_problem(user_text)
         should_run_rag = complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
-            needs_web_lookup(user_text) or bool(allowed_urls) or "fact-check" in lowered_text or "fact check" in lowered_text
+            lookup_plan(user_text)["web"] or bool(allowed_urls) or "fact-check" in lowered_text or "fact check" in lowered_text
         )
 
         async def _opt_math():
@@ -8439,8 +8913,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         stage_times = {"prepass": round(time.monotonic() - t_pre, 2)}
         if sandbox_math and effort in ("medium", "high") and "```" not in user_text and not re.search(r"\b(?:code|python|script|simulat|build)\b", lowered_text):
             effort = "low" if version != "1.2" else "medium"  # numbers already verified by the sandbox; 1.2 still reasons through the derivation
-        if version == "1.2" and complexity != "trivial" and effort == "medium" and not sandbox_math and not CODEGEN_PATTERN.search(user_text):
-            effort = "high"  # 1.2 reasons longer than 1.1 on every non-trivial, non-codegen prompt
+        if version == "1.2":
+            effort = cap_free_12_reasoning(effort, complexity)
 
         phys_facts = physics_facts(user_text) if complexity != "trivial" else None
         math_pill = False
@@ -8601,7 +9075,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}" for i, s in enumerate(live_sources[:max_src], off + 1)]
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
                     "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
-                    "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]):\n" + "\n\n".join(fmt)})
+                    "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]. "
+                    "Never cite a number that is not in this list):\n" + citation_block(cited_sources) + "\n\n" + "\n\n".join(fmt)})
+            elif should_run_rag and not hub_src:
+                kind = "news" if "news" in lookup_plan(user_text)["kinds"] else "web"
+                messages.append({"role": "system", "content": empty_live_note(kind)})
+                trace_log.append("Web Search Empty")
 
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
@@ -8667,7 +9146,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         raw = repair_html_code_blocks(fence_bare_html(raw or ""))
         # Typographic spaces (em, thin, narrow no-break) after part labels hide the labels from the part, box and dedupe checks.
         raw = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", raw))
-        raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math), requested_sig_figs(user_text), sandbox_math)
+        raw = enforce_boxed_sig_figs(snap_to_sandbox(raw, sandbox_math, user_text), requested_sig_figs(user_text), sandbox_math)
         if version not in ("sol", "astra") and cached is None and reply_looks_incomplete(raw, sandbox_math, user_text):
             try:
                 t_cont = time.monotonic()
@@ -8695,7 +9174,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     temperature, min(max_out, 4096), False, "low",
                 ), timeout=12.0)
                 if fixed_q and len(expression_result_mismatches(re.sub(r"```[\s\S]*?```", " ", fixed_q))) < len(formula_issues):
-                    raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed_q, sandbox_math), requested_sig_figs(user_text), sandbox_math)
+                    raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed_q, sandbox_math, user_text), requested_sig_figs(user_text), sandbox_math)
                     trace_log.append("Quantity Repair")
             except Exception:
                 pass
@@ -8728,7 +9207,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     fixed = await asyncio.wait_for(asyncio.to_thread(math_review_pass, user_text, raw, messages, temperature, max_out),
                                                    timeout=max(3.0, 30.0 - (time.monotonic() - t_start)))
                     if fixed:
-                        raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed, sandbox_math), requested_sig_figs(user_text), sandbox_math)
+                        raw = enforce_boxed_sig_figs(snap_to_sandbox(fixed, sandbox_math, user_text), requested_sig_figs(user_text), sandbox_math)
                         trace_log.append("Math Review Pass")
                     else:
                         trace_log.append("Math Review Pass (kept original)")
@@ -8747,6 +9226,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         deep_kind = wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None
         if deep_kind == "math" and hub_src and not sandbox_math and not phys_facts:
             deep_kind = None  # registry facts are already verified against the live hub sources; a math check pass adds ~30 s and nothing to check
+        if deep_kind == "math" and verified_math_pill(sandbox_math) and not math_answer_issues(user_text, raw):
+            deep_kind = None
+        if deep_kind == "live" and cited_sources and not citation_issues(raw, len(cited_sources)):
+            deep_kind = None
         if deep_kind:
             t_deep = time.monotonic()
             raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
@@ -8875,6 +9358,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 raw = drop_web_cites_on_resource_lines(raw, res_urls, [i for i, c in enumerate(cited_sources, 1) if c.get("hub")])
             except Exception as e:
                 print(f"[resources] verify failed: {type(e).__name__}", flush=True)
+        raw = strip_out_of_range_citations(raw, len(cited_sources))
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         if "LAUNCH LIBRARY 2" in (live_telemetry or ""):
             raw = fill_launch_fields(raw, live_telemetry)
@@ -9138,6 +9622,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
 
+        raw = strip_out_of_range_citations(raw, len(locals().get("cited_sources") or []))
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", lowered_text)))
         final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final

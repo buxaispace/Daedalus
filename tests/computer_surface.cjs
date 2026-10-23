@@ -27,9 +27,10 @@ function showChat(page) {
     await web.goto(base + "/", { waitUntil: "domcontentloaded" });
     await web.waitForSelector("#landing.open");
     const faq = await web.locator("#ld-faq").evaluate((el) => el.textContent || "");
-    const pilot = await web.locator("#plan-pilot").innerText();
+    const pricing = await web.locator("#ld-pricing").innerText();
     const links = await web.locator('a[href="/desktop/download"]').count();
-    check("website says computer use needs the desktop app", /Computer use needs the/.test(faq) && /desktop app/i.test(faq) && /Computer use needs the/.test(pilot));
+    check("website says computer use needs the desktop app", /Computer use needs the/.test(faq) && /desktop app/i.test(faq));
+    check("public pricing does not sell Pilot or Commander", !/Pilot/.test(pricing) && !/Commander/.test(pricing) && !/\$29/.test(pricing) && !/\$99/.test(pricing));
     check("pricing links the desktop download", links >= 1);
 
     const download = await web.request.get(base + "/desktop/download");

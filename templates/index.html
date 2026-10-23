@@ -318,7 +318,6 @@
     .plan-box .price-sub { font-size: 0.74rem; color: var(--green); font-weight: 600; display: block; margin-top: 2px; }
     .plan-box ul { list-style: none; font-size: 0.81rem; color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
     .plan-box button { width: 100%; padding: 11px; border-radius: 999px; border: none; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--accent-text); }
-    .plan-box button.btn-stripe { margin-top: 8px; background: #635bff; color: #fff; }
     .plan-box button:disabled { background: #27272a; color: var(--muted); cursor: not-allowed; }
     #cashapp-checkout-box {
       display: none; margin-top: 18px; padding: 20px; border-radius: 18px;
@@ -689,26 +688,19 @@
       <div class="ld-wrap">
         <div class="ld-kicker">Pricing</div>
         <h2>Pricing</h2>
-        <p class="ld-sub">{% if stripe_enabled %}Start free. Upgrade with a card through Stripe, or with Cash App.{% else %}Start free. Upgrade with Cash App for 30 days at a time.{% endif %}</p>
-        {% if stripe_enabled %}<div class="ld-pay-note" id="ld-pay-note">Cash App is no longer required: card payments are accepted through Stripe, and Cash App is still available.</div>{% endif %}
+        <p class="ld-sub">Start free. Upgrade with Cash App for 30 days at a time. Premium is the top public paid plan.</p>
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
           <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span>/mo</span></div>
-            <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
+            <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 is a deeper single pass than 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
           <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
-            <ul><li>Unlimited messages</li><li>Early access to Daedalus 1.2, plus 1.0 and 1.1</li><li>Deepest reasoning and full self-checks</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
+            <ul><li>Unlimited messages</li><li>Daedalus 1.2, plus 1.0 and 1.1</li><li>Checklist, verified math, and render check with repair</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
-          <div class="ld-plan" id="plan-pilot"><h3>Pilot</h3><div class="ld-price">${{ pilot_price }}<span>/mo</span></div>
-            <ul><li>Everything in Premium</li><li>Daedalus 1.0, 1.1, and 1.2, with Premium's unlimited messages</li><li>Daedalus 1.2 on GLM-5.3 Flash</li><li>Chat uses the model you pick</li><li>Sol ({{ pilot_model }}) handles computer-use turns</li><li>{{ pilot_prompt_cap }} input and {{ pilot_completion_cap }} output tokens a day on Sol</li><li>Full desktop computer use in the Daedalus app. Computer use needs the <a href="/desktop/download">desktop app</a></li></ul>
-            <button type="button" class="ld-btn" data-auth="register">Get Pilot</button></div>
-          <div class="ld-plan" id="plan-commander"><h3>Commander</h3><div class="ld-price">${{ commander_price }}<span>/mo</span></div>
-            <ul><li>Everything in Pilot</li><li>Daedalus 1.0, 1.1, 1.2, and Sol, with Premium's unlimited messages</li><li>Daedalus 1.2 on GLM-5.3 Flash</li><li>Chat uses the model you pick</li><li>Astra ({{ commander_model }}) handles computer-use turns</li><li>{{ commander_prompt_cap }} input and {{ commander_completion_cap }} output tokens a day on Astra</li><li>Full desktop computer use and local MCP servers. Computer use needs the <a href="/desktop/download">desktop app</a></li></ul>
-            <button type="button" class="ld-btn" data-auth="register">Get Commander</button></div>
         </div>
-        <p class="ld-note">{% if stripe_enabled %}Card payments through Stripe renew monthly and can be cancelled anytime. Cash App plans last 30 days and are paid from inside the app; Plus members can move up to Premium for the $4 difference on their current month.{% else %}Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month.{% endif %} Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. Pilot and Commander reset their token budgets daily at midnight ET. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. Premium is the highest plan shown here. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -716,13 +708,13 @@
       <div class="ld-wrap">
         <h2>FAQ</h2>
         <div class="ld-faq">
-          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is the reasoning model on Plus, Premium, Pilot, and Commander. 1.2 is included with Premium, Pilot, and Commander: on hard prompts it plans first, drafts with deep reasoning, checks the draft against a list of everything you asked, verifies math and code, and repairs what fails. Pilot and Commander also include their own agent model for computer use. Each plan starts on its highest model, and you can switch any time.</p></details>
+          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus and Premium: one deeper pass than 1.0, without the Premium checklist. 1.2 is included with Premium. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Premium is the top public paid plan.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
-          <details><summary>Where does the live data come from?</summary><p>Crypto prices come from public exchange APIs, weather from Open-Meteo, and stocks from Yahoo Finance quotes. Launch data and web sources are fetched live for each question. Answers only link to sources that were actually fetched.</p></details>
-          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose a plan in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Card subscriptions through Stripe renew monthly and can be cancelled anytime.</p></details>
-          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. Pilot and Commander include that same unlimited 1.0, 1.1, and 1.2 access. Their token budgets apply to the agent model used for computer use: Pilot includes {{ pilot_prompt_cap }} input tokens and {{ pilot_completion_cap }} output tokens a day on Sol, and Commander includes {{ commander_prompt_cap }} input tokens and {{ commander_completion_cap }} output tokens a day on Astra. The app shows how much you have left.</p></details>
-          <details><summary>What are Pilot and Commander?</summary><p>Pilot (${{ pilot_price }}/mo) and Commander (${{ commander_price }}/mo) include everything in Premium: Daedalus 1.0, 1.1, and 1.2, with 1.2 on GLM-5.3 Flash. Chat uses whichever of those you pick. Computer-use turns run on Sol ({{ pilot_model }}) for Pilot and on Astra ({{ commander_model }}) for Commander. Commander also includes Sol. Both keep the API key on the server. Computer use needs the <a href="/desktop/download">Daedalus desktop app</a>. In that app they can use the computer from the normal chat: the agent reads the accessibility tree, acts on element ids, and takes a screenshot only when that tree is empty or the screen is a game, canvas or image. Purchases, sends and deletes ask you first.</p></details>
+          <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus or Premium in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium is the top public paid plan.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. The app shows how much you have left.</p></details>
+          <details><summary>Where is the desktop app?</summary><p>Computer use needs the <a href="/desktop/download">Daedalus desktop app</a>. It is a separate download from the plans on this page.</p></details>
         </div>
       </div>
     </section>
@@ -783,8 +775,8 @@
               <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
               <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1">Daedalus 1.1</button>
               <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2">Daedalus 1.2</button>
-              <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol">Pilot</button>
-              <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra">Commander</button>
+              <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol" style="display:none">Pilot</button>
+              <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra" style="display:none">Commander</button>
             </div>
           </div>
           <div class="header-right">
@@ -867,7 +859,6 @@
             </ul>
           </div>
           <button type="button" id="btn-plus">Upgrade to Plus</button>
-          <button type="button" class="btn-stripe" id="btn-plus-stripe" style="display:none">Pay with card (Stripe) · $4/mo</button>
         </div>
         <div class="plan-box">
           <div>
@@ -882,42 +873,8 @@
             </ul>
           </div>
           <button type="button" id="btn-premium">Upgrade to Premium</button>
-          <button type="button" class="btn-stripe" id="btn-premium-stripe" style="display:none">Pay with card (Stripe) · $8/mo</button>
-        </div>
-        <div class="plan-box" id="plan-box-pilot">
-          <div>
-            <h3>Pilot</h3>
-            <div class="price">${{ pilot_price }}/mo</div>
-            <ul>
-              <li>• Everything in Premium, including Daedalus 1.0, 1.1, and 1.2</li>
-              <li>• 1.2 on GLM-5.3 Flash, with Premium's unlimited messages</li>
-              <li>• Chat uses the model you pick</li>
-              <li>• Sol ({{ pilot_model }}) handles computer-use turns</li>
-              <li>• Computer use needs the <a href="/desktop/download">desktop app</a></li>
-              <li>• {{ pilot_prompt_cap }} input / {{ pilot_completion_cap }} output tokens a day on Sol</li>
-            </ul>
-          </div>
-          <button type="button" id="btn-pilot">Upgrade to Pilot</button>
-          <button type="button" class="btn-stripe" id="btn-pilot-stripe" style="display:none">Pay with card (Stripe) · ${{ pilot_price }}/mo</button>
-        </div>
-        <div class="plan-box" id="plan-box-commander">
-          <div>
-            <h3>Commander</h3>
-            <div class="price">${{ commander_price }}/mo</div>
-            <ul>
-              <li>• Everything in Pilot, including 1.0, 1.1, 1.2, and Sol</li>
-              <li>• 1.2 on GLM-5.3 Flash, with Premium's unlimited messages</li>
-              <li>• Chat uses the model you pick</li>
-              <li>• Astra ({{ commander_model }}) handles computer-use turns</li>
-              <li>• Computer use needs the <a href="/desktop/download">desktop app</a></li>
-              <li>• {{ commander_prompt_cap }} input / {{ commander_completion_cap }} output tokens a day on Astra</li>
-            </ul>
-          </div>
-          <button type="button" id="btn-commander">Upgrade to Commander</button>
-          <button type="button" class="btn-stripe" id="btn-commander-stripe" style="display:none">Pay with card (Stripe) · ${{ commander_price }}/mo</button>
         </div>
       </div>
-      <p id="stripe-note" style="display:none;font-size:0.78rem;color:var(--muted);margin-top:12px;line-height:1.5;">The Upgrade buttons pay with Cash App; the purple buttons pay by card. Card payments through Stripe renew monthly and can be cancelled anytime; moving from Plus to Premium by card only charges the prorated difference. Stripe may decline a Cash App Card; if that happens, use the Cash App option instead.</p>
       <div id="cashapp-checkout-box">
         <h3 id="cashapp-title" style="color:var(--cashapp);">Send $4 on Cash App</h3>
         <p style="font-size:0.83rem;color:#d4d4d8;margin-top:6px;line-height:1.5;">
@@ -1715,16 +1672,17 @@ window.previewHtmlArtifact = function(btn) {
       const manualSlug = manual ? "daedalus-" + manual : "";
       selectedModel = allowed.includes(manualSlug) ? manualSlug : allowed[allowed.length - 1];
       [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"], [tabSol, "daedalus-sol", "Pilot"], [tabAstra, "daedalus-astra", "Commander"]].forEach(([btn, slug, label]) => {
+        if (!btn) return;
         const locked = !allowed.includes(slug);
+        const publicTier = slug === "daedalus-sol" || slug === "daedalus-astra";
+        btn.style.display = publicTier && locked ? "none" : "";
         btn.classList.toggle("locked", locked);
         btn.innerHTML = label + (locked ? " " + SVG_LOCK : "");
         const lockTitle = {
-          "daedalus-1.1": "Included with Plus, Premium, Pilot, and Commander.",
-          "daedalus-1.2": "Included with Premium, Pilot, and Commander.",
-          "daedalus-sol": "Included with Pilot and Commander.",
-          "daedalus-astra": "Included with Commander."
+          "daedalus-1.1": "Included with Plus and Premium.",
+          "daedalus-1.2": "Included with Premium."
         };
-        btn.title = locked ? (lockTitle[slug] || "Upgrade to Plus to unlock.") : "";
+        btn.title = locked ? (lockTitle[slug] || "Upgrade to use this model.") : "";
         btn.classList.toggle("active", !locked && slug === selectedModel);
       });
       localStorage.setItem("daedalus_selected_model", selectedModel);
@@ -1753,8 +1711,8 @@ window.previewHtmlArtifact = function(btn) {
       }
       setTierButton(btnPlus, "plus", "Upgrade to Plus ($4)");
       setTierButton(btnPremium, "premium", userPlan === "plus" ? "Upgrade to Premium ($4)" : "Upgrade to Premium ($8)");
-      setTierButton(btnPilot, "pilot", "Upgrade to Pilot ($29)");
-      setTierButton(btnCommander, "commander", "Upgrade to Commander ($99)");
+      if (btnPilot) setTierButton(btnPilot, "pilot", "Current plan");
+      if (btnCommander) setTierButton(btnCommander, "commander", "Current plan");
     }
 
     const PLAN_MODELS = {
@@ -1779,10 +1737,10 @@ window.previewHtmlArtifact = function(btn) {
       const allowed = modelsForPlan(userPlan);
       if (!allowed.includes(slug)) {
         const upsell = {
-          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo). Pilot and Commander include it too.",
-          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo), Pilot, and Commander. Upgrade to Premium to use it.",
-          "daedalus-sol": "Pilot is $29/mo. It includes Daedalus 1.0, 1.1, and 1.2, plus Sol for computer use.",
-          "daedalus-astra": "Commander is $99/mo. It includes Daedalus 1.0, 1.1, 1.2, and Sol, plus Astra for computer use."
+          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).",
+          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo). Upgrade to Premium to use it.",
+          "daedalus-sol": "This model is not on the public plans.",
+          "daedalus-astra": "This model is not on the public plans."
         };
         openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
         return;
@@ -2003,6 +1961,7 @@ window.previewHtmlArtifact = function(btn) {
     });
 
     async function startCheckout(plan) {
+      if (plan !== "plus" && plan !== "premium") return;
       const form = new FormData(); form.append("plan", plan);
       const res = await fetch("/create-checkout", { method: "POST", headers: authHeaders(), body: form });
       const data = await res.json();
@@ -2019,38 +1978,14 @@ window.previewHtmlArtifact = function(btn) {
     }
     btnPlus.addEventListener("click", () => startCheckout("plus"));
     btnPremium.addEventListener("click", () => startCheckout("premium"));
-    btnPilot.addEventListener("click", () => startCheckout("pilot"));
-    btnCommander.addEventListener("click", () => startCheckout("commander"));
+    if (btnPilot) btnPilot.addEventListener("click", () => {});
+    if (btnCommander) btnCommander.addEventListener("click", () => {});
 
     let stripeEnabled = false;
-    const btnPlusStripe = document.getElementById("btn-plus-stripe"), btnPremiumStripe = document.getElementById("btn-premium-stripe"), stripeNote = document.getElementById("stripe-note");
-    const btnPilotStripe = document.getElementById("btn-pilot-stripe"), btnCommanderStripe = document.getElementById("btn-commander-stripe");
     function applyStripeUI() {
-      [btnPlusStripe, btnPremiumStripe, btnPilotStripe, btnCommanderStripe].forEach(b => { b.style.display = stripeEnabled ? "" : "none"; });
-      stripeNote.style.display = stripeEnabled ? "" : "none";
-      document.getElementById("plans-sub").textContent = stripeEnabled ? "Pay by card through Stripe (monthly, cancel anytime) or with Cash App (30 days). Upgrades are instant." : "30-day access · Instant automated upgrades via Cash App.";
-      const rank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[userPlan] || 0;
-      btnPlusStripe.disabled = rank >= 1;
-      btnPremiumStripe.disabled = rank >= 2;
-      btnPilotStripe.disabled = rank >= 3;
-      btnCommanderStripe.disabled = rank >= 4;
+      const sub = document.getElementById("plans-sub");
+      if (sub) sub.textContent = "30-day access. Plus and Premium are paid with Cash App.";
     }
-    async function startStripeCheckout(plan, btn) {
-      btn.disabled = true;
-      try {
-        const form = new FormData(); form.append("plan", plan);
-        const res = await fetch("/stripe/create-checkout-session", { method: "POST", headers: authHeaders(), body: form });
-        const data = await res.json();
-        if (data.url) { window.location.href = data.url; return; }
-        if (data.upgraded) { userPlan = data.plan; daysLeft = null; applyPlanUI(); plansModal.classList.remove("open"); setStatus("Upgraded to " + data.plan.toUpperCase(), "var(--green)"); return; }
-        alert(data.error || data.detail || "Could not start card checkout.");
-      } catch (e) { alert("Network error: " + e.message); }
-      btn.disabled = false;
-    }
-    btnPlusStripe.addEventListener("click", () => startStripeCheckout("plus", btnPlusStripe));
-    btnPremiumStripe.addEventListener("click", () => startStripeCheckout("premium", btnPremiumStripe));
-    btnPilotStripe.addEventListener("click", () => startStripeCheckout("pilot", btnPilotStripe));
-    btnCommanderStripe.addEventListener("click", () => startStripeCheckout("commander", btnCommanderStripe));
     (function handleStripeReturn() {
       const q = new URLSearchParams(location.search), st = q.get("stripe");
       if (!st) return;
@@ -2211,7 +2146,7 @@ window.previewHtmlArtifact = function(btn) {
       const body = last.querySelector(".body");
       if (!body || body.querySelector(".limit-upgrade")) return;
       const btn = document.createElement("button");
-      btn.type = "button"; btn.className = "limit-upgrade"; btn.textContent = "See Pilot and Commander";
+      btn.type = "button"; btn.className = "limit-upgrade"; btn.textContent = "See plans";
       btn.addEventListener("click", () => openPlansWithUpsell(text));
       body.appendChild(document.createElement("br"));
       body.appendChild(btn);
@@ -2498,22 +2433,20 @@ window.previewHtmlArtifact = function(btn) {
   </div>
   <script>
     (function () {
-      var UPDATES_VERSION = "2026-10-v1.2";
+      var UPDATES_VERSION = "2026-10-v1.2-ladder";
       var UPDATES_DATE = "Oct 2026";
       var UPDATES = [
-        ["Daedalus 1.2", "Early access on Premium; Plus has 1.1 and every plan has 1.0. It plans hard problems before answering. It builds a checklist of everything you asked, test-renders the simulations, games and pages it writes and repairs them if they break, and checks that every part of your question is answered."],
-        ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium is unlimited."],
+        ["Daedalus 1.2", "Premium includes 1.2. Plus has 1.1 and every plan has 1.0. 1.2 checks a list of everything you asked, verifies math, and test-renders simulations and pages, repairing what fails."],
+        ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium is unlimited and is the top public paid plan."],
         ["Policies and support", "New Terms, Privacy, Refund Policy and Contact pages, linked from the footer and the upgrade screen."],
         ["Polished chat", "A cleaner reading column, composer and code blocks, plus a better layout on phones."],
-        ["Connect Apps", "Premium members can connect apps such as GitHub, Notion, Linear and Hugging Face through MCP. Actions that send, create, change or delete ask you first."],
-        ["Card payments", "Pay for Plus or Premium with a card through Stripe. Cash App is still supported."],
+        ["Connect Apps", "Premium members can connect Hugging Face, DeepWiki, Context7 and Microsoft Learn. Other apps stay hidden until a live tool call succeeds. Actions that send, create, change or delete ask you first."],
         ["Refreshed interface", "Cleaner chat, sidebar, composer and app screens."],
         ["More reliable simulations", "Live previews scale to fit the screen, with clearer plots and labeled sliders."],
         ["Better math formatting", "Cleaner equations, subscripts and boxed results."],
         ["Accurate live prices", "Crypto and market prices show the exact time they were fetched."],
         ["Consistent identity", "Daedalus always introduces itself as Daedalus by AstroVectAI on every tier."]
       ];
-      if ({{ 'true' if stripe_enabled else 'false' }} === false) UPDATES = UPDATES.filter(function (u) { return u[0] !== "Card payments"; });
       var list = document.getElementById("ld-upd-list"), panel = document.getElementById("ld-updates-panel"), dot = document.getElementById("ld-upd-dot"), bar = document.getElementById("ld-updates-bar");
       document.getElementById("ld-upd-date").textContent = UPDATES_DATE;
       UPDATES.forEach(function (u) { var li = document.createElement("li"), t = document.createElement("strong"), d = document.createElement("span"); t.textContent = u[0]; d.textContent = u[1]; li.appendChild(t); li.appendChild(d); list.appendChild(li); });
@@ -2557,8 +2490,12 @@ window.previewHtmlArtifact = function(btn) {
         <h3 class="apps-h3">Available</h3>
         <div id="apps-grid" class="apps-grid"></div>
       </section>
+      <section id="apps-hidden-sec" style="display:none">
+        <h3 class="apps-h3">Not listed</h3>
+        <div id="apps-hidden" class="apps-grid"></div>
+      </section>
       <p id="apps-empty" class="apps-note" style="display:none">No apps match your search.</p>
-      <p class="apps-note">Servers that support OAuth open a sign-in window. Keys and tokens are stored encrypted on the server and are never shown again.</p>
+      <p class="apps-note">Listed apps were checked with a live tool call. Hidden apps stay off this list until that check succeeds. Tokens are stored encrypted and are never shown again. Daedalus does not ask for an API key.</p>
     </div>
     <div id="apps-sheet" class="apps-sheet" role="dialog" aria-modal="true">
       <div class="apps-sheet-card">
@@ -2662,7 +2599,7 @@ window.previewHtmlArtifact = function(btn) {
       const modal = document.getElementById("apps-modal"), grid = document.getElementById("apps-grid"), connGrid = document.getElementById("apps-connected");
       const msgEl = document.getElementById("apps-msg"), searchEl = document.getElementById("apps-search"), btn = document.getElementById("apps-btn");
       const sheet = document.getElementById("apps-sheet"), sheetBody = document.getElementById("apps-sheet-body"), sheetErr = document.getElementById("apps-sheet-err");
-      let state = { catalog: [], connections: [] }, loaded = false;
+      let state = { catalog: [], connections: [], unavailable: [] }, loaded = false;
       window.setMcpEnabled = function (on) { if (btn) btn.style.display = on ? (getComputedStyle(document.getElementById("plans-btn")).display || "inline-block") : "none"; };
       function say(t, ok) { msgEl.textContent = t || ""; msgEl.className = "apps-banner" + (t ? " show" : "") + (ok ? " ok" : ""); if (t && msgEl.scrollIntoView) msgEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -2724,7 +2661,26 @@ window.previewHtmlArtifact = function(btn) {
         document.getElementById("apps-connected-sec").style.display = conns.length ? "" : "none";
         document.getElementById("apps-connected-count").textContent = conns.length;
         grid.parentElement.style.display = avail.length ? "" : "none";
-        document.getElementById("apps-empty").style.display = list.length ? "none" : "";
+        const hiddenEl = document.getElementById("apps-hidden");
+        const hiddenSec = document.getElementById("apps-hidden-sec");
+        hiddenEl.innerHTML = "";
+        const hidden = (state.unavailable || []).filter(function (x) { return !q || (x.name + " " + (x.reason || "")).toLowerCase().includes(q); });
+        hidden.forEach(function (x) {
+          const t = el("div", "app-tile");
+          t.dataset.slug = x.slug;
+          const top = el("div", "app-top");
+          top.appendChild(logo(x));
+          const meta = el("div", "app-meta");
+          meta.appendChild(el("div", "app-name", x.name));
+          meta.appendChild(el("div", "app-desc", x.reason || "Not listed."));
+          meta.lastChild.title = x.reason || "";
+          top.appendChild(meta);
+          t.appendChild(top);
+          t.appendChild(el("div", "app-row")).appendChild(el("span", "pill", "Not listed"));
+          hiddenEl.appendChild(t);
+        });
+        hiddenSec.style.display = hidden.length ? "" : "none";
+        document.getElementById("apps-empty").style.display = (list.length || hidden.length) ? "none" : "";
       }
       function openSheet(item, sub) {
         const lg = document.getElementById("apps-sheet-logo"); lg.replaceWith(Object.assign(logo(item), { id: "apps-sheet-logo" }));
@@ -2770,21 +2726,21 @@ window.previewHtmlArtifact = function(btn) {
         };
         acts.appendChild(dis); acts.appendChild(ref); sheetBody.appendChild(acts);
       }
-      function openKey(item, reason, body) {
-        openSheet(item, "API key");
-        sheetBody.appendChild(el("div", "apps-help", reason || "Paste an API key or access token for this server."));
-        const tok = input("password", "Paste API key or token", "apps-key-input");
-        sheetBody.appendChild(field("API key or token", tok));
+      function openToken(item, reason, body) {
+        openSheet(item, body.label || "Personal access token");
+        sheetBody.appendChild(el("div", "apps-help", reason || "Paste a personal access token. This is not an API key signup."));
+        const tok = input("password", "Personal access token", "apps-key-input");
+        sheetBody.appendChild(field(body.label || "Personal access token", tok));
         const acts = el("div", "apps-actions");
         const cancel = el("button", "apps-btn", "Cancel"); cancel.type = "button"; cancel.onclick = closeSheet;
         const save = el("button", "apps-btn primary", "Connect"); save.type = "button";
         save.onclick = async function () {
-          if (!tok.value.trim()) { sheetErr.textContent = "Enter a key first."; return; }
+          if (!tok.value.trim()) { sheetErr.textContent = "Enter a token first."; return; }
           busy(save, true, "Connecting"); sheetErr.textContent = "";
           try {
             const d = await api("/mcp/connect", { method: "POST", json: Object.assign({}, body, { token: tok.value.trim() }) });
             if (d.connected) { closeSheet(); say(item.name + " connected.", true); await load(); return; }
-            sheetErr.textContent = d.reason || "That key did not work.";
+            sheetErr.textContent = d.reason || "That token did not work.";
           } catch (e) { sheetErr.textContent = e.message; }
           busy(save, false, "Connect");
         };
@@ -2795,7 +2751,7 @@ window.previewHtmlArtifact = function(btn) {
         const nm = input("text", "My server", "apps-custom-name"), url = input("url", "https://example.com/mcp", "apps-custom-url");
         const auth = document.createElement("select"); auth.id = "apps-custom-auth";
         [["auto", "None or OAuth (detected)"], ["bearer", "Bearer token"], ["header", "Custom header"]].forEach(function (o) { const op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; auth.appendChild(op); });
-        const hdr = input("text", "X-API-Key", "apps-custom-header"), tok = input("password", "Token", "apps-custom-token");
+        const hdr = input("text", "Authorization", "apps-custom-header"), tok = input("password", "Token", "apps-custom-token");
         const hdrF = field("Header name", hdr), tokF = field("Token", tok);
         sheetBody.appendChild(field("Name (optional)", nm)); sheetBody.appendChild(field("Server URL", url)); sheetBody.appendChild(field("Authentication", auth));
         sheetBody.appendChild(hdrF); sheetBody.appendChild(tokF);
@@ -2821,7 +2777,8 @@ window.previewHtmlArtifact = function(btn) {
           else if (d.authorize_url) {
             const w = window.open(d.authorize_url, "daedalus_mcp_oauth", "width=560,height=720");
             say(w ? "Finish signing in to " + item.name + " in the new window." : "Allow pop-ups to sign in to " + item.name + ".", !!w);
-          } else if (d.needs_key) { openKey(item, d.reason, body); }
+          } else if (d.needs_token) { openToken(item, d.reason, Object.assign({}, body, { label: d.label })); }
+          else if (d.needs_key) { say("Daedalus does not open an API key form for this server."); }
           else say("Could not connect to " + item.name + ": " + (d.error || d.detail || "the server sent an unexpected reply") + ".");
         } catch (e) { const em = e.name === "AbortError" ? "the server did not answer within 45 seconds" : (e.message || "unknown error"); say(/^Could not connect/.test(em) ? em : "Could not connect to " + item.name + ": " + em); }
         if (button) busy(button, false, "Connect");
