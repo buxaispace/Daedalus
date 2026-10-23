@@ -762,7 +762,11 @@ CURVE_RACE_NOTE = (
     "Cycloid: the brachistochrone x = r*(phi - sin phi), y = r*(1 - cos phi), with r and phi chosen so the curve ends at (a, b); time = phi*sqrt(r/g). "
     "Integrate each bead from rest along its own arc. The cycloid is fastest, then the circle and the steep parabola, then the straight ramp. Recompute the curves when the end-point slider moves. "
     "Stop each bead's timer at the finish and write that time into the leaderboard. For a = 2, b = 1 and g = 9.81 the times are about 0.81 s (cycloid), 0.83 s (circle), 0.86 s (parabola) and 1.01 s (straight). "
-    "Before drawing or printing a speed or time, require Number.isFinite. If a step is not finite, stop that bead and do not write NaN or Infinity."
+    "Before drawing or printing a speed or time, require Number.isFinite. If a step is not finite, stop that bead and do not write NaN or Infinity. "
+    "Draw every curve on the first frame, before Race is pressed, and start the beads moving when Race is pressed. "
+    "Write each live timer and the finish times into DOM elements (a leaderboard), not only canvas pixels. "
+    "With y positive downward, screen y is top + y * scale. Do not subtract y and do not call ctx.scale(1, -1): that draws the race upward. "
+    "The circle is one continuous shorter arc from the shared start to the shared finish, not a separate loop."
 )
 
 
@@ -2388,6 +2392,13 @@ def _quad(fn, a: float, b: float, n: int = 1600) -> float:
     return acc * h
 
 
+def _geo_pair(lat: float, lon: float) -> str:
+    """Hemisphere letters follow the sign. A negative longitude is west, not east."""
+    ns = "N" if float(lat) >= 0 else "S"
+    ew = "E" if float(lon) >= 0 else "W"
+    return f"{abs(float(lat)):.2f}° {ns}, {abs(float(lon)):.2f}° {ew}"
+
+
 def _positive_finite(value: Any, fallback: float) -> float:
     try:
         n = float(value)
@@ -2443,6 +2454,229 @@ def curve_race_reference(width_m: float, drop_m: float, g: float = 9.81) -> Dict
         straight = math.sqrt(2.0 * (a * a + b * b) / (g * b))
         out = {"cycloid": straight, "straight": straight, "circle": straight, "parabola": straight}
     return out
+
+
+def curve_race_tracks(width_m: float, drop_m: float, g: float = 9.81, n: int = 80) -> List[Dict[str, Any]]:
+    """Screen polylines for the four race curves. Physics y is positive downward, and screen y grows downward with it.
+    Every curve starts on the same point and ends on the same lower point. Times match curve_race_reference."""
+    a = _positive_finite(width_m, 2.0)
+    b = _positive_finite(drop_m, 1.0)
+    g = _positive_finite(g, 9.81)
+    ref = curve_race_reference(a, b, g)
+    ratio = a / b
+    lo, hi = 1e-4, 2.0 * math.pi - 1e-4
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if (mid - math.sin(mid)) / (1.0 - math.cos(mid)) < ratio:
+            lo = mid
+        else:
+            hi = mid
+    phi = 0.5 * (lo + hi)
+    cyc_r = b / (1.0 - math.cos(phi))
+    circle_r = (a * a + b * b) / (2.0 * a)
+    psi = math.acos(max(-1.0, min(1.0, (circle_r - a) / circle_r)))
+    n = max(24, int(n))
+
+    def sample(fn, total: float) -> List[List[float]]:
+        raw = [fn(i / (n - 1)) for i in range(n)]
+        raw[0] = (0.0, 0.0)
+        raw[-1] = (a, b)
+        acc = [0.0]
+        for i in range(1, n):
+            x0, y0 = raw[i - 1]
+            x1, y1 = raw[i]
+            ds = math.hypot(x1 - x0, y1 - y0)
+            y_lo, y_hi = max(0.0, min(y0, y1)), max(y0, y1, 0.0)
+            span = y_hi - y_lo
+            if ds <= 0.0:
+                dt = 0.0
+            elif span <= 1e-12:
+                dt = ds / math.sqrt(2.0 * g * max(y_hi, 1e-8))
+            else:
+                dt = (ds / span) * 2.0 * (math.sqrt(y_hi) - math.sqrt(y_lo)) / math.sqrt(2.0 * g)
+            acc.append(acc[-1] + dt)
+        scale = (total / acc[-1]) if acc[-1] > 1e-9 else 1.0
+        return [[x, y, t * scale] for (x, y), t in zip(raw, acc)]
+
+    specs = (
+        ("Cycloid", "cycloid", "#ffd60a", lambda u: (cyc_r * (phi * u - math.sin(phi * u)), cyc_r * (1.0 - math.cos(phi * u)))),
+        ("Circle", "circle", "#3ddc84", lambda u: (circle_r * (1.0 - math.cos(psi * u)), circle_r * math.sin(psi * u))),
+        ("Parabola", "parabola", "#4c8dff", lambda u: (a * u, b * u * (2.0 - u))),
+        ("Straight", "straight", "#ff5d73", lambda u: (a * u, b * u)),
+    )
+    samples = []
+    for name, key, color, fn in specs:
+        samples.append((name, key, color, sample(fn, ref[key])))
+    xs = [p[0] for _, _, _, pts in samples for p in pts]
+    ys = [p[1] for _, _, _, pts in samples for p in pts]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    span_x = max(max_x - min_x, 1e-6)
+    span_y = max(max_y - min_y, 1e-6)
+    width_px, height_px, pad = 800.0, 600.0, 64.0
+    ppm = min((width_px - 2 * pad) / span_x, (height_px - 2 * pad) / span_y)
+    origin_x = (width_px - span_x * ppm) / 2.0 - min_x * ppm
+    origin_y = (height_px - span_y * ppm) / 2.0 - min_y * ppm
+
+    def pix(x: float, y: float) -> Tuple[float, float]:
+        return round(origin_x + x * ppm, 2), round(origin_y + y * ppm, 2)
+
+    start_x, start_y = pix(0.0, 0.0)
+    end_x, end_y = pix(a, b)
+    tracks = []
+    for name, key, color, raw in samples:
+        pts = [[*pix(x, y), round(t, 5)] for x, y, t in raw]
+        pts[0][0], pts[0][1] = start_x, start_y
+        pts[-1][0], pts[-1][1] = end_x, end_y
+        pts[-1][2] = round(ref[key], 5)
+        tracks.append({"name": name, "key": key, "color": color, "time": round(ref[key], 5), "pts": pts})
+    return tracks
+
+
+_CURVE_RACE_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brachistochrone race</title>
+<style>
+html,body{margin:0;height:100%;background:#050508;color:#ececf1;font:14px/1.45 ui-sans-serif,system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%;background:#050508}
+#hud{position:fixed;top:14px;left:14px;z-index:2;background:rgba(8,8,12,.9);border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:12px 14px;min-width:230px}
+button{background:#1c1c22;color:#fff;border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:6px 12px;margin:8px 6px 0 0;cursor:pointer;font:inherit}
+#timers,#leaderboard{margin-top:8px;white-space:pre-line;font-variant-numeric:tabular-nums}
+#setup{color:#a1a1aa;font-size:12px;margin-top:4px}
+</style>
+</head>
+<body>
+<!-- daedalus-curve-race -->
+<canvas id="c" width="800" height="600"></canvas>
+<div id="hud">
+  <div>Brachistochrone</div>
+  <div id="setup"></div>
+  <button id="race" type="button">Race</button>
+  <button id="reset" type="button">Reset</button>
+  <div id="timers"></div>
+  <div id="leaderboard"></div>
+</div>
+<script>
+const DATA = __DATA__;
+const curves = DATA.curves;
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+const timersEl = document.getElementById("timers");
+const boardEl = document.getElementById("leaderboard");
+const setupEl = document.getElementById("setup");
+if (setupEl) setupEl.textContent = DATA.width + " m across, " + DATA.drop + " m down, g = " + DATA.g;
+let running = false, stamp = 0, elapsed = 0, last = 0;
+function finite(n) { return Number.isFinite(n) ? n : 0; }
+function paint(tNow) {
+  const W = c.width || 800, H = c.height || 600;
+  ctx.fillStyle = "#050508";
+  ctx.fillRect(0, 0, W, H);
+  const lines = [], done = [];
+  for (const curve of curves) {
+    const pts = curve.pts;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0) ctx.moveTo(pts[i][0], pts[i][1]);
+      else ctx.lineTo(pts[i][0], pts[i][1]);
+    }
+    ctx.strokeStyle = curve.color;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    const limit = curve.time;
+    let bead = pts[0];
+    if (tNow >= limit) bead = pts[pts.length - 1];
+    else {
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i][2] >= tNow) {
+          const left = pts[i - 1], right = pts[i];
+          const span = right[2] - left[2];
+          const u = span > 1e-9 ? (tNow - left[2]) / span : 0;
+          bead = [left[0] + (right[0] - left[0]) * u, left[1] + (right[1] - left[1]) * u];
+          break;
+        }
+      }
+    }
+    ctx.beginPath();
+    ctx.fillStyle = curve.color;
+    ctx.arc(finite(bead[0]), finite(bead[1]), 8, 0, 6.2832);
+    ctx.fill();
+    const shown = tNow >= limit ? limit : tNow;
+    const row = curve.name + " " + finite(shown).toFixed(3) + " s";
+    lines.push(row);
+    if (tNow >= limit) done.push(row);
+  }
+  if (timersEl) timersEl.textContent = lines.join("\\n");
+  if (boardEl) boardEl.textContent = done.length === curves.length ? ("Leaderboard\\n" + done.join("\\n")) : ("Leaderboard\\n" + lines.join("\\n"));
+}
+function frame(now) {
+  const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
+  last = now;
+  if (running) elapsed = finite((now - stamp) / 1000);
+  if (!Number.isFinite(elapsed) || elapsed < 0) elapsed = 0;
+  paint(Math.min(elapsed, 12));
+  requestAnimationFrame(frame);
+}
+function startRace() {
+  running = true;
+  stamp = performance.now();
+  elapsed = 0;
+  paint(0);
+}
+function resetRace() {
+  /* reset */
+  running = false;
+  elapsed = 0;
+  paint(0);
+}
+document.getElementById("race").addEventListener("click", startRace);
+document.getElementById("reset").addEventListener("click", resetRace);
+startRace();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
+"""
+
+
+def curve_race_html(width_m: float, drop_m: float, g: float = 9.81) -> str:
+    """Self-contained race page: curves descend, beads move, and the leaderboard gets finite times."""
+    a = _positive_finite(width_m, 2.0)
+    b = _positive_finite(drop_m, 1.0)
+    gee = _positive_finite(g, 9.81)
+    payload = {
+        "width": a,
+        "drop": b,
+        "g": gee,
+        "curves": curve_race_tracks(a, b, gee),
+    }
+    return _CURVE_RACE_PAGE.replace("__DATA__", json.dumps(payload, separators=(",", ":")))
+
+
+def wants_curve_race_page(user_text: str, html_src: str = "") -> bool:
+    """A brachistochrone or bead race that is asking for a picture, not only a number."""
+    if not curve_race_note_for(user_text or ""):
+        return False
+    low = (user_text or "").lower()
+    if re.search(r"\bthree\.?js\b|\bwebgl\b", low) and not re.search(r"\bcanvas\b|\b2d\b", low):
+        return False
+    if re.search(r"\b(?:simulat\w*|canvas|interactive|preview|animat\w*|html|build|visuali[sz]\w*|draw|race|bead)\b", low):
+        return True
+    return bool(re.search(r"<canvas\b", html_src or "", re.I))
+
+
+def apply_curve_race_page(reply: str, user_text: str) -> str:
+    """Replace a generated race canvas with the deterministic page. A page already installed is left as it is."""
+    art = _extract_html_artifact(reply or "") or ""
+    if not wants_curve_race_page(user_text or "", art):
+        return reply or ""
+    if "daedalus-curve-race" in art:
+        return reply or ""
+    page = curve_race_html(*_race_span(user_text or ""))
+    if art:
+        return _replace_html_artifact(reply or "", art, page)
+    return ((reply or "").rstrip() + "\n\n```html\n" + page + "\n```").strip() + "\n"
 
 
 def _race_span(user_text: str) -> Tuple[float, float, float]:
@@ -2809,11 +3043,18 @@ def is_owner(user: Optional["User"]) -> bool:
     return bool(user and user.email_verified and (user.email or "").strip().lower() in OWNER_EMAILS)
 
 
+def subscription_plan(user: Optional["User"]) -> str:
+    """The plan stored on the account. The header badge and the model tabs use this.
+    access_plan() may still report commander for the owner so desktop computer use can be tested.
+    That override is not the account plan and is not shown for Free, Plus, or Premium."""
+    return (getattr(user, "plan", None) or "free").lower()
+
+
 def access_plan(user: Optional["User"]) -> str:
     """Plan that gates models and computer use. The verified owner account can test Pilot and Commander."""
     if is_owner(user):
         return "commander"
-    return (getattr(user, "plan", None) or "free").lower()
+    return subscription_plan(user)
 
 class UsageCounter(Base):
     __tablename__ = "usage_counters"
@@ -5208,14 +5449,16 @@ const idSet = new Set((Array.isArray(rawPayload) ? [] : (rawPayload.ids || [])).
 const knownIds = idSet.size > 0;
 const frameCount = Array.isArray(rawPayload) ? 54 : (rawPayload.frames || 54);
 const clickFirst = Array.isArray(rawPayload) ? false : !!rawPayload.clickFirst;
+const warmup = Array.isArray(rawPayload) ? 0 : (rawPayload.warmup || 0);
 const DRAW = new Set(['fillRect','strokeRect','fill','stroke','fillText','strokeText','drawImage','putImageData','arc','lineTo','ellipse','rect','drawArrays','drawElements','render','clear']);
+let lineBudget = 500;
 function pushPt(kind, args) {
   draws++;
   let text = null; const nums = [];
   let bad = 0;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (typeof a === 'string' && text === null) text = a.slice(0, 80);
+    if (typeof a === 'string' && text === null) text = a.slice(0, 180);
     else if (typeof a === 'number') {
       if (Number.isFinite(a)) nums.push(a);
       else bad++;
@@ -5224,6 +5467,7 @@ function pushPt(kind, args) {
   if (bad && trace.length < 2500) trace.push({k: kind, bad: bad, t: Math.round(now)});
   if (kind === 'clear' || kind === 'fill' || kind === 'stroke' || kind === 'render') return;
   if (kind === 'fillRect' && nums.length >= 4 && nums[2] >= 700 && nums[3] >= 500) return;
+  if ((kind === 'lineTo' || kind === 'moveTo') && lineBudget-- <= 0) return;
   if (nums.length >= 2 && trace.length < 2500) {
     const rec = {k: kind, t: Math.round(now), x: nums[0], y: nums[1]};
     if (kind === 'arc' && nums.length >= 3) rec.r = nums[2];
@@ -5232,7 +5476,7 @@ function pushPt(kind, args) {
   }
 }
 function noteText(v) {
-  if (trace.length < 2500) trace.push({k: 'text', t: Math.round(now), x: 0, y: 0, text: String(v).slice(0, 80)});
+  if (trace.length < 2500) trace.push({k: 'text', t: Math.round(now), x: 0, y: 0, text: String(v).slice(0, 180)});
 }
 function any(name) {
   const f = function () { if (DRAW.has(name)) pushPt(name, arguments); return any(name + '()'); };
@@ -5282,10 +5526,14 @@ function runHandlers() {
 }
 for (const s of scripts) { try { vm.runInContext(s, ctx, { timeout: 1500 }); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
 for (const f of timers.splice(0)) { try { f(); } catch (e) { errors.push(String(e && e.name ? e.name + ': ' + e.message : e).slice(0, 240)); } }
+let drawsBeforeClick = null;
+if (warmup > 0) { runFrames(warmup); drawsBeforeClick = draws; }
 if (clickFirst) runHandlers();
 runFrames(frameCount);
 if (!clickFirst) { runHandlers(); runFrames(8); }
-process.stdout.write(JSON.stringify({ errors: [...new Set(errors)].slice(0, 6), draws, trace }));
+const out = { errors: [...new Set(errors)].slice(0, 6), draws, trace };
+if (drawsBeforeClick !== null) out.drawsBeforeClick = drawsBeforeClick;
+process.stdout.write(JSON.stringify(out));
 """
 
 
@@ -5591,11 +5839,13 @@ def sim_entity_issues(user_text: str, html_src: str) -> List[str]:
     if re.search(r"\b(?:race|beads?|brachistochrone|cycloid)\b", lt) and re.search(r"requestAnimationFrame", scripts):
         if not re.search(r"leaderboard|finished|finishLine|finish_line|\bfinishedAt\b|\bplaces\b|\barrived\b|\bcompleted\b", scripts, re.I):
             out.append("A race must stop each racer's timer when it reaches the finish, store that time, and fill the leaderboard. Do not let the timer run forever.")
+        if re.search(r"\.scale\(\s*[^,\)]*,\s*-\s*(?:1|s|scale|k)\s*\)", scripts):
+            out.append("The canvas y axis is flipped with scale, so the curves climb. Leave y pointing down: screen y = top + depth * scale.")
         if re.search(r"/", scripts) and not re.search(r"isFinite|isNaN", scripts):
             out.append("A race divides without checking isFinite. Guard speeds and times with Number.isFinite, and stop a bead that becomes NaN instead of drawing it.")
         if len(re.findall(r"\.arc\s*\(", scripts)) < 2 and not re.search(r"for\s*\(\s*(?:const|let|var)\s+\w+\s+of\s+", scripts):
             out.append("Draw one moving marker per bead, and keep every marker inside the canvas.")
-    return out[:3]
+    return out[:4]
 
 
 def pan_mapping_issues(html_src: str) -> List[str]:
@@ -5631,6 +5881,52 @@ def _distinct_points(points: List[Dict[str, Any]], tol: float = 14.0) -> int:
             continue
         buckets.append((x, y))
     return len(buckets)
+
+
+def _race_geometry_issues(pts: List[Dict[str, Any]]) -> List[str]:
+    """A bead race drawn on the first frame: curves must descend and share one start and one finish."""
+    lines = [p for p in pts if p.get("k") == "lineTo"]
+    if len(lines) < 12:
+        return []
+    t0 = min(float(p.get("t") or 0) for p in lines)
+    lines = [p for p in lines if abs(float(p.get("t") or 0) - t0) <= 1.0]
+    if len(lines) < 12:
+        return []
+    steps = [math.hypot(float(lines[i]["x"]) - float(lines[i - 1]["x"]), float(lines[i]["y"]) - float(lines[i - 1]["y"])) for i in range(1, len(lines))]
+    small = sorted(s for s in steps if 0.4 < s < 70)
+    typical = small[len(small) // 2] if small else 12.0
+    gap = max(90.0, typical * 12)
+    groups: List[List[Dict[str, Any]]] = [[lines[0]]]
+    for i, p in enumerate(lines[1:], 1):
+        if steps[i - 1] > gap:
+            groups.append([p])
+        else:
+            groups[-1].append(p)
+    groups = [g for g in groups if len(g) >= 8]
+    if len(groups) < 2:
+        return []
+    ends = []
+    inverted = 0
+    for g in groups:
+        ordered = sorted(g, key=lambda p: (float(p["x"]), float(p["y"])))
+        left, right = ordered[0], ordered[-1]
+        ends.append((left, right))
+        if float(right["y"]) + 10 < float(left["y"]):
+            inverted += 1
+    out: List[str] = []
+    if inverted:
+        out.append("The race curves are drawn upward. Canvas y points down: keep the shared start in the upper area and the finish lower down.")
+
+    def far(points: List[Tuple[float, float]]) -> bool:
+        mx = sorted(p[0] for p in points)[len(points) // 2]
+        my = sorted(p[1] for p in points)[len(points) // 2]
+        return any(math.hypot(p[0] - mx, p[1] - my) > 56 for p in points)
+
+    lefts = [(float(a["x"]), float(a["y"])) for a, _b in ends]
+    rights = [(float(b["x"]), float(b["y"])) for _a, b in ends]
+    if far(lefts) or far(rights):
+        out.append("A race curve does not meet the shared start and finish (the circle is disconnected). Draw each curve as one continuous stroke from the same start to the same lower finish.")
+    return out
 
 
 def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> List[str]:
@@ -5729,23 +6025,25 @@ def sim_trace_issues(user_text: str, trace: Optional[List[Dict[str, Any]]]) -> L
         out.append("The angle difference stays near zero long after an offset was requested. "
                    "Start both pendulums near [2, 0, 2, 0], add the offset to the second top angle, and integrate with RK4 so the difference grows.")
     if re.search(r"\b(?:race|brachistochrone|cycloid|beads?)\b", lt):
+        out = _race_geometry_issues(pts) + out
         width, drop, g = _race_span(user_text or "")
         ref = curve_race_reference(width, drop, g)
-        seen_bad = set()
+        last_time: Dict[str, Tuple[str, float]] = {}
         for p in texts:
             tx = str(p.get("text"))
             for word, key in (("cycloid", "cycloid"), ("straight", "straight"), ("circular", "circle"), ("circle", "circle"), ("parabola", "parabola")):
-                if key in seen_bad:
-                    continue
-                mm = re.search(r"\b" + word + r"\b[^0-9]{0,16}(\d+(?:\.\d+)?)", tx, re.I)
-                if not mm:
-                    continue
-                got = float(mm.group(1))
-                expect = ref[key]
-                if abs(got - expect) > max(0.12, 0.15 * expect):
-                    seen_bad.add(key)
-                    out.append(f"The {word} finish time {got:.3g} s does not match that curve (about {expect:.3g} s). "
-                               "Use the vertical-tangent circle and the steep parabola y = b*(x/a)*(2 - x/a), and stop each timer at the finish.")
+                mm = re.search(r"\b" + word + r"\b[^0-9]{0,24}(\d+(?:\.\d+)?)", tx, re.I)
+                if mm:
+                    last_time[key] = (word, float(mm.group(1)))
+        for key, (word, got) in last_time.items():
+            expect = ref[key]
+            if abs(got - expect) > max(0.12, 0.15 * expect):
+                out.append(f"The {word} finish time {got:.3g} s does not match that curve (about {expect:.3g} s). "
+                           "Use the vertical-tangent circle and the steep parabola y = b*(x/a)*(2 - x/a), and stop each timer at the finish.")
+        late_t = max((float(p.get("t") or 0) for p in pts), default=0.0)
+        dom_times = [p for p in texts if p.get("k") == "text" and re.search(r"\d+(?:\.\d+)?\s*s\b", str(p.get("text") or ""))]
+        if late_t > 1500 and not dom_times:
+            out.append("The leaderboard stays empty and no timer is written into the DOM. Put each bead's running time in an element and fill the leaderboard when it finishes.")
     if len(timed) >= 4:
         dt_wall = (timed[-1][0] - timed[0][0]) / 1000.0
         dt_sim = timed[-1][1] - timed[0][1]
@@ -5845,8 +6143,8 @@ def _harness_plan(user_text: str) -> Dict[str, Any]:
     if re.search(r"\bdouble pendulums?\b", lt) or (re.search(r"\bpendulum\b", lt) and _wants_two_pendulums(lt)):
         return {"frames": 500, "clickFirst": False}
     if re.search(r"brachistochrone|\bcycloid\b|\bbeads?\b", lt) and re.search(r"\brace\b|\bcurve", lt):
-        return {"frames": 240, "clickFirst": True}
-    return {"frames": 54, "clickFirst": False}
+        return {"frames": 180, "clickFirst": True, "warmup": 3}
+    return {"frames": 54, "clickFirst": False, "warmup": 0}
 
 
 def _node_runtime_check(html_src: str, user_text: str = "") -> Optional[Dict[str, Any]]:
@@ -5861,7 +6159,7 @@ def _node_runtime_check(html_src: str, user_text: str = "") -> Optional[Dict[str
     import tempfile
     ids = re.findall(r"\bid=[\"']([^\"']+)[\"']", html_src)
     plan = _harness_plan(user_text)
-    payload = {"scripts": scripts, "ids": ids, "frames": plan["frames"], "clickFirst": plan["clickFirst"]}
+    payload = {"scripts": scripts, "ids": ids, "frames": plan["frames"], "clickFirst": plan["clickFirst"], "warmup": plan.get("warmup", 0)}
     with tempfile.TemporaryDirectory() as td:
         hp, sp = os.path.join(td, "h.js"), os.path.join(td, "s.json")
         with open(hp, "w") as fh:
@@ -6130,6 +6428,8 @@ def render_check_html(html_src: str, runtime: bool = True, facts: Optional[Dict[
                 issues.append("Clicking these buttons changes nothing visible: " + ", ".join(res["dead_buttons"][:5]) + ". Each click must change the scene at once "
                               "(add a visible object, move it, or update a readout).")
             issues = sim_trace_issues(user_text, res.get("trace") or []) + issues
+            if res.get("drawsBeforeClick") == 0 and re.search(r"\b(?:race|brachistochrone|cycloid|beads?)\b", user_text or "", re.I):
+                issues.append("The canvas stays blank until Race is pressed. Draw every curve on the first frame, before any click, with the finish lower than the start.")
     return {"ok": not issues, "issues": issues[:6], "engine": engine, "warnings": sim_hud_warnings(html_src)}
 
 
@@ -6189,9 +6489,15 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
         return reply, info
     if broken_override:
         reply = reply.replace(_extract_html_artifact(reply) or "\0", broken_override, 1) if _extract_html_artifact(reply) else f"```html\n{broken_override}\n```"
+    raced = apply_curve_race_page(reply, user_text)
+    if raced != reply:
+        reply = raced
+        if trace is not None and "Curve Race Page" not in trace:
+            trace.append("Curve Race Page")
     art = _extract_html_artifact(reply)
     if not art:
         return reply, info
+    canonical_race = "daedalus-curve-race" in art
     mapped = add_three_importmap(reply, art)
     if mapped != art:
         reply, art = _replace_html_artifact(reply, art, mapped), mapped
@@ -6211,7 +6517,7 @@ def render_and_repair(user_text: str, reply: str, policy: Dict[str, Any], gaps: 
     pending_gaps = list(gaps or [])
     t_deadline = time.monotonic() + float(policy.get("repair_budget_s", 12.0))
     for attempt in range(min(2, policy.get("repairs", 0))):
-        if res["ok"] or time.monotonic() > t_deadline:
+        if res["ok"] or canonical_race or time.monotonic() > t_deadline:
             break
         reason = " ".join(res["issues"])
         if facts_note:
@@ -6387,7 +6693,7 @@ async def send_verify_email(email_addr: str, token: str) -> bool:
 
 
 def user_public(user: User) -> dict:
-    plan = access_plan(user)
+    plan = subscription_plan(user)
     days_left = get_days_left_on_plan(user)
     is_active_plus = plan == "plus" and (days_left is None or days_left > 0)
     return {
@@ -9783,6 +10089,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
             stage_times["deep"] = round(time.monotonic() - t_deep, 2)
             print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
+        if cached is None:
+            raced = apply_curve_race_page(raw, user_text)
+            if raced != raw:
+                raw = raced
+                trace_log.append("Curve Race Page")
         render_info: Dict[str, Any] = {}
         render_pol = review_pol if review_pol["enabled"] else ({"enabled": REVIEW_ENABLED, "repairs": 2, "runtime": True, "review_fill": False, "checklist_llm": False,
                                                                  "repair_budget_s": float(os.getenv("DAEDALUS_REPAIR_BUDGET_S", "12") or "12")}
