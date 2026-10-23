@@ -1674,8 +1674,9 @@ window.previewHtmlArtifact = function(btn) {
       [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"], [tabSol, "daedalus-sol", "Pilot"], [tabAstra, "daedalus-astra", "Commander"]].forEach(([btn, slug, label]) => {
         if (!btn) return;
         const locked = !allowed.includes(slug);
-        const publicTier = slug === "daedalus-sol" || slug === "daedalus-astra";
-        btn.style.display = publicTier && locked ? "none" : "";
+        const onPlan = (PLAN_MODELS[userPlan] || PLAN_MODELS.free).indexOf(slug) !== -1;
+        const agentTab = slug === "daedalus-sol" || slug === "daedalus-astra";
+        btn.style.display = agentTab && !onPlan ? "none" : "";
         btn.classList.toggle("locked", locked);
         btn.innerHTML = label + (locked ? " " + SVG_LOCK : "");
         const lockTitle = {
@@ -1727,7 +1728,9 @@ window.previewHtmlArtifact = function(btn) {
       const local = PLAN_MODELS[plan] || PLAN_MODELS.free;
       if (!serverAllowed || !serverAllowed.length) return local;
       // A stale server list from an older plan must not hide 1.1 or 1.2 after an upgrade.
-      return local.every(function (slug) { return serverAllowed.indexOf(slug) !== -1; }) ? serverAllowed : local;
+      // A longer list must not add Sol or Astra to Free, Plus, or Premium.
+      if (!local.every(function (slug) { return serverAllowed.indexOf(slug) !== -1; })) return local;
+      return local.filter(function (slug) { return serverAllowed.indexOf(slug) !== -1; });
     }
     function noteModelAccess(data) {
       if (data && Array.isArray(data.allowed_models) && data.allowed_models.length) serverAllowed = data.allowed_models;
@@ -1755,9 +1758,9 @@ window.previewHtmlArtifact = function(btn) {
     tabSol.addEventListener("click", () => pickModel("daedalus-sol"));
     tabAstra.addEventListener("click", () => pickModel("daedalus-astra"));
 
-    window.__daedalusSetPlan = function (plan) {
+    window.__daedalusSetPlan = function (plan, allowed) {
       userPlan = plan || "free";
-      serverAllowed = null;
+      serverAllowed = Array.isArray(allowed) ? allowed.slice() : null;
       try { localStorage.removeItem("daedalus_manual_choice"); } catch (e) {}
       applyPlanUI();
     };

@@ -11,6 +11,9 @@ class Account:
         self.email = email
         self.plan = plan
         self.email_verified = verified
+        self.display_name = "Ada"
+        self.birthday = None
+        self.plan_expires_at = None
 
 
 def check(name, ok):
@@ -35,6 +38,16 @@ def main_check():
     check("owner gets sol and astra", set(("daedalus-sol", "daedalus-astra")).issubset(main.allowed_models_for_plan(main.access_plan(owner))))
     check("owner can use the computer", main.computer_use_allowed(owner))
     check("premium account stays premium", main.access_plan(stranger) == "premium" and not main.computer_use_allowed(stranger))
+    owner_pub = main.user_public(owner)
+    check("owner badge stays on the stored premium plan", owner_pub["plan"] == "premium")
+    check("owner public models omit sol and astra", "daedalus-sol" not in owner_pub["allowed_models"] and "daedalus-astra" not in owner_pub["allowed_models"])
+    check("owner computer use still uses the commander gate", main.access_plan(owner) == "commander" and main.computer_use_allowed(owner))
+    pilot = Account("pilot@example.com", "pilot")
+    pilot_pub = main.user_public(pilot)
+    check("pilot badge and models include sol only", pilot_pub["plan"] == "pilot" and "daedalus-sol" in pilot_pub["allowed_models"] and "daedalus-astra" not in pilot_pub["allowed_models"])
+    commander = Account("cmdr@example.com", "commander")
+    commander_pub = main.user_public(commander)
+    check("commander badge and models include sol and astra", commander_pub["plan"] == "commander" and "daedalus-sol" in commander_pub["allowed_models"] and "daedalus-astra" in commander_pub["allowed_models"])
     check("pilot agent is sol", main.agent_slug_for_turn(Account("pilot@example.com", "pilot")) == "daedalus-sol")
     check("commander agent is astra", main.agent_slug_for_turn(Account("cmdr@example.com", "commander")) == "daedalus-astra")
 
