@@ -21,6 +21,12 @@ def test_ladder():
     check("gemma is not primary", not main.OPENROUTER_MODEL_12.startswith("google/gemma"))
     check("price ceiling is zero", main.OPENROUTER_PROVIDER["max_price"] == {"prompt": 0, "completion": 0})
     check("provider fallbacks off", main.OPENROUTER_PROVIDER["allow_fallbacks"] is False)
+    check("constant omits data_collection deny", main.OPENROUTER_PROVIDER.get("data_collection") != "deny" and "data_collection" not in main.OPENROUTER_PROVIDER)
+    for mid in (main.OPENROUTER_MODEL_12, main.OPENROUTER_MODEL_12_FALLBACK):
+        body = main.openrouter_12_body([{"role": "user", "content": "ping"}], 0.2, 64, "low", mid)
+        prov = body["provider"]
+        check("free 1.2 body omits data_collection deny for " + mid, prov.get("data_collection") != "deny" and "data_collection" not in prov)
+        check("free 1.2 body keeps the price ceiling for " + mid, prov["max_price"] == {"prompt": 0, "completion": 0} and prov["allow_fallbacks"] is False)
     check("token knob is large", main.OPENROUTER_12_MAX_TOKENS >= 8192)
     check("trivial budget stays short", main.premium_12_max_tokens(4000, "trivial") <= 800)
     check("standard budget uses the knob", main.premium_12_max_tokens(2000, "standard") == main.OPENROUTER_12_MAX_TOKENS)
@@ -66,6 +72,74 @@ def test_ladder():
         main._strict_groq_120b = saved_g
         main.call_openrouter = saved_o
         main.STRICT_RAISE.set(False)
+
+    test_openrouter_429_order()
+
+
+class _Resp:
+    def __init__(self, status, payload):
+        self.status_code = status
+        self._payload = payload
+        self.text = __import__("json").dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+def test_openrouter_429_order():
+    """Primary 429 still posts Gemma. Gemma 429 raises the busy message and does not call Groq."""
+    posts = []
+    mode = {"gemma": 429}
+    groq_calls = {"n": 0}
+
+    def fake_post(url, json=None, timeout=None, headers=None):
+        posts.append(json)
+        model = (json or {}).get("model")
+        if model == main.OPENROUTER_MODEL_12:
+            return _Resp(429, {"error": {"message": "temporarily rate-limited"}})
+        if model == main.OPENROUTER_MODEL_12_FALLBACK:
+            if mode["gemma"] == 429:
+                return _Resp(429, {"error": {"message": "google/gemma-4-31b-it:free is temporarily rate-limited upstream"}})
+            return _Resp(200, {"model": model, "choices": [{"message": {"content": "PONG"}, "finish_reason": "stop"}]})
+        raise SystemExit("unexpected model " + str(model))
+
+    def fake_groq(*_a, **_k):
+        groq_calls["n"] += 1
+        return "from-groq"
+
+    old_key = os.environ.get("OPENROUTER_API_KEY")
+    os.environ["OPENROUTER_API_KEY"] = "test-not-a-real-key"
+    saved_post, saved_groq = main.httpx.post, main._strict_groq_120b
+    main.httpx.post = fake_post
+    main._strict_groq_120b = fake_groq
+    main._OR_COOLDOWN_UNTIL.clear()
+    main.STRICT_RAISE.set(True)
+    try:
+        try:
+            main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+            raise SystemExit("FAIL both-429 should be busy")
+        except main.DaedalusBusy as exc:
+            check("both 429s use the busy message", str(exc) == main.BUSY_MESSAGE)
+        check("both 429s tried primary then gemma", [p["model"] for p in posts] == [main.OPENROUTER_MODEL_12, main.OPENROUTER_MODEL_12_FALLBACK])
+        check("posted bodies omit data_collection deny", all((p.get("provider") or {}).get("data_collection") != "deny" and "data_collection" not in (p.get("provider") or {}) for p in posts))
+        check("both 429s did not call groq", groq_calls["n"] == 0)
+        posts.clear()
+        main._OR_COOLDOWN_UNTIL.clear()
+        mode["gemma"] = 200
+        out = main._strict_call("1.2", [{"role": "user", "content": "ping"}], 0.2, 64, "low")
+        check("primary 429 falls through to gemma", out == "PONG" and [p["model"] for p in posts] == [main.OPENROUTER_MODEL_12, main.OPENROUTER_MODEL_12_FALLBACK])
+        check("gemma success did not call groq", groq_calls["n"] == 0)
+        cooled = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=main.OPENROUTER_MODEL_12)
+        check("a cooling primary is skipped", cooled is None and [p["model"] for p in posts] == [main.OPENROUTER_MODEL_12, main.OPENROUTER_MODEL_12_FALLBACK])
+    finally:
+        main.httpx.post = saved_post
+        main._strict_groq_120b = saved_groq
+        main.STRICT_RAISE.set(False)
+        main._OR_COOLDOWN_UNTIL.clear()
+        if old_key is None:
+            os.environ.pop("OPENROUTER_API_KEY", None)
+        else:
+            os.environ["OPENROUTER_API_KEY"] = old_key
 
 
 def test_live():
@@ -156,6 +230,46 @@ def test_engine():
         check("webgl may call playwright", calls == ["pw"])
     finally:
         main._playwright_runtime_check = saved
+    test_node_nan_race()
+
+
+def test_node_nan_race():
+    """Run a brachistochrone page that integrates to NaN through the node harness."""
+    if not main.shutil.which("node"):
+        print("SKIP node nan race (node not installed)")
+        return
+    finite = """<canvas id="c" width="800" height="600"></canvas><script>
+const c = document.getElementById("c"); const ctx = c.getContext("2d");
+let x = 40;
+function frame(){
+  x += 4;
+  ctx.beginPath(); ctx.arc(x, 180, 8, 0, 6.28); ctx.fill();
+  ctx.fillText("bead 0.81 s", 24, 40);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>"""
+    nan_page = """<canvas id="c" width="800" height="600"></canvas><script>
+const c = document.getElementById("c"); const ctx = c.getContext("2d");
+let x = 40;
+function frame(){
+  x = Math.sqrt(-1);
+  ctx.beginPath(); ctx.arc(x, 220, 8, 0, 6.28); ctx.fill();
+  ctx.fillText(String(x) + " s", 24, 40);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>"""
+    ok = main._node_runtime_check(finite, "brachistochrone bead race")
+    bad = main._node_runtime_check(nan_page, "brachistochrone bead race")
+    check("node ran the finite race", ok is not None and ok.get("engine") == "node", str(ok)[:240])
+    check("node ran the nan race", bad is not None and bad.get("engine") == "node", str(bad)[:240])
+    finite_issues = main.sim_trace_issues("brachistochrone bead race", (ok or {}).get("trace") or [])
+    nan_issues = main.sim_trace_issues("brachistochrone bead race", (bad or {}).get("trace") or [])
+    check("finite node trace is not a NaN failure", not any("non-finite" in s or "NaN" in s for s in finite_issues), str(finite_issues)[:300])
+    check("nan node trace fails", any("non-finite" in s or "NaN" in s for s in nan_issues), str(nan_issues)[:300])
+    rendered = main.render_check_html(nan_page, user_text="brachistochrone bead race")
+    check("nan race fails the render check on node", rendered.get("engine") == "node" and not rendered.get("ok"), str(rendered.get("issues"))[:300])
 
 
 if __name__ == "__main__":

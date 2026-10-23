@@ -263,8 +263,11 @@ def _parse_or_max_tokens() -> int:
 OPENROUTER_12_MAX_TOKENS = _parse_or_max_tokens()
 OPENROUTER_12_REASONING = (os.getenv("OPENROUTER_12_REASONING", "medium") or "medium").strip().lower()
 # Price ceiling is zero and fallbacks are off, so a :free id cannot be silently moved onto a paid host.
-OPENROUTER_PROVIDER = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False, "data_collection": "deny"}
-_OR_COOLDOWN_UNTIL = [0.0]
+# data_collection is omitted. Sending "deny" makes OpenRouter 404 free models that train on prompts
+# ("No endpoints found matching your data policy (Free model training)"). Paid Sol and Astra calls
+# keep their own provider dict.
+OPENROUTER_PROVIDER = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
+_OR_COOLDOWN_UNTIL: Dict[str, float] = {}
 HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_primary", default=False)
 # 1.1 answers only from Groq gpt-oss-120b. 1.2 answers only from the two free OpenRouter models above.
 # Neither tier may answer the user from gpt-oss-20b or from any other model.
@@ -1456,23 +1459,69 @@ def join_continuation(out: str, cont: str) -> str:
     return out + c
 
 
-def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
-    """One free OpenRouter completion. None when the key is missing, the call errors, is rate-limited, or the answer is cut off."""
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    model_id = (model or OPENROUTER_MODEL_12).strip()
-    if not key or not model_id or time.monotonic() < _OR_COOLDOWN_UNTIL[0]:
-        return None
+def _openrouter_busy(status: int, body_text: str) -> bool:
+    """Rate limit or a down provider on this one model. The next free 1.2 model is still called."""
+    if status == 429:
+        return True
+    if status == 200:
+        return False
+    if status in (408, 502, 503, 504, 529):
+        return True
+    low = (body_text or "").lower()
+    return any(s in low for s in ("rate-limited", "rate limited", "rate_limit", "overloaded", "provider busy", "temporarily unavailable"))
+
+
+def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
+    """Provider object for a user-visible 1.2 completion.
+
+    The price ceiling stays at zero and provider fallbacks stay off. data_collection is omitted on every
+    1.2 body. OpenRouter returns 404 for a :free id such as nvidia/nemotron-3-ultra-550b-a55b:free when the
+    field is deny ("No endpoints found matching your data policy (Free model training)").
+    Omitting the field is the confirmed working request. Sending allow also works for a :free id;
+    deny does not. This function never sends either value.
+    """
+    free = (model_id or "").strip().lower().endswith(":free")
+    provider: Dict[str, Any] = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
+    if free:
+        return provider
+    return provider
+
+
+def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model_id: str) -> Dict[str, Any]:
+    """JSON body for one free 1.2 completion. The provider object never contains data_collection deny."""
     budget = min(max(int(max_tokens or 1), 1), OPENROUTER_12_MAX_TOKENS)
-    body: Dict[str, Any] = {"model": model_id, "messages": merge_system_messages(messages), "temperature": temperature,
-                            "max_tokens": budget, "provider": OPENROUTER_PROVIDER}
+    body: Dict[str, Any] = {
+        "model": model_id,
+        "messages": merge_system_messages(messages),
+        "temperature": temperature,
+        "max_tokens": budget,
+        "provider": openrouter_12_provider(model_id),
+    }
     if reasoning_effort in ("low", "medium", "high"):
         body["reasoning"] = {"effort": reasoning_effort, "exclude": True}
+    return body
+
+
+def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
+    """One free OpenRouter completion. None when the key is missing, the call errors, this model is rate-limited, or the answer is cut off.
+
+    A 429 cools down only that model id. The caller still tries the next free 1.2 model.
+    """
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    model_id = (model or OPENROUTER_MODEL_12).strip()
+    if not key or not model_id or time.monotonic() < _OR_COOLDOWN_UNTIL.get(model_id, 0.0):
+        return None
+    body = openrouter_12_body(messages, temperature, max_tokens, reasoning_effort, model_id)
     try:
         r = httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(90.0, connect=5.0),
                        headers={"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"})
-        if r.status_code == 429:
-            _OR_COOLDOWN_UNTIL[0] = time.monotonic() + 20.0
-            print(f"[openrouter] 429 on {model_id}", flush=True)
+        try:
+            err_text = r.text or ""
+        except Exception:
+            err_text = ""
+        if _openrouter_busy(r.status_code, err_text):
+            _OR_COOLDOWN_UNTIL[model_id] = time.monotonic() + 20.0
+            print(f"[openrouter] busy {r.status_code} on {model_id}", flush=True)
             return None
         if r.status_code != 200:
             print(f"[openrouter] status {r.status_code} on {model_id}", flush=True)
