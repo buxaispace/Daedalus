@@ -99,33 +99,24 @@ def main_check():
 
         main.RESEND_API_KEY = "re_test"
         main.APP_URL = "https://astrovect.online"
+        sent = {"n": 0}
 
         async def fake_send(email_addr, email_token):
+            sent["n"] += 1
             return True
 
         main.send_verify_email = fake_send
-        pending_ip = {"X-Forwarded-For": "203.0.113.60"}
-        pending = client.post("/register", data={"email": "newperson@gmail.com", "password": "secret12", "display_name": "New"}, headers=pending_ip)
-        pending_body = pending.json()
-        check("verified delivery does not open a session", pending.status_code == 200 and pending_body.get("pending") is True and "token" not in pending_body, str(pending_body)[:240])
-        db = main.SessionLocal()
-        try:
-            user_count = db.query(main.User).filter(main.User.email == "newperson@gmail.com").count()
-            row = db.execute(main.text("SELECT verify_token FROM pending_signups WHERE email = :email"), {"email": "newperson@gmail.com"}).first()
-        finally:
-            db.close()
-        check("no user row until the link is opened", user_count == 0 and row and row[0])
-        opened = client.get("/verify-email", params={"token": row[0]})
-        check("verify link creates the account", opened.status_code == 200 and "verified" in opened.text.lower())
+        created = client.post("/register", data={"email": "newperson@gmail.com", "password": "secret12", "display_name": "New"}, headers={"X-Forwarded-For": "203.0.113.60"})
+        created_body = created.json()
+        check("signup still opens a session when email delivery is on", created.status_code == 200 and created_body.get("token") and created_body.get("needs_verification") is True, str(created_body)[:240])
+        check("verification email is still sent", sent["n"] == 1 and created_body.get("email_sent") is True)
         after = client.post("/login", data={"email": "newperson@gmail.com", "password": "secret12"})
-        check("verified person can sign in", after.status_code == 200 and after.json().get("email_verified") is True)
+        check("new account can sign in immediately", after.status_code == 200 and after.json().get("token"))
 
         os.environ["TURNSTILE_SITE_KEY"] = "site-key"
         os.environ["TURNSTILE_SECRET_KEY"] = "secret-key"
-        gated = client.get("/")
-        check("turnstile script appears once keys are set", "challenges.cloudflare.com/turnstile" in gated.text and "site-key" in gated.text)
         missing = client.post("/register", data={"email": "another@gmail.com", "password": "secret12", "display_name": "Ann"}, headers={"X-Forwarded-For": "203.0.113.70"})
-        check("missing turnstile token is rejected", missing.status_code == 400 and missing.json().get("error") == main.signup_guard.TURNSTILE_MESSAGE)
+        check("signup does not wait on turnstile", missing.status_code == 200 and missing.json().get("token"))
 
 
 if __name__ == "__main__":
