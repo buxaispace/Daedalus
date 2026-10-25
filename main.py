@@ -47,6 +47,7 @@ from sqlalchemy import (
     create_engine, Column, Integer, String, Text, DateTime, Date, Boolean, ForeignKey, text, UniqueConstraint,
 )
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
+import signup_guard
 
 app = FastAPI(title="Daedalus")
 
@@ -3288,10 +3289,14 @@ class ContactMessage(Base):
 
 @app.on_event("startup")
 def on_startup():
+    if not signup_guard.turnstile_configured():
+        state = "one of TURNSTILE_SITE_KEY or TURNSTILE_SECRET_KEY is missing" if signup_guard.turnstile_partial() else "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are not set"
+        print(f"[signup] {state}; bot check is off and database rate limits are the flood protection.", flush=True)
     if not engine:
         return
     try:
         Base.metadata.create_all(bind=engine)
+        signup_guard.ensure_schema(engine)
         with engine.connect() as conn:
             migrations = [
                 ("users", "memory", "TEXT"),
@@ -3307,6 +3312,13 @@ def on_startup():
                     conn.commit()
                 except Exception:
                     conn.rollback()
+        if SessionLocal:
+            db = SessionLocal()
+            try:
+                signup_guard.purge_expired_rows(db)
+                purge_stale_unverified_users(db)
+            finally:
+                db.close()
     except Exception:
         pass
 
@@ -9073,7 +9085,7 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "contact@astrovect.online").strip()
-LEGAL_UPDATED = "October 20, 2026"
+LEGAL_UPDATED = "October 25, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9166,7 +9178,8 @@ def _legal_privacy() -> str:
 <li><strong>Usage counts:</strong> how many messages you have used in the current day or week, so plan limits work.</li>
 <li><strong>Payment records:</strong> your plan, its expiry date, Stripe customer and subscription IDs, and Cash App payment codes.</li>
 <li><strong>Connected apps:</strong> the servers you connect and their access credentials, stored encrypted.</li>
-<li><strong>Contact messages:</strong> anything you send us through the contact form.</li></ul>
+<li><strong>Contact messages:</strong> anything you send us through the contact form.</li>
+<li><strong>Signup protection:</strong> a short-lived count of account-creation attempts, stored as a hash of the network address rather than the address itself. The counts expire within a day. When the signup check is enabled, Cloudflare Turnstile also runs on the create-account form.</li></ul>
 <h2>Payments</h2>
 <p>Card payments are handled entirely by Stripe and Cash App payments by Cash App. <strong>We never see or store your card number.</strong> We only receive confirmation that a payment succeeded, plus the IDs needed to manage your subscription.</p>
 <h2>Who we share data with</h2>
@@ -9175,6 +9188,7 @@ def _legal_privacy() -> str:
 <li><strong>Stripe</strong> and <strong>Cash App</strong>, for payments.</li>
 <li><strong>Render</strong>, which hosts the website and database.</li>
 <li><strong>Email delivery</strong>, used to send verification emails.</li>
+<li><strong>Cloudflare</strong>, only when the signup check is enabled. It receives the check token and network address to tell a person from an automated signup.</li>
 <li><strong>Web sources</strong> such as search and data APIs, which receive search queries (not your account details) when Daedalus looks something up.</li>
 <li><strong>Apps you connect</strong> through Connect Apps, which receive the requests you approve.</li></ul>
 <p><strong>We do not sell your personal data</strong> and do not use it for advertising.</p>
@@ -9314,29 +9328,129 @@ async def home(request: Request):
         "pilot_completion_cap": f"{AGENT_PLAN_CONFIG['pilot']['daily_completion_tokens']:,}",
         "commander_prompt_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_prompt_tokens']:,}",
         "commander_completion_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_completion_tokens']:,}",
+        "turnstile_site_key": signup_guard.site_key_for_page(),
     })
 
 
-@app.post("/register")
-async def register(email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), db: Session = Depends(get_db)):
+_LAST_SIGNUP_PURGE = 0.0
+
+
+def purge_stale_unverified_users(db: Session) -> int:
+    """Delete abandoned unverified accounts. Paid, billing, owner, and anyone
+    who already has a chat message are left alone."""
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=signup_guard.ttl_hours())
+    rows = (
+        db.query(User)
+        .filter(User.email_verified.is_(False), User.created_at.isnot(None), User.created_at < cutoff)
+        .limit(200)
+        .all()
+    )
+    removed = 0
+    for user in rows:
+        if (user.email or "").strip().lower() in OWNER_EMAILS:
+            continue
+        if (user.plan or "free").lower() != "free":
+            continue
+        if user.plan_expires_at or user.stripe_customer_id or user.stripe_subscription_id or user.payment_code or user.pending_plan:
+            continue
+        has_message = (
+            db.query(Message.id)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .filter(Conversation.user_id == user.id)
+            .first()
+        )
+        if has_message:
+            continue
+        db.query(UsageCounter).filter(UsageCounter.user_id == user.id).delete(synchronize_session=False)
+        db.query(McpConnection).filter(McpConnection.user_id == user.id).delete(synchronize_session=False)
+        db.delete(user)
+        removed += 1
+    if removed:
+        db.commit()
+    return removed
+
+
+def maybe_purge_signups(db: Session) -> None:
+    global _LAST_SIGNUP_PURGE
+    now = time.monotonic()
+    if now - _LAST_SIGNUP_PURGE < 60.0:
+        return
+    _LAST_SIGNUP_PURGE = now
     try:
-        email, name = email.strip().lower(), display_name.strip()
-        if not email or "@" not in email or len(password) < 6 or not name:
+        signup_guard.purge_expired_rows(db)
+        purge_stale_unverified_users(db)
+    except Exception:
+        db.rollback()
+
+
+def _verify_html(ok: bool, message: str) -> HTMLResponse:
+    color = "#86efac" if ok else "#fca5a5"
+    title = "Email verified" if ok else "Link not valid"
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+.card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
+<body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p><p><a href="/">Back to Daedalus</a></p></div></body></html>"""
+    return HTMLResponse(page, status_code=200 if ok else 400)
+
+
+def _signup_limited(message: str) -> JSONResponse:
+    return JSONResponse({"error": message, "rate_limited": True}, status_code=429)
+
+
+@app.post("/register")
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), website: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
+    try:
+        email_n = signup_guard.normalize_email(email)
+        name = (display_name or "").strip()
+        if not email_n or len(password) < 6 or not name or len(name) > 100:
             return JSONResponse({"error": "Invalid registration details"}, status_code=400)
-        if db.query(User).filter(User.email == email).first():
-            return JSONResponse({"error": "Email already registered"}, status_code=400)
         bday = parse_birthday(birthday)
         if birthday and str(birthday).strip() and bday is None:
             return JSONResponse({"error": "Invalid birthday date format"}, status_code=400)
-        auto_v = not (RESEND_API_KEY and APP_URL)
-        tok = None if auto_v else secrets.token_urlsafe(32)
-        user = User(email=email, password_hash=hash_password(password), display_name=name, birthday=bday, plan="free", email_verified=auto_v, verify_token=tok)
-        db.add(user); db.commit(); db.refresh(user)
-        conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
-        db.add(conv); db.commit(); db.refresh(conv)
-        email_sent = await send_verify_email(email, tok) if not auto_v and tok else False
-        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
+        ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
+        ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
+        if signup_guard.admission_cached(ip_hash):
+            return _signup_limited(signup_guard.RATE_LIMIT_MESSAGE)
+        decision = signup_guard.consume_signup(db, ip_hash)
+        db.commit()
+        if decision.blocked:
+            signup_guard.remember_admission_block(ip_hash, decision.scope)
+            print(f"[signup] rate limited ({decision.scope})", flush=True)
+            return _signup_limited(decision.message)
+        if (website or "").strip():
+            print("[signup] blocked honeypot", flush=True)
+            return JSONResponse({"error": "Could not create that account. Please try again."}, status_code=400)
+        reason = signup_guard.signup_block_reason(email_n, name)
+        if reason:
+            print(f"[signup] blocked {reason}", flush=True)
+            return JSONResponse({"error": signup_guard.message_for(reason)}, status_code=400)
+        turnstile = await signup_guard.verify_turnstile(cf_turnstile_response or "", ip)
+        if not signup_guard.turnstile_allows(turnstile):
+            print("[signup] blocked turnstile", flush=True)
+            return JSONResponse({"error": signup_guard.TURNSTILE_MESSAGE}, status_code=400)
+        if db.query(User).filter(User.email == email_n).first():
+            return JSONResponse({"error": "Email already registered"}, status_code=400)
+        maybe_purge_signups(db)
+        password_hash = hash_password(password)
+        if not (RESEND_API_KEY and APP_URL):
+            user = User(email=email_n, password_hash=password_hash, display_name=name[:100], birthday=bday, plan="free", email_verified=True, verify_token=None)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+            db.add(conv)
+            db.commit()
+            db.refresh(conv)
+            return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": False, "email_sent": False})
+        token = secrets.token_urlsafe(32)
+        signup_guard.upsert_pending(db, email_n, password_hash, name[:100], bday.isoformat() if bday else None, token)
+        db.commit()
+        email_sent = await send_verify_email(email_n, token)
+        return JSONResponse({"ok": True, "pending": True, "needs_verification": True, "email_sent": email_sent, "email": email_n})
     except Exception as e:
+        db.rollback()
+        if "unique" in str(e).lower() or "duplicate" in str(e).lower():
+            return JSONResponse({"error": "Email already registered"}, status_code=400)
         return JSONResponse({"error": f"Registration error: {str(e)}"}, status_code=500)
 
 
@@ -9358,11 +9472,57 @@ async def login(email: str = Form(...), password: str = Form(...), db: Session =
 
 @app.get("/verify-email")
 async def verify_email(token: str, db: Session = Depends(get_db)):
+    token = (token or "").strip()
+    if not token or len(token) > 200:
+        return _verify_html(False, "That link is invalid or has expired.")
     user = db.query(User).filter(User.verify_token == token).first()
-    if not user:
-        return HTMLResponse("<h2>Invalid or expired link</h2><p><a href='/'>Back to Daedalus</a></p>", status_code=400)
-    user.email_verified = True; user.verify_token = None; db.commit()
-    return HTMLResponse("<h2>Email verified</h2><p><a href='/'>Open Daedalus</a></p>")
+    if user:
+        user.email_verified = True
+        user.verify_token = None
+        db.commit()
+        return _verify_html(True, "Your email is verified. You can sign in.")
+    pending = signup_guard.get_pending_by_token(db, token)
+    if not pending or not signup_guard.pending_is_fresh(pending):
+        if pending:
+            signup_guard.delete_pending_token(db, token)
+            db.commit()
+        return _verify_html(False, "That link is invalid or has expired.")
+    email_n = str(pending["email"] or "")
+    existing = db.query(User).filter(User.email == email_n).first()
+    if existing:
+        signup_guard.delete_pending_email(db, email_n)
+        db.commit()
+        if existing.email_verified:
+            return _verify_html(True, "This email is already verified. You can sign in.")
+        return _verify_html(True, "An account for this email already exists. Sign in and resend the verification email.")
+    created = User(
+        email=email_n,
+        password_hash=pending["password_hash"],
+        display_name=(pending.get("display_name") or "Friend")[:100] or "Friend",
+        birthday=parse_birthday(pending.get("birthday")),
+        plan="free",
+        email_verified=True,
+        verify_token=None,
+    )
+    try:
+        db.add(created)
+        db.commit()
+        db.refresh(created)
+    except Exception:
+        db.rollback()
+        return _verify_html(False, "We could not finish creating the account. Please sign up again.")
+    try:
+        db.add(Conversation(user_id=created.id, title="New chat", chat_memory=None))
+        signup_guard.delete_pending_email(db, email_n)
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            signup_guard.delete_pending_email(db, email_n)
+            db.commit()
+        except Exception:
+            db.rollback()
+    return _verify_html(True, "Your email is verified. You can sign in.")
 
 
 @app.post("/resend-verification")
@@ -9391,7 +9551,11 @@ async def usage(user: User = Depends(get_current_user), db: Session = Depends(ge
 
 @app.post("/update-profile")
 async def update_profile(display_name: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    user.display_name = display_name.strip()[:100] or "Friend"; db.commit()
+    name = (display_name or "").strip()[:100]
+    if name and signup_guard.identity_has_blocked_language(name):
+        return JSONResponse({"error": signup_guard.NAME_MESSAGE}, status_code=400)
+    user.display_name = name or "Friend"
+    db.commit()
     return JSONResponse(user_public(user))
 
 

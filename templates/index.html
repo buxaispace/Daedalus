@@ -67,6 +67,13 @@
       background: rgba(248,113,113,0.1); border: 1px solid rgba(248,113,113,0.3); color: var(--danger);
       font-size: 0.84rem; padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; display: none; text-align: left;
     }
+    .auth-note {
+      background: rgba(52,211,153,0.1); border: 1px solid rgba(52,211,153,0.35); color: var(--green);
+      font-size: 0.84rem; padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; display: none; text-align: left;
+    }
+    .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+    #turnstile-slot { display: none; margin: 2px 0 12px; justify-content: center; }
+    #turnstile-slot.visible { display: flex; min-height: 65px; }
     .reg-only { display: none; }
 
     #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; }
@@ -731,7 +738,9 @@
       <h1>Daedalus</h1>
       <p class="sub" id="auth-sub">Sign in to continue</p>
       <div class="auth-error" id="auth-error"></div>
+      <div class="auth-note" id="auth-note"></div>
       <form id="auth-form" onsubmit="return false;">
+        <input class="hp" tabindex="-1" autocomplete="off" id="auth-hp" name="website" aria-hidden="true" />
         <div class="reg-only" id="name-field">
           <label for="auth-name">What should Daedalus call you?</label>
           <input type="text" id="auth-name" maxlength="100" placeholder="Your name" />
@@ -744,6 +753,7 @@
           <label for="auth-birthday">Birthday <span class="optional">(optional)</span></label>
           <input type="date" id="auth-birthday" />
         </div>
+        <div id="turnstile-slot"></div>
         <button type="button" class="btn-primary" id="auth-submit">Continue</button>
       </form>
       <div class="auth-toggle"><span id="toggle-text">No account?</span><a id="toggle-link">Create one</a></div>
@@ -892,6 +902,10 @@
     </div>
   </div>
 
+  <script>window.onTurnstileLoad = function () { if (window.mountTurnstile) window.mountTurnstile(); };</script>
+  {% if turnstile_site_key|default('', true) %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad&render=explicit" async></script>
+  {% endif %}
   <script>
     const SVG_LOCK = '<svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
     const SVG_COPY = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
@@ -1578,7 +1592,7 @@ window.previewHtmlArtifact = function(btn) {
     const authForm = document.getElementById("auth-form"), authName = document.getElementById("auth-name");
     const authEmail = document.getElementById("auth-email"), authPassword = document.getElementById("auth-password");
     const authBirthday = document.getElementById("auth-birthday"), authSubmit = document.getElementById("auth-submit");
-    const authError = document.getElementById("auth-error"), authSub = document.getElementById("auth-sub");
+    const authError = document.getElementById("auth-error"), authNote = document.getElementById("auth-note"), authSub = document.getElementById("auth-sub");
     const toggleText = document.getElementById("toggle-text"), toggleLink = document.getElementById("toggle-link");
     const nameField = document.getElementById("name-field"), bdayField = document.getElementById("bday-field");
     const logoutBtn = document.getElementById("logout-btn"), userLabel = document.getElementById("user-label");
@@ -1613,8 +1627,22 @@ window.previewHtmlArtifact = function(btn) {
     function setToken(t) { localStorage.setItem("nebula_token", t); }
     function clearToken() { ["nebula_token","nebula_email","nebula_name","nebula_conv"].forEach(k => localStorage.removeItem(k)); }
     function authHeaders() { const t = getToken(); return t ? { Authorization: "Bearer " + t } : {}; }
-    function showError(msg) { authError.textContent = msg; authError.style.display = "block"; }
-    function hideError() { authError.style.display = "none"; }
+    const TURNSTILE_SITE_KEY = {{ turnstile_site_key|default('', true)|tojson }};
+    let turnstileWidget = null;
+    function showError(msg) { authNote.style.display = "none"; authError.textContent = msg; authError.style.display = "block"; }
+    function showNote(msg) { authError.style.display = "none"; authNote.textContent = msg; authNote.style.display = "block"; }
+    function hideError() { authError.style.display = "none"; authNote.style.display = "none"; }
+    function mountTurnstile() {
+      const slot = document.getElementById("turnstile-slot");
+      if (!slot) return;
+      if (!isRegister || !TURNSTILE_SITE_KEY || !window.turnstile) { slot.classList.remove("visible"); return; }
+      slot.classList.add("visible");
+      if (turnstileWidget === null) turnstileWidget = turnstile.render(slot, { sitekey: TURNSTILE_SITE_KEY, theme: "dark" });
+    }
+    window.mountTurnstile = mountTurnstile;
+    function resetTurnstile() {
+      if (window.turnstile && turnstileWidget !== null) { try { turnstile.reset(turnstileWidget); } catch (e) {} }
+    }
     function showAuth() { showLanding(); }
     function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
     function setStatus(text, color) { statusEl.textContent = text; statusEl.style.color = color || "var(--green)"; }
@@ -1877,6 +1905,7 @@ window.previewHtmlArtifact = function(btn) {
       authSubmit.textContent = isRegister ? "Create account" : "Continue";
       toggleText.textContent = isRegister ? "Already have an account?" : "No account?";
       toggleLink.textContent = isRegister ? "Sign in" : "Create one";
+      mountTurnstile();
     });
     menuBtn.addEventListener("click", openSidebar);
     sidebarOverlay.addEventListener("click", closeSidebar);
@@ -1892,10 +1921,27 @@ window.previewHtmlArtifact = function(btn) {
       authSubmit.disabled = true;
       try {
         const form = new FormData(); form.append("email", email); form.append("password", password);
-        if (isRegister) { form.append("display_name", authName.value.trim()); if (authBirthday.value) form.append("birthday", authBirthday.value); }
+        if (isRegister) {
+          form.append("display_name", authName.value.trim());
+          if (authBirthday.value) form.append("birthday", authBirthday.value);
+          const hp = document.getElementById("auth-hp");
+          if (hp && hp.value) form.append("website", hp.value);
+          if (TURNSTILE_SITE_KEY) {
+            const token = (window.turnstile && turnstileWidget !== null) ? turnstile.getResponse(turnstileWidget) : "";
+            if (!token) { showError("Please complete the check below, then create your account."); resetTurnstile(); return; }
+            form.append("cf_turnstile_response", token);
+          }
+        }
         const res = await fetch(isRegister ? "/register" : "/login", { method: "POST", body: form });
         const data = await res.json();
-        if (data.error) { showError(data.error); return; }
+        if (data.error) { showError(data.error); if (isRegister) resetTurnstile(); return; }
+        if (data.pending) {
+          showNote(data.email_sent
+            ? "Check your email to finish creating your account. You can sign in after you verify."
+            : "We could not send the verification email. Wait a moment and submit the form again.");
+          resetTurnstile();
+          return;
+        }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
         userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
@@ -2372,6 +2418,7 @@ window.previewHtmlArtifact = function(btn) {
     function openAuthFromLanding(mode) {
       landingEl.classList.remove("open");
       if ((mode === "register") !== isRegister) toggleLink.click();
+      mountTurnstile();
       authScreen.style.display = "flex"; chatScreen.style.display = "none";
       (isRegister ? authName : authEmail).focus();
     }
