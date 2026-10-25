@@ -3312,13 +3312,6 @@ def on_startup():
                     conn.commit()
                 except Exception:
                     conn.rollback()
-        if SessionLocal:
-            db = SessionLocal()
-            try:
-                signup_guard.purge_expired_rows(db)
-                purge_stale_unverified_users(db)
-            finally:
-                db.close()
     except Exception:
         pass
 
@@ -9398,7 +9391,7 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), website: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
@@ -9417,36 +9410,24 @@ async def register(request: Request, email: str = Form(...), password: str = For
             signup_guard.remember_admission_block(ip_hash, decision.scope)
             print(f"[signup] rate limited ({decision.scope})", flush=True)
             return _signup_limited(decision.message)
-        if (website or "").strip():
-            print("[signup] blocked honeypot", flush=True)
-            return JSONResponse({"error": "Could not create that account. Please try again."}, status_code=400)
         reason = signup_guard.signup_block_reason(email_n, name)
         if reason:
             print(f"[signup] blocked {reason}", flush=True)
             return JSONResponse({"error": signup_guard.message_for(reason)}, status_code=400)
-        turnstile = await signup_guard.verify_turnstile(cf_turnstile_response or "", ip)
-        if not signup_guard.turnstile_allows(turnstile):
-            print("[signup] blocked turnstile", flush=True)
-            return JSONResponse({"error": signup_guard.TURNSTILE_MESSAGE}, status_code=400)
         if db.query(User).filter(User.email == email_n).first():
             return JSONResponse({"error": "Email already registered"}, status_code=400)
-        maybe_purge_signups(db)
-        password_hash = hash_password(password)
-        if not (RESEND_API_KEY and APP_URL):
-            user = User(email=email_n, password_hash=password_hash, display_name=name[:100], birthday=bday, plan="free", email_verified=True, verify_token=None)
-            db.add(user)
-            db.commit()
-            db.refresh(user)
-            conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
-            db.add(conv)
-            db.commit()
-            db.refresh(conv)
-            return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": False, "email_sent": False})
-        token = secrets.token_urlsafe(32)
-        signup_guard.upsert_pending(db, email_n, password_hash, name[:100], bday.isoformat() if bday else None, token)
+        auto_v = not (RESEND_API_KEY and APP_URL)
+        tok = None if auto_v else secrets.token_urlsafe(32)
+        user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok)
+        db.add(user)
         db.commit()
-        email_sent = await send_verify_email(email_n, token)
-        return JSONResponse({"ok": True, "pending": True, "needs_verification": True, "email_sent": email_sent, "email": email_n})
+        db.refresh(user)
+        conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+        db.add(conv)
+        db.commit()
+        db.refresh(conv)
+        email_sent = await send_verify_email(email_n, tok) if not auto_v and tok else False
+        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
     except Exception as e:
         db.rollback()
         if "unique" in str(e).lower() or "duplicate" in str(e).lower():
