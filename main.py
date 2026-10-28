@@ -351,10 +351,10 @@ def _cooldown_for(err: Exception) -> Optional[float]:
 
 
 def _model_kwargs(model: str, reasoning_effort: Optional[str]) -> Dict[str, Any]:
-    """reasoning_effort goes through extra_body so it works with every groq SDK version (0.15 has no keyword for it)."""
+    """reasoning_effort goes through extra_body so it works with every groq SDK version (0.15 has no keyword for it).
+    A requested 'high' is sent as high. An empty completion still steps down in the caller."""
     if reasoning_effort and "gpt-oss" in model:
-        # 'high' is capped at 'medium': production ran at the API default (medium) all along, and high doubled latency and TPM use.
-        return {"extra_body": {"reasoning_effort": "medium" if reasoning_effort == "high" else reasoning_effort}}
+        return {"extra_body": {"reasoning_effort": reasoning_effort}}
     return {}
 
 # Internal Groq Model IDs (Strictly your 3 live Groq models — never exposed to frontend)
@@ -487,22 +487,32 @@ def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
 
 def _answers_as_latest(internal_model: str) -> bool:
     m = (internal_model or "").lower()
-    return "120b" in m or "qwen" in m or m.startswith("openrouter:")
+    return "120b" in m or m.startswith("openrouter:")
 
 
 def public_model_label(internal_model: str) -> str:
+    if "qwen" in (internal_model or "").lower():
+        return "Daedalus Vision"
     return f"Daedalus {DAEDALUS_VERSION}" if _answers_as_latest(internal_model) else "Daedalus 1.0"
 
 
 def request_model_label(plan: str, requested_model: Optional[str], internal_model: str) -> str:
-    """Badge for a reply: 1.0 when the 20B model answered, 1.1 when 1.1 was chosen on a paid plan, otherwise 1.2."""
-    if public_model_label(internal_model) == "Daedalus 1.0":
-        return "Daedalus 1.0"
+    """Badge for a reply: 1.0 when the 20B model answered, Vision when the vision model answered, 1.1 when 1.1 was chosen, otherwise 1.2."""
+    label = public_model_label(internal_model)
+    if label in ("Daedalus 1.0", "Daedalus Vision"):
+        return label
     return "Daedalus 1.1" if normalize_model_slug(requested_model) == "daedalus-1.1" else f"Daedalus {DAEDALUS_VERSION}"
 
 
+def served_brand(version: str, served_models: Optional[List[str]] = None) -> str:
+    """Public badge. A 1.0 turn that the vision model actually answered is labeled Vision."""
+    if version == "1.0" and any("qwen" in (s or "").lower() for s in (served_models or [])):
+        return "Daedalus Vision"
+    return {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
+
+
 def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
-    """1.1 is the pre-1.2 120B route: same model, without the 1.2 checklist, render repair and self-review passes."""
+    """True for the 1.1 route: Plus on anything except 1.0, or Premium when 1.1 is chosen. Review stays on."""
     p = _plan_tier(plan)
     return (p == "plus" and normalize_model_slug(requested_model) != "daedalus-1.0") or (p == "premium" and normalize_model_slug(requested_model) == "daedalus-1.1")
 
@@ -2250,6 +2260,25 @@ def call_llm_with_failover(*args, **kwargs) -> str:
     return out
 
 
+def _messages_include_image(messages: List[dict]) -> bool:
+    """True when a turn carries an image the vision model is allowed to see."""
+    for msg in messages or []:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+                url = ""
+                if isinstance(part, dict):
+                    image = part.get("image_url")
+                    url = image.get("url") if isinstance(image, dict) else ""
+                if isinstance(url, str) and url.startswith("data:image/"):
+                    return True
+        elif isinstance(content, str) and content.lstrip().startswith("data:image/"):
+            return True
+    return False
+
+
 def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     vision_mode: bool = False, reasoning_effort: Optional[str] = None, strict: bool = False,
@@ -2269,6 +2298,7 @@ def _call_llm_cascade(
                 )
                 out = comp.choices[0].message.content
                 if out:
+                    _LLM_TL.model = VISION_MODEL
                     return out
             except Exception as e:
                 last_err = e
@@ -2288,7 +2318,8 @@ def _call_llm_cascade(
     elif "qwen" in model:
         model_cascade = [VISION_MODEL, MODEL_PAID, MODEL_FREE]
     else:
-        model_cascade = [MODEL_FREE, VISION_MODEL]
+        # Free text stays on 1.0. The vision model is only a fallback when the turn itself contains an image.
+        model_cascade = [MODEL_FREE, VISION_MODEL] if _messages_include_image(messages) else [MODEL_FREE]
 
     t_call = time.monotonic()
     for target_model in model_cascade:
@@ -3442,8 +3473,8 @@ class Message(Base):
 
 # ---------------------------------------------------------------------------
 # Usage limits. Free: a daily message limit that resets at midnight America/New_York. Plus: a weekly pool that
-# resets Monday 00:00 America/New_York, where heavy requests (simulations, games, live previews) cost more units.
-# Premium: no message cap. Every plan keeps a short per-minute burst limit for abuse and rate protection.
+# resets Monday 00:00 America/New_York. A generated live preview or simulation costs PLUS_HEAVY_COST units;
+# naming a preview in the message does not. Premium: no message cap. Every plan keeps a short per-minute burst limit.
 # ---------------------------------------------------------------------------
 def _env_int(name: str, default: int, minimum: int = 1) -> int:
     try:
@@ -3457,9 +3488,6 @@ PLUS_WEEKLY_LIMIT = _env_int("PLUS_WEEKLY_LIMIT", 400)
 PLUS_HEAVY_COST = _env_int("PLUS_HEAVY_COST", 2)
 BURST_PER_MINUTE = _env_int("BURST_PER_MINUTE", 20)
 USAGE_TZ_NAME = "America/New_York"
-HEAVY_REQUEST = re.compile(r"\b(?:simulat\w*|animat\w*|game|live preview|preview|canvas|three\.?js|webgl|interactive|visuali[sz]\w*|pendulum|physics engine|particle|html (?:page|app|file)|web ?app|landing page|website)\b", re.IGNORECASE)
-
-
 
 OWNER_EMAILS = {e.strip().lower() for e in os.getenv("OWNER_EMAILS", "buxsoftware@gmail.com").split(",") if e.strip()}
 
@@ -3515,10 +3543,20 @@ def usage_window(plan: str, now: Optional[datetime] = None) -> Optional[Dict[str
     return {"period": "day", "key": "d:" + midnight.date().isoformat(), "limit": FREE_DAILY_LIMIT, "resets_at": nxt}
 
 
-def request_cost(plan: str, text_in: str) -> int:
-    if (plan or "free").lower() == "plus" and HEAVY_REQUEST.search(text_in or ""):
+def request_cost(plan: str, text_in: str, reply: str = "") -> int:
+    """Ordinary messages cost 1. Plus pays PLUS_HEAVY_COST only when the reply contains a generated HTML preview."""
+    if (plan or "free").lower() == "plus" and reply and _extract_html_artifact(reply):
         return PLUS_HEAVY_COST
     return 1
+
+
+def charge_preview_extra(db: Session, user: "User", plan: str, reply: str, charged: int) -> int:
+    """After the base message is charged, add the rest of a generated preview's cost."""
+    due = request_cost(plan, "", reply or "")
+    if due <= 1:
+        return charged
+    _ok, extra = usage_charge(db, user, due - 1)
+    return charged + extra
 
 
 def _usage_row(db: Session, user_id: int, key: str) -> Optional["UsageCounter"]:
@@ -3921,9 +3959,8 @@ CODEGEN_PATTERN = re.compile(r"\b(?:build|write|create|make|generate|implement)\
 
 
 def adjust_effort_for_codegen(effort: str, text: str) -> str:
-    """Long code generation spends 'high' reasoning tokens before writing any code and hits the output cap;
-    medium yields complete files. Proofs, math and debugging keep 'high'."""
-    return "medium" if effort == "high" and CODEGEN_PATTERN.search(text or "") else effort
+    """Requested effort is sent as requested. An empty completion still steps high down to medium, then low."""
+    return effort
 
 
 def get_max_tokens_for_task(plan: str, is_coding: bool, complexity: str) -> int:
@@ -5068,9 +5105,46 @@ def user_and_chat_context_block(user: User, conv: Conversation) -> str:
     return " ".join(parts)
 
 
+_THUMB_RE = re.compile(r"<!--DAEDALUS_THUMB:(data:image/jpeg;base64,[A-Za-z0-9+/=]+)-->")
+_THUMB_MAX = 140_000
+
+
+def image_thumb_marker(raw: bytes) -> str:
+    """A small JPEG comment stored with the user message so the bubble can show it again later."""
+    try:
+        img = Image.open(io.BytesIO(raw))
+        if img.mode in ("RGBA", "P"):
+            img = img.convert("RGB")
+        quality, side = 70, 480
+        marker = ""
+        for _ in range(6):
+            img.thumbnail((side, side))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=quality, optimize=True)
+            payload = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+            marker = f"<!--DAEDALUS_THUMB:{payload}-->"
+            if len(marker) <= _THUMB_MAX:
+                return marker
+            quality = max(40, quality - 10)
+            side = max(160, int(side / 2))
+        return marker if len(marker) <= _THUMB_MAX else ""
+    except Exception:
+        return ""
+
+
+def extract_message_thumb(content: str) -> str:
+    match = _THUMB_RE.search(content or "")
+    return match.group(1) if match else ""
+
+
+def strip_message_thumb(content: str) -> str:
+    return _THUMB_RE.sub("", content or "")
+
+
 def strip_hidden_ctx_for_ui(content: str) -> str:
     if not content:
         return ""
+    content = strip_message_thumb(content)
     cleaned = re.sub(r"<!--DAEDALUS_CTX_START-->[\s\S]*?<!--DAEDALUS_CTX_END-->", "", content).strip()
     if "\nForensic Visual Fingerprints:\n" in cleaned:
         fl = cleaned.splitlines()[0].replace("[Uploaded image: ", "[Image] ").rstrip("]")
@@ -5139,7 +5213,7 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     picked: List[dict] = []
     used = 0
     for rev_idx, m in enumerate(reversed(cleaned_rows)):
-        raw_c = strip_computer_use_mark(m.content).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
+        raw_c = strip_message_thumb(strip_computer_use_mark(m.content)).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
         if rev_idx < 2:
             c = raw_c[:6500]
         else:
@@ -5763,7 +5837,7 @@ def wants_deep_pipeline(version: str, complexity: str, user_text: str, stem_mode
         return None
     return deep_engine(user_text, stem_mode, live)
 
-def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True, strong: bool = False) -> Optional[str]:
+def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, strict: bool = True, strong: bool = False, model: Optional[str] = None) -> Optional[str]:
     """Fast heal for a code reply: the model returns only search/replace edits for the reported problem instead of rewriting
     the whole file (a fraction of the output tokens and time). None when the patch does not apply or the problem remains."""
     try:
@@ -5787,7 +5861,7 @@ def run_patch_heal_pass(user_text: str, draft_reply: str, audit_reason: str, str
         elif strong:
             patch = call_openrouter(msgs, 0.1, 4000, "medium")
         if not patch:
-            patch = call_llm_with_failover(model=MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
+            patch = call_llm_with_failover(model=model or MODEL_PAID, messages=msgs, temperature=0.1, max_tokens=3000, reasoning_effort="medium")
         healed = apply_search_replace(draft_reply, patch)
         if not healed or healed == draft_reply:
             print(f"[heal] patch did not apply ({len(patch or '')} chars)", flush=True)
@@ -9732,8 +9806,14 @@ def _md_inline(text: str) -> str:
     text = html.escape(text or "")
     text = re.sub(r"\[PLACEHOLDER:[^\]]+\]", lambda m: f'<span class="ph">{m.group(0)}</span>', text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
-    text = re.sub(r"(https://[^\s<]+)", r'<a href="\1">\1</a>', text)
-    text = re.sub(r"(daedalus\.graniteai@gmail\.com)", r'<a href="mailto:\1">\1</a>', text)
+
+    def _url(match):
+        raw = match.group(1)
+        trimmed = raw.rstrip(".,;:)")
+        return f'<a href="{trimmed}">{trimmed}</a>{raw[len(trimmed):]}'
+
+    text = re.sub(r"(https://[^\s<]+)", _url, text)
+    text = re.sub(r"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", r'<a href="mailto:\1">\1</a>', text)
     return text
 
 
@@ -9822,21 +9902,11 @@ def _legal_privacy() -> str:
 
 def _legal_refund() -> str:
     return f"""
-<p class="lead">We want you to be happy with Daedalus. Here is how refunds and cancellations work.</p>
-<h2>Refunds within 7 days</h2>
-<p>If you are not happy with your first purchase of Plus or Premium, ask for a refund within <strong>7 days of that first purchase</strong>. If the plan has barely been used, we will refund it in full. Refunds go back to the original payment method: card refunds through Stripe usually arrive within 5 to 10 business days, and Cash App refunds are sent back to the Cash App account that paid.</p>
-<h2>After 7 days</h2>
-<p>After the first 7 days, or for later renewals, payments are not refundable and we do not give partial refunds for unused time. You keep access until the end of the period you paid for.</p>
-<h2>Cancelling a card subscription</h2>
-<p>Card subscriptions renew monthly. You can cancel anytime. Cancelling stops all future charges, and your plan stays active until the end of the current billing month.</p>
-<h2>Cash App passes</h2>
-<p>Cash App payments buy a 30-day pass that does not renew, so there is nothing to cancel. The 7-day refund rule above applies to your first pass.</p>
-<h2>Upgrades</h2>
-<p>When you move from Plus to Premium, you only pay the difference for the current period, so there is nothing to refund on the Plus portion.</p>
-<h2>Exceptions</h2>
-<p>If you were charged by mistake, charged twice, or could not use Daedalus because of an outage on our side, contact us and we will make it right. Accounts closed for breaking the <a href="/terms">Terms</a> are not eligible for refunds.</p>
+<p class="lead">The refund rule is not published yet. The placeholder below is the whole policy until it is filled in.</p>
+<h2>Refund policy</h2>
+<p><span class="ph">[PLACEHOLDER: refund policy]</span></p>
 <h2>How to ask</h2>
-<p>Email {_mailto()} or use the <a href="/contact">contact form</a> with the email address on your account and the date of the payment.</p>"""
+<p>Email {_mailto()} or use the <a href="/contact">contact form</a> with the email address on your account and the date of the payment. See also the <a href="/terms">Terms of Service</a>.</p>"""
 
 
 def _legal_contact() -> str:
@@ -9876,7 +9946,7 @@ _CONTACT_SCRIPT = """<script>
 
 
 def _render_legal(path: str, title: str, body: str, script: str = "") -> HTMLResponse:
-    nav = "".join(f'<a href="{p}"{" aria-current=page" if p == path else ""}>{n}</a>' for p, n in _LEGAL_NAV)
+    nav = "".join(f'<a href="{p}"' + (' aria-current="page"' if p == path else "") + f">{n}</a>" for p, n in _LEGAL_NAV)
     return HTMLResponse(_LEGAL_SHELL.format(title=title, path=path, updated=LEGAL_UPDATED, body=body, nav=nav, script=script))
 
 
@@ -10226,7 +10296,13 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
     if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
         return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
-    clean_msgs = [{"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)} for m in rows]
+    clean_msgs = []
+    for m in rows:
+        thumb = extract_message_thumb(m.content) if m.role == "user" else ""
+        item = {"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)}
+        if thumb:
+            item["image"] = thumb
+        clean_msgs.append(item)
     return JSONResponse({"messages": clean_msgs})
 
 
@@ -10385,18 +10461,18 @@ async def _finish_title(conv: "Conversation", title_task) -> None:
 
 async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation", user_text: str, desktop_flag: bool, title_task):
     await _finish_title(conv, title_task)
-    if not desktop_flag:
-        reply = computer_use_website_reply()
-        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
-        conv.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        return JSONResponse({"reply": reply, "desktop_required": True, "download": "/desktop/download", "title": conv.title, "usage": usage_status(db, user)})
     if not computer_use_allowed(user):
         reply = computer_use_upgrade_reply()
         db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
         conv.updated_at = datetime.now(timezone.utc)
         db.commit()
         return JSONResponse({"reply": reply, "computer_upgrade": True, "title": conv.title, "usage": usage_status(db, user)})
+    if not desktop_flag:
+        reply = computer_use_website_reply()
+        db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"reply": reply, "desktop_required": True, "download": "/desktop/download", "title": conv.title, "usage": usage_status(db, user)})
     block = agent_tokens_block_reason(db, user)
     if block:
         return JSONResponse({"error": block, "limit_reached": True, "usage": usage_status(db, user)}, status_code=429)
@@ -10488,6 +10564,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             max_out = premium_12_max_tokens(max_out, complexity)
         temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
         version = served_version(user_plan, model)
+        repair_model = MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
@@ -10720,7 +10797,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         review_pol = review_policy(user_plan, is_owner(user))
-        if is_legacy_11(user_plan, model) or version in ("sol", "astra"):
+        if version in ("sol", "astra"):
             review_pol["enabled"] = False
         review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
         checklist: List[str] = []
@@ -10762,7 +10839,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if version not in ("sol", "astra") and re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
                 try:
                     redo = await asyncio.wait_for(asyncio.to_thread(
-                        call_llm_with_failover, MODEL_PAID,
+                        call_llm_with_failover, repair_model,
                         messages + [{"role": "system", "content": "Your previous draft gave only the final answers. Write the complete step-by-step derivation the user asked for, each step on its own line, then box every final result once."}],
                         temperature, max_out, False, "low",
                     ), timeout=max(3.0, 16.0 - (time.monotonic() - t_start)))
@@ -10780,7 +10857,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             try:
                 t_cont = time.monotonic()
                 cont = await asyncio.wait_for(asyncio.to_thread(
-                    call_llm_with_failover, MODEL_PAID,
+                    call_llm_with_failover, repair_model,
                     messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": "Your answer stopped early. Continue exactly where it stopped and finish every requested result, including the complete program if one was requested. No repetition, no preamble."}],
                     temperature, min(max_out, 8192), False, "low",
                 ), timeout=20.0)
@@ -10796,7 +10873,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if formula_issues and cached is None and version not in ("sol", "astra"):
             try:
                 fixed_q = await asyncio.wait_for(asyncio.to_thread(
-                    call_llm_with_failover, MODEL_PAID,
+                    call_llm_with_failover, repair_model,
                     messages + [{"role": "assistant", "content": raw}, {"role": "user", "content":
                                  "These stated expressions do not equal the numbers written after them: " + "; ".join(formula_issues[:4])
                                  + ". Correct each formula and its number. Keep the rest of the answer, including any code."}],
@@ -10816,7 +10893,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 ask = ("Your answer skipped these requested parts: " + "; ".join([f"({l}) {q}" for l, q in gaps] + review_gaps)
                        + ". Answer only these parts now, in the same format as the others (label each with its letter or number, derive it if asked, box its result if boxing was asked). No preamble, no repetition of other parts.")
                 more = await asyncio.wait_for(asyncio.to_thread(
-                    call_llm_with_failover, MODEL_PAID, messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
+                    call_llm_with_failover, repair_model, messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
                     temperature, min(max_out, 2048), False, "low",
                 ), timeout=max(3.0, 26.0 - (time.monotonic() - t_start)))
                 if more and more.strip() and (len(missing_parts(user_text, raw + "\n" + more)) + len(checklist_gaps(review_gaps, more))) < len(gaps) + len(review_gaps):
@@ -10846,7 +10923,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if version not in ("sol", "astra") and cached is None and is_false_refusal(raw):
             ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
             raw = await asyncio.to_thread(
-                call_llm_with_failover, MODEL_PAID,
+                call_llm_with_failover, repair_model,
                 [{"role": "system", "content": f"{BASE_SYSTEM_PROMPT}\n{ctx}\nAnswer the user's technical/practical prompt directly without any refusal or helpline."}, {"role": "user", "content": user_text}],
                 0.2, max_out, False, "high",
             ) or raw
@@ -10894,7 +10971,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             bad_facts = physics_fact_mismatches(raw, phys_facts)
             if bad_facts:
                 t_pf = time.monotonic()
-                fixed_pf = await asyncio.to_thread(run_patch_heal_pass, user_text, raw, " ".join(bad_facts) + " Correct every such statement (prose, HUD text and code) to the verified values: " + phys_facts["note"][:1800], False, True)
+                fixed_pf = await asyncio.to_thread(run_patch_heal_pass, user_text, raw, " ".join(bad_facts) + " Correct every such statement (prose, HUD text and code) to the verified values: " + phys_facts["note"][:1800], False, True, repair_model)
                 if fixed_pf and len(physics_fact_mismatches(fixed_pf, phys_facts)) < len(bad_facts):
                     raw = fixed_pf
                     trace_log.append("Physics Facts Corrected")
@@ -11052,7 +11129,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     conv.title = nice
             except Exception:
                 pass
-        brand_label = {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
+        brand_label = served_brand(version, served_models)
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
             trace_log.append("Backup Route (primary model at its rate limit)")
@@ -11062,6 +11139,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             trace_log.append("Provider: OpenRouter")
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
+        charged = charge_preview_extra(db, user, user.plan, final, charged)
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
@@ -11212,27 +11290,51 @@ class PreviewFixRequest(BaseModel):
 
 
 @app.post("/fix_preview")
-async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_user)):
-    """One-shot repair of an HTML preview that threw at runtime: the error goes back to the model, the fixed file comes back."""
+async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """One-shot repair of an HTML preview that threw at runtime: the error goes back to the model's plan, the fixed file comes back."""
     require_verified(user)
     if not is_owner(user) and not burst_allowed(f"fix:{user.id}"):
         return burst_response()
     code, err = (req.code or "")[:60000], (req.error or "")[:600]
     if not code.strip() or not err.strip():
         return JSONResponse({"error": "code and error are required"}, status_code=400)
+    ok, charged = usage_charge(db, user, 1)
+    if not ok:
+        return usage_limit_response(db, user)
+    user_plan = access_plan(user)
+    version = served_version(user_plan, None)
+    if version in ("sol", "astra"):
+        version = "1.2"
+    if (user_plan or "free").lower() == "free" or version == "1.0":
+        active_model, tier = MODEL_FREE, ""
+    elif version == "1.2":
+        active_model, tier = MODEL_PAID, "1.2"
+    else:
+        active_model, tier = MODEL_PAID, "1.1"
     msgs = [
         {"role": "system", "content": (THREE_SCENE_NOTE + " " if "THREE" in code else "") + "You repair single-file HTML/JS apps. The file below failed in the browser (a runtime error or a failed scene sanity check). Fix the cause (and any similar bug) while keeping every feature, then return ONLY the complete corrected file in one ```html fence. No explanation."},
         {"role": "user", "content": f"Runtime error: {err}\n\n```html\n{code}\n```"},
     ]
+    tier_token = STRICT_TIER.set(tier)
+    hold_token = HOLD_PRIMARY.set(tier == "1.1")
+    or_token = USE_OPENROUTER.set(tier == "1.2")
     try:
-        out = await asyncio.to_thread(call_llm_with_failover, MODEL_PAID, msgs, 0.1, 16000)
-    except Exception as e:
-        return JSONResponse({"error": f"fix failed: {e}"[:200]}, status_code=502)
-    m = re.search(r"```(?:html)?\s*\n([\s\S]*?)```", out or "")
-    fixed = (m.group(1) if m else "").strip()
-    if not re.search(r"<(?:html|body|script|canvas)", fixed, flags=re.IGNORECASE):
-        return JSONResponse({"error": "model returned no usable file"}, status_code=502)
-    return {"code": fixed}
+        try:
+            out = await asyncio.to_thread(call_llm_with_failover, active_model, msgs, 0.1, 16000)
+        except Exception as e:
+            usage_refund(db, user, charged)
+            return JSONResponse({"error": f"fix failed: {e}"[:200]}, status_code=502)
+        m = re.search(r"```(?:html)?\s*\n([\s\S]*?)```", out or "")
+        fixed = (m.group(1) if m else "").strip()
+        if not re.search(r"<(?:html|body|script|canvas)", fixed, flags=re.IGNORECASE):
+            usage_refund(db, user, charged)
+            return JSONResponse({"error": "model returned no usable file"}, status_code=502)
+        charged = charge_preview_extra(db, user, subscription_plan(user), "```html\n" + fixed + "\n```", charged)
+        return {"code": fixed}
+    finally:
+        STRICT_TIER.reset(tier_token)
+        HOLD_PRIMARY.reset(hold_token)
+        USE_OPENROUTER.reset(or_token)
 
 
 @app.post("/upload")
@@ -11288,6 +11390,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 img.save(buf, format="JPEG", quality=88, optimize=True)
                 data_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
             except Exception as img_err:
+                usage_refund(db, user, charged)
                 return JSONResponse({"error": f"Invalid or corrupted image file: {img_err}"}, status_code=400)
 
             v_prompt = (
@@ -11315,7 +11418,9 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 search_vectors = [" ".join(dict.fromkeys(caps))[:80] or img_desc[:80]]
 
             visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
-            stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
+            thumb = image_thumb_marker(content)
+            thumb_line = f"\n{thumb}" if thumb else ""
+            stored_db_msg = f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
         else:
             decoded_txt = content.decode("utf-8", errors="replace")[:35000]
             trace_log.append(f"Ingested Text ({fname})")
@@ -11354,6 +11459,11 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
         active_model = route_model_for_task(user_plan, model, "hard")
+        served_models: List[str] = []
+        SERVED_MODELS.set(served_models)
+        HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+        STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
+        USE_OPENROUTER.set(version == "1.2")
         if version in ("sol", "astra"):
             block = agent_tokens_block_reason(db, user)
             if block:
@@ -11362,10 +11472,20 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 call_openrouter_text, version, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
             )
             agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
+            served_models.append("openrouter:" + agent_model_for_version(version))
         else:
-            raw = await asyncio.to_thread(
-                call_llm_with_failover, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True), False, get_reasoning_effort_for_task(user_plan, "hard")
+            raw, busy_failed = await answer_or_busy_retry(
+                version, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True),
+                get_reasoning_effort_for_task(user_plan, "hard"), conv.id,
             )
+            if busy_failed:
+                final = BUSY_MESSAGE
+                db.add(Message(conversation_id=conv.id, role="assistant", content=final))
+                conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                log_user_facing_error("/upload", "busy", normalize_model_slug(model))
+                return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "model": served_brand(version, served_models),
+                                     "model_requested": normalize_model_slug(model), "trace": ["Busy: no full-size model available"], "busy": True})
 
         if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
@@ -11386,9 +11506,10 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]
-        brand_label = {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
+        brand_label = served_brand(version, served_models)
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
+        charged = charge_preview_extra(db, user, user_plan, final, charged)
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})

@@ -167,6 +167,10 @@
       padding: 12px 16px; border-radius: 18px 18px 4px 18px; max-width: 85%; line-height: 1.55;
       white-space: pre-wrap; word-break: break-word;
     }
+    .msg-shot { display: block; max-width: 220px; max-height: 160px; border-radius: 10px; margin: 0 0 8px; cursor: zoom-in; object-fit: cover; }
+    #shot-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.82); z-index: 80; display: none; align-items: center; justify-content: center; cursor: zoom-out; }
+    #shot-lightbox.open { display: flex; }
+    #shot-lightbox img { max-width: min(92vw, 1200px); max-height: 90vh; border-radius: 12px; }
     .msg.ai { align-items: flex-start; }
     .msg.ai .role { font-size: 0.78rem; font-weight: 600; color: var(--text); margin-bottom: 6px; display: flex; align-items: center; gap: 7px; }
     .msg.ai .role::before {
@@ -718,13 +722,13 @@
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
           <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span>/mo</span></div>
-            <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 is a deeper single pass than 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
+            <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 keeps a checklist and a review pass on top of 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
           <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
             <ul><li>Unlimited messages</li><li>Daedalus 1.2, plus 1.0 and 1.1</li><li>Checklist, verified math, and render check with repair</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
         </div>
-        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET; simulations and live previews use {{ plus_heavy_cost }} Plus messages. Premium is the highest plan shown here. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium is the highest plan shown here. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -732,13 +736,13 @@
       <div class="ld-wrap">
         <h2>FAQ</h2>
         <div class="ld-faq">
-          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus and Premium: one deeper pass than 1.0, without the Premium checklist. 1.2 is included with Premium. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Premium is the top public paid plan.</p></details>
+          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus and Premium: a deeper pass than 1.0, with a checklist and a review of anything the draft missed. 1.2 is included with Premium. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Premium is the top public paid plan.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus or Premium in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium is the top public paid plan.</p></details>
-          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET; simulations, games and live previews count as {{ plus_heavy_cost }}. Premium has no message limit. The app shows how much you have left.</p></details>
-          <details><summary>Where is the desktop app?</summary><p>Computer use needs the <a href="/desktop/download">Daedalus desktop app</a>. It is a separate download from the plans on this page.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium has no message limit. The app shows how much you have left.</p></details>
+          <details><summary>Where is the desktop app?</summary><p>Computer use is not included with Free, Plus, or Premium. On plans that include it, it runs in the Daedalus desktop app, which is a separate download from the plans on this page.</p></details>
         </div>
       </div>
     </section>
@@ -871,6 +875,7 @@
               <li>• {{ free_daily_limit }} messages per day</li>
               <li>• Daedalus 1.0 (Fast everyday AI)</li>
               <li>• Basic live web search</li>
+              <li>• Live news, stocks, crypto & weather</li>
               <li>• Shorter, simple answers</li>
               <li>• No file or image uploads</li>
             </ul>
@@ -883,10 +888,9 @@
             <div class="price">$4/mo</div>
             <ul>
               <li>• {{ plus_weekly_limit }} messages per week</li>
-              <li>• Daedalus 1.1 reasoning & Daedalus Vision</li>
+              <li>• Daedalus 1.0 and Daedalus 1.1 reasoning</li>
               <li>• Upload screenshots, photos & code files</li>
-              <li>• 100% verified math & bug-checked code</li>
-              <li>• Live news, stocks, crypto & weather</li>
+              <li>• Math checked with code where possible</li>
             </ul>
           </div>
           <button type="button" id="btn-plus">Upgrade to Plus</button>
@@ -898,7 +902,7 @@
             <ul>
               <li>• Unlimited messages</li>
               <li>• Daedalus 1.2 early access (Max Deep-Thinking Mode)</li>
-              <li>• Double-checks its own code & math for zero mistakes</li>
+              <li>• Checks its code and math, and repairs what the checks catch</li>
               <li>• Deep research across the live web & science</li>
               <li>• Run Python & preview websites live in chat</li>
             </ul>
@@ -1886,7 +1890,19 @@ window.previewHtmlArtifact = function(btn) {
       chatEl.appendChild(wrap);
     }
 
-    function addMessage(role, text, traceItems, scrollToStart) {
+    function openImageLightbox(src) {
+      let box = document.getElementById("shot-lightbox");
+      if (!box) {
+        box = document.createElement("div");
+        box.id = "shot-lightbox";
+        box.innerHTML = '<img alt="Full size upload" />';
+        box.addEventListener("click", () => box.classList.remove("open"));
+        document.body.appendChild(box);
+      }
+      box.querySelector("img").src = src;
+      box.classList.add("open");
+    }
+    function addMessage(role, text, traceItems, scrollToStart, imageUrl) {
       text = String(text || "").replace(/^<!--COMPUTER_USE-->\s*/, "");
       document.getElementById("starter-grid")?.remove(); document.getElementById("empty-hero")?.remove();
       const div = document.createElement("div"); div.className = "msg " + role;
@@ -1906,7 +1922,17 @@ window.previewHtmlArtifact = function(btn) {
         if (pills.length) traceHtml = '<div class="trace-hud">' + pills.join("") + '</div>';
       }
       div.innerHTML = '<div class="role">' + roleLabel + '</div>' + traceHtml + '<div class="body"></div>';
-      div.querySelector(".body").innerHTML = formatLinksAndMarkdown(text, role === "user");
+      const body = div.querySelector(".body");
+      body.innerHTML = formatLinksAndMarkdown(text, role === "user");
+      if (role === "user" && imageUrl) {
+        const shot = document.createElement("img");
+        shot.className = "msg-shot";
+        shot.alt = "Uploaded image";
+        shot.src = imageUrl;
+        shot.addEventListener("click", () => openImageLightbox(shot.src));
+        shot.addEventListener("error", () => shot.remove());
+        body.insertBefore(shot, body.firstChild);
+      }
       chatEl.appendChild(div);
       if (scrollToStart && role === "ai") {
         div.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2148,7 +2174,7 @@ window.previewHtmlArtifact = function(btn) {
         renderStarterCards();
         return;
       }
-      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content, null, false));
+      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content, null, false, m.image || ""));
     }
 
     function attachSelectedFile(file) {
@@ -2378,7 +2404,8 @@ window.previewHtmlArtifact = function(btn) {
       }
       if (!currentConvId) await createConversation();
       const isImg = selectedFile.type && selectedFile.type.startsWith("image/");
-      addMessage("user", (isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""));
+      const shotUrl = isImg ? URL.createObjectURL(selectedFile) : "";
+      addMessage("user", (isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""), null, false, shotUrl);
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();

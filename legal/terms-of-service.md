@@ -9,9 +9,9 @@ Please read these Terms carefully. By creating an account or using the Service, 
 
 ## 1. Who we are
 
-Daedalus is an AI chat product offered under the name AstroVectAI. The Service is operated by AstroVectAI ("AstroVectAI," "we," "us," or "our"). Because the person who builds and runs Daedalus is a minor, AstroVectAI is the adult legally responsible for the Service and is the party you are contracting with.
+Daedalus is an AI chat product offered under the name AstroVectAI. The Service is operated by AstroVectAI ("AstroVectAI," "we," "us," or "our"). AstroVectAI is the party you are contracting with.
 
-Contact: daedalus.graniteai@gmail.com
+Contact: contact@astrovect.online
 Mailing address: [PLACEHOLDER: mailing address]
 
 ## 2. Age requirements
@@ -24,7 +24,7 @@ Mailing address: [PLACEHOLDER: mailing address]
 ## 3. Your account
 
 - You must provide accurate information when you sign up and keep it up to date.
-- You are responsible for keeping your login details secure and for all activity on your account. Tell us right away at daedalus.graniteai@gmail.com if you think someone has accessed your account without permission.
+- You are responsible for keeping your login details secure and for all activity on your account. Tell us right away at contact@astrovect.online if you think someone has accessed your account without permission.
 - One person, one account. You may not share, sell, or transfer your account, and you may not create accounts using automated means or create multiple accounts to get around limits.
 - To protect the Service from spam and abuse, sign-up may involve rate limits based on your IP address, filtering of certain email addresses (such as disposable addresses), anti-bot checks, and email verification. We may refuse or cancel a sign-up that looks automated or abusive.
 
@@ -35,7 +35,7 @@ Daedalus is an AI chatbot. Depending on your plan and what is available at the t
 - Chat with AI models offered as Daedalus 1.0, Daedalus 1.1, and Daedalus 1.2
 - Web search and live data, which fetch publicly available web content to help answer your questions
 - Simulations
-- PDF upload, so the AI can read documents you provide
+- File and image uploads, including PDFs, photos, and code, on Plus and Premium
 - Code execution
 - "Connect Apps," which lets you connect third-party apps and services so Daedalus can work with them on your behalf
 - Daedalus Desktop, a Windows app that may include an optional "computer use" feature (see Section 6)
@@ -55,7 +55,7 @@ See our Privacy Policy for more detail.
 
 ## 6. Daedalus Desktop and computer use
 
-Daedalus Desktop is a Windows app. It may include an optional "computer use" feature that, **only when you start it**, can take screenshots of your screen and control your mouse and keyboard to carry out tasks you ask for.
+Daedalus Desktop is a Windows app. Computer use is not included with Free, Plus, or Premium. The app may include an optional "computer use" feature that, **only when you start it**, can take screenshots of your screen and control your mouse and keyboard to carry out tasks you ask for.
 
 - Screenshots taken during computer use are sent to third-party AI model providers so the AI can decide what to do next. Anything visible on your screen may be captured, including other apps, notifications, and personal information.
 - Close or hide anything private before starting computer use, and watch what it does. You can stop it at any time.
@@ -73,17 +73,19 @@ Daedalus offers these plans:
 | Premium | $8 per month |
 
 - Plan features and usage limits are described on the Service and may change. If we raise the price of a paid plan, we will tell you before the new price applies to you.
-- **Payments are made manually through Cash App.** We do not use a card payment processor. Follow the payment instructions shown on the Service. Your paid plan is activated after we confirm your payment.
-- Paid plans run month to month. Because payment is manual, a plan does not renew automatically; to keep a paid plan, you must pay again for each new month. If you do not, your account returns to the Free plan.
+- **Payments.** You can pay with Cash App, or with a card processor when that option is enabled on the Service. Follow the payment instructions shown on the Service. Your paid plan is activated after the payment is confirmed.
+- Cash App payments buy a 30-day pass that does not renew by itself. To keep that plan, you pay again for the next period. If you do not, your account returns to the Free plan.
+- When a card subscription is enabled, it renews each month until you cancel it. Cancelling stops later charges. Your plan stays active until the end of the period you already paid for.
 - **Users under 18:** a parent or guardian must make any purchase.
-- Cash App is a third-party service. Your use of it is governed by its own terms and privacy policy, and we do not control it.
+- Cash App and any card processor are third-party services. Your use of them is governed by their own terms and privacy policies, and we do not control them.
 
 ## 8. Refunds
 
-[PLACEHOLDER: refund policy] Payments are generally non-refundable, and we do not give refunds or credits for partial months or unused features, except where required by law. If you were charged in error (for example, you paid twice, or you paid and your plan was never activated), contact us at daedalus.graniteai@gmail.com within 14 days and we will look into it. If we end your paid plan for reasons other than your breach of these Terms, we may, at our discretion, refund the unused portion of the current month.
+[PLACEHOLDER: refund policy]
 
 ## 9. Usage limits and fair use
 
+- Free includes 25 messages a day, resetting at midnight Eastern Time. Plus includes 400 messages a week, resetting Monday at 00:00 Eastern Time. A generated live preview or simulation counts as 2 Plus messages. Other messages count as 1. Premium has no message cap.
 - Each plan has usage limits, such as the number of messages, which models you can use, or access to certain features. We track usage to enforce these limits.
 - We may set or change limits to keep the Service fair and available for everyone and to manage costs.
 - "Unlimited" or high-limit features, if any, are still subject to fair use. We may slow down, limit, or pause use that is unusually heavy, automated, or harmful to the Service.
@@ -128,7 +130,7 @@ If you are in crisis or thinking about harming yourself, contact local emergency
 
 ## 13. Third-party services and Connect Apps
 
-- The Service relies on third parties, including cloud hosting and database providers, third-party AI model providers, email delivery and anti-bot security services, and Cash App for payments. Their services are governed by their own terms. A list of the categories of service providers we use is available on request at daedalus.graniteai@gmail.com.
+- The Service relies on third parties, including cloud hosting and database providers, third-party AI model providers, email delivery and anti-bot security services, Cash App, and a card processor when that option is enabled. Their services are governed by their own terms. A list of the categories of service providers we use is available on request at contact@astrovect.online.
 - **Connect Apps** lets you connect third-party apps and services. Daedalus acts in a connected app only after you connect it and only within the access you grant. When you connect an app, you authorize Daedalus to access and act on your behalf in that app as needed to do what you ask. You can disconnect an app at any time.
 - AI may make mistakes in connected apps (for example, sending, changing, or deleting something you did not intend). You are responsible for actions taken through apps you connect, and for following those apps' terms.
 - Web search features show content from third-party websites. We do not control, endorse, or take responsibility for third-party content, websites, or services.
@@ -152,7 +154,7 @@ To the extent allowed by law, you agree to defend, indemnify, and hold harmless 
 
 ## 17. Suspension and termination
 
-- **You** can stop using the Service at any time and can ask us to delete your account by emailing daedalus.graniteai@gmail.com (or using an in-app option, if available).
+- **You** can stop using the Service at any time and can ask us to delete your account by emailing contact@astrovect.online (or using an in-app option, if available).
 - **We** may suspend, limit, or close your account, or remove content, if you break these Terms, if we must do so by law, if your use creates risk or harm for others or for the Service, or if we suspect you are under 13. We will try to give notice when reasonable, but we may act immediately in serious cases.
 - We may change, pause, or stop offering all or part of the Service at any time. If we shut down the Service permanently, we will try to give reasonable notice.
 - Sections that by their nature should continue after termination (including Sections 11 through 16 and 19) will continue to apply.
@@ -163,7 +165,7 @@ We may update these Terms from time to time. We will post the new version with a
 
 ## 19. Governing law and disputes
 
-These Terms are governed by the laws of [PLACEHOLDER: state/country], without regard to its conflict-of-law rules. Any dispute that is not resolved informally will be handled in the courts located in [PLACEHOLDER: state/country], unless the law where you live gives you the right to bring a claim in your local courts. Before filing any claim, please contact us at daedalus.graniteai@gmail.com so we can try to resolve it informally.
+These Terms are governed by the laws of [PLACEHOLDER: state/country], without regard to its conflict-of-law rules. Any dispute that is not resolved informally will be handled in the courts located in [PLACEHOLDER: state/country], unless the law where you live gives you the right to bring a claim in your local courts. Before filing any claim, please contact us at contact@astrovect.online so we can try to resolve it informally.
 
 ## 20. Other terms
 
@@ -176,5 +178,5 @@ These Terms are governed by the laws of [PLACEHOLDER: state/country], without re
 
 Questions about these Terms? Contact us:
 
-- Email: daedalus.graniteai@gmail.com
+- Email: contact@astrovect.online
 - Mail: AstroVectAI, [PLACEHOLDER: mailing address]
