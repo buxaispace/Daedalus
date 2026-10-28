@@ -357,6 +357,16 @@
     .btn-cashapp { background: var(--cashapp); color: #000; font-weight: 700; padding: 11px 20px; border-radius: 999px; text-decoration: none; font-size: 0.88rem; }
     .btn-verify-now { background: var(--elevated); color: var(--text); border: 1px solid var(--border-strong); padding: 11px 18px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.84rem; }
     .plans-close { margin-top: 16px; width: 100%; padding: 11px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
+    .sidebar-foot { padding: 12px 14px 16px; border-top: 1px solid var(--border); font-size: 0.78rem; }
+    .sidebar-foot a { color: var(--muted); text-decoration: none; }
+    .sidebar-foot a:hover { color: var(--text); }
+    #welcome-modal { display: none; position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.78); align-items: center; justify-content: center; padding: 18px; }
+    #welcome-modal.open { display: flex; }
+    .welcome-card { background: #111116; border: 1px solid rgba(255,255,255,0.12); border-radius: 18px; padding: 22px; max-width: 520px; width: 100%; max-height: 90vh; overflow-y: auto; }
+    .welcome-card h2 { font-size: 1.25rem; margin: 0 0 8px; }
+    .welcome-card p { color: #c9c9d3; font-size: 0.9rem; line-height: 1.5; margin: 8px 0; }
+    .welcome-try, #welcome-start { display: block; width: 100%; text-align: left; margin-top: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.12); background: #0c0c10; color: #ececf1; cursor: pointer; font: inherit; font-size: 0.86rem; }
+    #welcome-start { text-align: center; background: #fff; color: #0a0a0c; font-weight: 650; border: none; margin-top: 14px; }
     @media (max-width: 720px) {
       #menu-btn { display: flex; align-items: center; justify-content: center; }
       #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
@@ -742,13 +752,13 @@
           <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus or Premium in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium is the top public paid plan.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium has no message limit. The app shows how much you have left.</p></details>
-          <details><summary>Where is the desktop app?</summary><p>Computer use is not included with Free, Plus, or Premium. On plans that include it, it runs in the Daedalus desktop app, which is a separate download from the plans on this page.</p></details>
+          <details><summary>Where is the desktop app?</summary><p>The desktop app is not publicly released. Computer use is not included with Free, Plus, or Premium.</p></details>
         </div>
       </div>
     </section>
 
     <footer class="ld-footer">
-      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="#ld-top">Back to top</a></nav></div>
+      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
   </div>
   <div id="auth-screen">
@@ -796,6 +806,7 @@
       <aside id="sidebar">
         <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button></div>
         <div id="conv-list"></div>
+        <div class="sidebar-foot"><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
       </aside>
       <div class="main-col">
         <header>
@@ -841,7 +852,7 @@
             <button type="button" class="btn" id="reset-btn">Reset</button>
             <button type="button" class="btn" id="send-btn">Send ↑</button>
           </div>
-          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a></div>
+          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
         </div>
       </div>
     </div>
@@ -913,17 +924,31 @@
       <div id="cashapp-checkout-box">
         <h3 id="cashapp-title" style="color:var(--cashapp);">Send $4 on Cash App</h3>
         <p style="font-size:0.83rem;color:#d4d4d8;margin-top:6px;line-height:1.5;">
-          On mobile, tap the green button below. On PC, send to <strong id="cashapp-tag-label">$Cashtag</strong> on your phone and include this exact code in the Cash App <strong>"For"</strong> note:
+          Send the exact amount on Cash App to <strong id="cashapp-tag-label">$Cashtag</strong>. On mobile, the green button opens Cash App with the amount and this code. On a computer, send it from the Cash App app on your phone. The code must be in the <strong>"For"</strong> note or the payment will not match your account.
         </p>
         <div class="code-pill" id="cashapp-code-pill" title="Click to copy code"></div>
         <div class="cashapp-actions">
           <a href="#" target="_blank" rel="noopener noreferrer" class="btn-cashapp" id="cashapp-pay-link">Open Cash App & Pay ↗</a>
           <button type="button" class="btn-verify-now" id="cashapp-verify-btn">I Sent It — Verify Now</button>
         </div>
-        <div id="cashapp-status-msg" style="margin-top:10px;font-size:0.8rem;color:var(--amber);">Auto-checking for your Cash App payment receipt...</div>
+        <p id="cashapp-next" style="font-size:0.8rem;color:#d4d4d8;margin-top:10px;line-height:1.45;">When Cash App's receipt matches this code, the plan you chose unlocks and your message pool updates. This page refreshes on its own. If nothing changes after a few minutes, email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> with the code.</p>
+        <div id="cashapp-status-msg" style="margin-top:8px;font-size:0.8rem;color:var(--amber);">Waiting for you to send the Cash App payment. We will check for the receipt automatically.</div>
       </div>
       <p class="plans-legal" id="plans-legal">By subscribing you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
       <button type="button" class="plans-close" id="plans-close">Close</button>
+    </div>
+  </div>
+
+  <div id="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+    <div class="welcome-card">
+      <h2 id="welcome-title">Welcome to Daedalus</h2>
+      <p>Daedalus is an AI for science, code, and live data. It works through physics and math, checks code, and can look up live prices and weather.</p>
+      <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days, with no message cap, and includes Daedalus 1.2. Upgrades are Cash App only, from Plans.</p>
+      <p>Try one of these, or start with your own question:</p>
+      <button type="button" class="welcome-try" data-prompt="Calculate the orbital velocity and orbital period of a satellite at 400 km altitude.">Orbital velocity at 400 km</button>
+      <button type="button" class="welcome-try" data-prompt="What is the current Bitcoin price?">Current Bitcoin price</button>
+      <button type="button" class="welcome-try" data-prompt="Prove that the integral from 0 to infinity of sin(x)/x dx equals pi/2.">A short proof</button>
+      <button type="button" id="welcome-start">Start chatting</button>
     </div>
   </div>
 
@@ -1676,7 +1701,23 @@ window.previewHtmlArtifact = function(btn) {
       if (window.turnstile && turnstileWidget !== null) { try { turnstile.reset(turnstileWidget); } catch (e) {} }
     }
     function showAuth() { showLanding(); }
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
+    let welcomeSeen = true;
+    function maybeShowWelcome() {
+      if (welcomeSeen) return;
+      const modal = document.getElementById("welcome-modal");
+      if (modal) modal.classList.add("open");
+    }
+    async function dismissWelcome(promptText) {
+      welcomeSeen = true;
+      const modal = document.getElementById("welcome-modal");
+      if (modal) modal.classList.remove("open");
+      try { await fetch("/welcome-seen", { method: "POST", headers: authHeaders() }); } catch (e) {}
+      if (promptText) { msgInput.value = promptText; msgInput.dispatchEvent(new Event("input")); msgInput.focus(); }
+    }
+    document.querySelectorAll(".welcome-try").forEach((btn) => btn.addEventListener("click", () => dismissWelcome(btn.dataset.prompt || "")));
+    const welcomeStart = document.getElementById("welcome-start");
+    if (welcomeStart) welcomeStart.addEventListener("click", () => dismissWelcome(""));
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; maybeShowWelcome(); }
     function setStatus(text, color) {
       statusEl.textContent = text; statusEl.style.color = color || "var(--green)";
       const hint = document.querySelector("#typing .typing em");
@@ -2004,6 +2045,7 @@ window.previewHtmlArtifact = function(btn) {
           return;
         }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
+        welcomeSeen = !!data.welcome_seen;
         userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
         showChatUI(data.display_name); applyPlanUI();
@@ -2052,12 +2094,13 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/verify-cashapp", { method: "POST", headers: authHeaders() });
         const data = await res.json();
         if (data.verified && data.plan) {
-          stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; localStorage.removeItem("daedalus_manual_choice"); applyPlanUI();
+          stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; localStorage.removeItem("daedalus_manual_choice"); if (data.usage) renderUsage(data.usage); applyPlanUI();
           cashappStatusMsg.style.color = "var(--green)";
           cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
           setTimeout(() => window.location.reload(), 900);
-        } else if (manual) {
-          cashappStatusMsg.textContent = data.error || data.message || "Waiting for receipt...";
+        } else {
+          cashappStatusMsg.style.color = "var(--amber)";
+          cashappStatusMsg.textContent = data.error || data.message || "Still waiting for the Cash App receipt.";
         }
       } catch (e) {} finally { if (manual) cashappVerifyBtn.disabled = false; }
     }
@@ -2083,6 +2126,17 @@ window.previewHtmlArtifact = function(btn) {
       renderCodePill(currentPaymentCode, false);
       cashappPayLink.href = data.cashapp_url || "#";
       cashappPayLink.textContent = "Pay $" + data.amount + " on Cash App ↗";
+      const next = document.getElementById("cashapp-next");
+      if (next) {
+        const unlock = data.is_prorated_upgrade
+          ? "Premium unlocks until the end of your current Plus period, with no message cap."
+          : (data.plan === "premium"
+            ? "Premium unlocks for 30 days, with no message cap."
+            : "Plus unlocks for 30 days and your weekly message pool starts right away.");
+        next.textContent = "After Cash App's receipt matches this code, " + unlock + " This page refreshes on its own. If nothing changes after a few minutes, email {{ contact_email }} with the code.";
+      }
+      cashappStatusMsg.style.color = "var(--amber)";
+      cashappStatusMsg.textContent = "Waiting for the $" + data.amount + " Cash App payment. We check for the receipt automatically.";
       cashappBox.style.display = "block"; copyPaymentCode();
       stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
     }
@@ -2559,6 +2613,7 @@ window.previewHtmlArtifact = function(btn) {
           const res = await fetch("/me", { headers: authHeaders() });
           if (res.ok) {
             const data = await res.json();
+            welcomeSeen = !!data.welcome_seen;
             userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI();
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             if (data.display_name) localStorage.setItem("nebula_name", data.display_name);

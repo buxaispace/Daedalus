@@ -36,8 +36,8 @@ def main_check():
         check("turnstile script stays off without keys", "challenges.cloudflare.com" not in home.text)
         privacy = client.get("/privacy")
         terms = client.get("/terms")
-        check("privacy publishes the policy", privacy.status_code == 200 and "AstroVectAI" in privacy.text and "13" in privacy.text and "[PLACEHOLDER:" in privacy.text and "Groq" not in privacy.text and "Render" not in privacy.text)
-        check("terms name AstroVectAI and keep other placeholders", terms.status_code == 200 and "AstroVectAI" in terms.text and "[PLACEHOLDER:" in terms.text and "OWNER LEGAL NAME" not in terms.text and "Groq" not in terms.text and "Stripe" not in terms.text)
+        check("privacy publishes the policy", privacy.status_code == 200 and "AstroVectAI" in privacy.text and "13" in privacy.text and "[PLACEHOLDER:" not in privacy.text and "Groq" not in privacy.text and "Render" not in privacy.text and "buxai@astrovect.online" in privacy.text)
+        check("terms name AstroVectAI and have no placeholders", terms.status_code == 200 and "AstroVectAI" in terms.text and "[PLACEHOLDER:" not in terms.text and "OWNER LEGAL NAME" not in terms.text and "Groq" not in terms.text and "Stripe" not in terms.text and "Florida" in terms.text)
         check("signup agreement is on the page", "I'm 13 or older and agree to the" in home.text and 'id="auth-agree"' in home.text)
 
         ip = {"X-Forwarded-For": "203.0.113.10"}
