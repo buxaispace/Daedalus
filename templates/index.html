@@ -195,8 +195,9 @@
     .msg.system { align-items: center; text-align: center; }
     .msg.system .role { display: none; }
     .msg.system .body {
-      font-size: 0.77rem; color: var(--muted); background: var(--surface);
-      border: 1px solid var(--border); padding: 6px 14px; border-radius: 999px;
+      font-size: 0.84rem; color: var(--text); background: var(--surface);
+      border: 1px solid var(--border); padding: 8px 14px; border-radius: 14px;
+      max-width: min(520px, 92%); line-height: 1.45; text-align: left; white-space: pre-wrap;
     }
 
     /* Quick-Start Empty State Grid (Pure Vector SVGs, Zero Emojis) */
@@ -287,7 +288,8 @@
     #send-btn.stop-mode { background: rgba(248,113,113,0.18); color: var(--danger); border: 1px solid rgba(248,113,113,0.4); }
     #reset-btn { background: transparent; color: var(--muted); border: 1px solid var(--border); }
 
-    .typing { display: inline-flex; gap: 5px; padding: 8px 0 8px 25px; }
+    .typing { display: inline-flex; align-items: center; gap: 5px; padding: 8px 0 8px 25px; }
+    .typing em { margin-left: 6px; font-style: normal; font-size: 0.75rem; color: var(--muted); }
     .typing span { width: 6px; height: 6px; background: var(--text); border-radius: 50%; animation: bounce 1.2s infinite ease-in-out; }
     .typing span:nth-child(2) { animation-delay: 0.15s; }
     .typing span:nth-child(3) { animation-delay: 0.3s; }
@@ -310,9 +312,13 @@
     .artifact-close-btn { background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text); padding: 5px 12px; border-radius: 8px; cursor: pointer; }
     #artifact-iframe { flex: 1 1 auto; min-height: 0; width: 100%; height: 100%; border: none; background: #fff; }
     @media (max-width: 720px) {
-      .artifact-top { padding: 8px 10px; font-size: 0.78rem; gap: 8px; }
+      .artifact-top { padding: 8px 10px; font-size: 0.78rem; gap: 8px; flex-wrap: wrap; }
+      .artifact-top > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .artifact-actions { width: 100%; justify-content: flex-end; }
       .artifact-close-btn { padding: 5px 8px; }
+      #artifact-modal { padding-bottom: env(safe-area-inset-bottom); }
     }
+    #artifact-modal.loading .artifact-top > span::after { content: " · loading…"; color: var(--amber); font-weight: 550; }
 
     #plans-modal {
       display: none; position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,0.78);
@@ -530,10 +536,13 @@
     .plan-box button:not(:disabled):hover { opacity: 0.9; }
     @media (max-width: 720px) {
       #chat { padding: var(--sp-5) var(--sp-4) var(--sp-4); }
-      #input-bar { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+      #input-bar { padding: var(--sp-2) var(--sp-3) calc(var(--sp-3) + env(safe-area-inset-bottom)); }
       .msg.ai .body { padding-left: 0; }
+      .typing { padding-left: 0; }
       .trace-hud { margin-left: 0; }
       .msg.user .body { max-width: 88%; }
+      .code-block-header { align-items: flex-start; }
+      .code-actions { flex-wrap: wrap; }
       header { padding: var(--sp-2) var(--sp-3); }
       .header-right { gap: 6px; justify-content: flex-end; }
       #logout-btn, #plans-btn, #apps-btn { padding: 5px 10px; font-size: 0.72rem; }
@@ -613,12 +622,12 @@
     @media (max-width: 480px) {
       header { flex-wrap: wrap; align-items: center; row-gap: 8px; column-gap: 8px; justify-content: flex-start; }
       .header-left { display: contents; }
-      .header-right { order: 4; margin-left: auto; }
-      .brand-header .badge, #status, #edit-name-btn { display: none; }
+      .header-right { order: 4; margin-left: auto; flex-wrap: wrap; row-gap: 4px; gap: 6px; }
+      .brand-header .badge, #edit-name-btn { display: none; }
+      #status { display: block; flex: 1 0 100%; order: 5; font-size: 0.72rem; line-height: 1.3; }
       .brand-header span { font-size: 0.95rem; }
       #model-tabs-wrap { order: 5; width: 100%; justify-content: center; }
       .model-tab-btn { flex: 1; justify-content: center; }
-      .header-right { flex-wrap: nowrap; gap: 6px; }
       #logout-btn, #plans-btn, #apps-btn { padding: 5px 9px; }
       #message { font-size: 16px; }
       #message::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -823,7 +832,7 @@
           </div>
           <div class="input-row" id="composer-row">
             <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
-            <input type="file" id="file-input" accept="image/*,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip" />
+            <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip" />
             <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
             <button type="button" class="btn" id="reset-btn">Reset</button>
             <button type="button" class="btn" id="send-btn">Send ↑</button>
@@ -1205,10 +1214,14 @@ window.previewHtmlArtifact = function(btn) {
       harness = '<script>(function(){var sent=0,H=' + harnessLines + ',A=' + headAt + ';function rep(m){if(sent++>2)return;try{parent.postMessage({daedPreviewError:String(m).slice(0,600)},"*");}catch(e){}}window.addEventListener("error",function(e){if(e&&e.message){var ln=e.lineno||0;if(ln>A+H)ln-=H;rep(e.message+(ln?" (line "+ln+" of the code)":""));}},true);window.addEventListener("unhandledrejection",function(e){rep("Unhandled promise rejection: "+((e.reason&&(e.reason.stack||e.reason.message))||e.reason));});})();<\/script>' + harness;
       harness = harness.split("__DAED_OWNS_PAN__").join(/\bpanX\b/.test(scriptText) ? "true" : "false");
       const headMatch = rawHtml.match(/<head[^>]*>/i);
-      document.getElementById("artifact-iframe").srcdoc = headMatch
+      const artifactModal = document.getElementById("artifact-modal");
+      const artifactFrame = document.getElementById("artifact-iframe");
+      artifactModal.classList.add("loading");
+      artifactFrame.onload = function() { artifactModal.classList.remove("loading"); };
+      artifactFrame.srcdoc = headMatch
         ? rawHtml.replace(headMatch[0], headMatch[0] + harness)
         : harness + rawHtml;
-      document.getElementById("artifact-modal").classList.add("open");
+      artifactModal.classList.add("open");
       if (syntaxErr) handlePreviewError(syntaxErr);
     };
 
@@ -1343,7 +1356,7 @@ window.previewHtmlArtifact = function(btn) {
 
     function closeArtifactModal() {
       if (document.fullscreenElement) { document.exitFullscreen().catch(function() {}); }
-      document.getElementById("artifact-modal").classList.remove("open");
+      document.getElementById("artifact-modal").classList.remove("open", "loading");
       document.getElementById("artifact-iframe").srcdoc = "";
     }
     document.getElementById("artifact-fullscreen").addEventListener("click", function() {
@@ -1660,7 +1673,11 @@ window.previewHtmlArtifact = function(btn) {
     }
     function showAuth() { showLanding(); }
     function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; }
-    function setStatus(text, color) { statusEl.textContent = text; statusEl.style.color = color || "var(--green)"; }
+    function setStatus(text, color) {
+      statusEl.textContent = text; statusEl.style.color = color || "var(--green)";
+      const hint = document.querySelector("#typing .typing em");
+      if (hint && text && text !== "Ready") hint.textContent = text;
+    }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
 
     function openPlansWithUpsell(reasonText) {
@@ -1900,7 +1917,7 @@ window.previewHtmlArtifact = function(btn) {
 
     function showTyping() {
       const div = document.createElement("div"); div.className = "msg ai"; div.id = "typing";
-      div.innerHTML = '<div class="role">Daedalus</div><div class="typing"><span></span><span></span><span></span></div>';
+      div.innerHTML = '<div class="role">Daedalus</div><div class="typing" aria-live="polite"><span></span><span></span><span></span><em>Working…</em></div>';
       chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
@@ -2153,12 +2170,34 @@ window.previewHtmlArtifact = function(btn) {
       preview.style.display = "flex";
     }
 
+    let statusPoll = null, sawBusyStatus = false;
+    function stopStatusPoll() { if (statusPoll) { clearInterval(statusPoll); statusPoll = null; } }
+    function startStatusPoll() {
+      stopStatusPoll(); sawBusyStatus = false;
+      if (!currentConvId) return;
+      statusPoll = setInterval(async () => {
+        try {
+          const r = await fetch("/chat/status?conversation_id=" + currentConvId, { headers: authHeaders() });
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d && d.status) { sawBusyStatus = true; setStatus(d.status, "var(--amber)"); }
+          else if (sawBusyStatus) setStatus("Thinking…", "var(--amber)");
+        } catch (e) {}
+      }, 300);
+    }
+    function readableFailure(data) {
+      const reply = data && String(data.reply || "").trim();
+      if (reply) return reply;
+      if (data && data.busy) return "Daedalus is busy right now, please try again in a minute.";
+      return "";
+    }
     function setGeneratingState(isGenerating) {
       if (isGenerating) {
         sendBtn.textContent = "Stop ■";
         sendBtn.classList.add("stop-mode");
       } else {
         activeAbortCtrl = null;
+        stopStatusPoll();
         sendBtn.textContent = "Send ↑";
         sendBtn.classList.remove("stop-mode");
         setStatus("Ready", "var(--green)");
@@ -2297,29 +2336,37 @@ window.previewHtmlArtifact = function(btn) {
       setStatus("Thinking…", "var(--amber)"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
+      startStatusPoll();
       setTimeout(refreshConversations, 600);
       try {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
         if (desktopBridge()) form.append("desktop_app", "1");
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
-        const data = await res.json(); hideTyping();
-        if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        hideTyping();
+        if (!data) addMessage("system", "Daedalus is busy right now, please try again in a minute.");
+        else if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
         else if (data.error) addMessage("system", "Error: " + data.error);
         else if (data.computer_use && desktopBridge() && sentConvId === currentConvId) { await runInlineComputerUse(data, sentConvId); }
         else if (data.computer_use && sentConvId === currentConvId) { addMessage("ai", "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)", null, true); }
         else if (data.computer_upgrade && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); addUpgradeButton(data.reply); }
         else if (data.desktop_required && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); }
-        else if (sentConvId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId); }
-        if (data.usage) renderUsage(data.usage); else refreshUsage();
+        else if (sentConvId === currentConvId) {
+          const reply = readableFailure(data) || "I couldn't complete that reply. Please try again.";
+          addMessage("ai", reply, data.trace, true);
+          if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId);
+        }
+        if (data && data.usage) renderUsage(data.usage); else refreshUsage();
         await refreshConversations();
-        if (data.title && sentConvId === currentConvId) {
+        if (data && data.title && sentConvId === currentConvId) {
           const t = convList.querySelector(".conv-item.active .title-text");
           if (t && t.textContent === "New chat") t.textContent = data.title;
         }
       } catch (err) {
         hideTyping();
-        if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
+        if (err.name !== "AbortError") addMessage("system", "The request didn't finish. Please try again.");
       }
       setGeneratingState(false); msgInput.focus();
     }
@@ -2340,14 +2387,18 @@ window.previewHtmlArtifact = function(btn) {
       setGeneratingState(true);
       try {
         const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
-        const data = await res.json(); hideTyping(); refreshUsage();
-        if (data.limit_reached || data.rate_limited) showLimitNotice(data);
-        else if (data.error) addMessage("system", "Error: " + data.error);
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        hideTyping(); refreshUsage();
+        if (!data) addMessage("system", "The server couldn't read that file. Please try again.");
+        else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
+        else if (data.error) addMessage("system", data.error);
+        else if (!String(data.reply || "").trim()) addMessage("system", "The server couldn't read that file. Please try again.");
         else addMessage("ai", data.reply, data.trace, true);
         refreshConversations();
       } catch (err) {
         hideTyping();
-        if (err.name !== "AbortError") addMessage("system", "Network error: " + err.message);
+        if (err.name !== "AbortError") addMessage("system", "The server couldn't read that file. Please try again.");
       }
       setGeneratingState(false); msgInput.focus();
     }
