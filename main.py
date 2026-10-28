@@ -9,6 +9,7 @@ import math
 import cmath
 import statistics
 import zipfile
+import zlib
 import secrets
 import base64
 import io
@@ -281,10 +282,39 @@ HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_prim
 STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier", default="")
 STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
 BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
+BUSY_STATUS = "busy, retrying…"
+EMPTY_REPLY_MESSAGE = "I couldn't complete that reply. Please try again."
+_CHAT_STATUS: Dict[int, str] = {}
+_CHAT_STATUS_LOCK = threading.Lock()
 
 
 class DaedalusBusy(RuntimeError):
     pass
+
+
+def chat_status_set(conv_id: int, text: str) -> None:
+    with _CHAT_STATUS_LOCK:
+        if text:
+            _CHAT_STATUS[int(conv_id)] = text
+        else:
+            _CHAT_STATUS.pop(int(conv_id), None)
+
+
+def chat_status_get(conv_id: int) -> str:
+    with _CHAT_STATUS_LOCK:
+        return _CHAT_STATUS.get(int(conv_id), "")
+
+
+def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
+    """One line the owner can grep. Route, error type, model, and time only — never the user's text."""
+    rec = {
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "route": (route or "")[:80],
+        "error": (error_type or "error")[:80],
+    }
+    if model:
+        rec["model"] = str(model)[:80]
+    print("[user-error] " + json.dumps(rec, separators=(",", ":")), flush=True)
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
@@ -1900,7 +1930,7 @@ def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int
     return body
 
 
-def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None) -> Optional[str]:
+def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None, ignore_cooldown: bool = False, timeout_s: Optional[float] = None) -> Optional[str]:
     """One free OpenRouter completion for one model id.
 
     A 429 cools that id down and returns immediately so the next free model still gets a real try.
@@ -1911,7 +1941,7 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
     """
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     model_id = (model or OPENROUTER_MODEL_12).strip()
-    if not key or not model_id or time.monotonic() < _OR_COOLDOWN_UNTIL.get(model_id, 0.0):
+    if not key or not model_id or (not ignore_cooldown and time.monotonic() < _OR_COOLDOWN_UNTIL.get(model_id, 0.0)):
         return None
     if not _or12_allowed(model_id):
         print(f"[openrouter] refused non-free model {model_id}", flush=True)
@@ -1920,7 +1950,7 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
 
     def post(msgs: List[dict], budget: int, effort: Optional[str]) -> Any:
         body = openrouter_12_body(msgs, temperature, budget, effort, model_id)
-        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(90.0, connect=5.0), headers=headers)
+        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(timeout_s or 90.0, connect=5.0), headers=headers)
 
     def cool(kind: str, response: Any) -> None:
         seconds = openrouter_12_cooldown_seconds(kind, _retry_after_seconds(getattr(response, "headers", None)))
@@ -2154,6 +2184,44 @@ def _strict_call(tier: str, msgs: List[dict], temp: float, mt: int, eff: Optiona
     if STRICT_RAISE.get():
         raise DaedalusBusy(BUSY_MESSAGE)
     return ""  # a helper pass keeps the main answer when the tier's model is unavailable
+
+
+def retry_free_12_once(messages: List[dict], temperature: float, max_tokens: int, effort: Optional[str]) -> str:
+    """One short try of each free 1.2 model after both were rate-limited or busy. Raises DaedalusBusy."""
+    for model_id in openrouter_12_chain():
+        out = call_openrouter(messages, temperature, max_tokens, effort, model=model_id, ignore_cooldown=True, timeout_s=8.0)
+        if out and out.strip():
+            served = SERVED_MODELS.get()
+            if served is not None and getattr(_LLM_TL, "model", None):
+                served.append(_LLM_TL.model)
+            return out
+    raise DaedalusBusy(BUSY_MESSAGE)
+
+
+async def answer_or_busy_retry(version: str, active_model: str, messages: List[dict], temperature: float, max_out: int, effort: Optional[str], conv_id: int) -> Tuple[str, bool]:
+    """Return (reply, failed). A failed 1.2 turn shows busy, retrying… and tries each free model once more."""
+    STRICT_RAISE.set(True)
+    try:
+        raw = await asyncio.to_thread(call_llm_with_failover, active_model, messages, temperature, max_out, False, effort)
+        return raw or "", False
+    except DaedalusBusy:
+        if version != "1.2":
+            return "", True
+        chat_status_set(conv_id, BUSY_STATUS)
+        raw = ""
+        try:
+            await asyncio.sleep(0.8)
+            raw = await asyncio.wait_for(
+                asyncio.to_thread(retry_free_12_once, messages, temperature, max_out, effort),
+                timeout=16.0,
+            )
+        except (DaedalusBusy, asyncio.TimeoutError):
+            raw = ""
+        finally:
+            chat_status_set(conv_id, "")
+        return raw or "", not (raw or "").strip()
+    finally:
+        STRICT_RAISE.set(False)
 
 
 def call_llm_with_failover(*args, **kwargs) -> str:
@@ -3948,14 +4016,28 @@ def get_user_conversation(db: Session, user: User, conversation_id: int) -> Conv
     return conv
 
 
+def _strip_leak_segment(cleaned: str) -> str:
+    cleaned = re.sub(r"<(think|thinking|reasoning|reflection|analysis)>[\s\S]*?</\1>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*<(?:think|thinking|reasoning|analysis)>[\s\S]*?(?=```|^#{1,3} |\Z)", "", cleaned, flags=re.IGNORECASE | re.MULTILINE) if re.match(r"\s*<(?:think|thinking|reasoning|analysis)>", cleaned, re.I) else cleaned
+    cleaned = re.sub(r"^\s*[\s\S]*?</(?:think|thinking|reasoning|reflection|analysis)>", "", cleaned, count=1, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!--\s*DAEDALUS_CTX_START\s*-->[\s\S]*?<!--\s*DAEDALUS_CTX_END\s*-->", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"<(?:tool_call|tool_calls|function_call|tool_response|tool_result|start_function_call)>[\s\S]*?</(?:tool_call|tool_calls|function_call|tool_response|tool_result|start_function_call|end_function_call)>",
+        "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"<(?:tool_call|tool_calls|function_call|tool_response|tool_result|start_function_call)\b[^>]*>(?:(?!\n\s*\n)[\s\S]){0,2500}",
+        "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<\|(?:tool_call|tool_calls|function_call|im_start|im_end|channel|think|thinking|analysis|final)\|>", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<!--\s*(?:DAEDALUS_CTX_START|DAEDALUS_CTX_END|COMPUTER_USE)\s*-->", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"</(?:tool_call|tool_calls|function_call|think|thinking|reasoning|reflection|analysis|end_function_call)>", "", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
 def strip_thinking_and_tool_tags(text: str) -> str:
     if not text:
         return ""
-    cleaned = re.sub(r"<(think|thinking|reasoning|reflection)>[\s\S]*?</\1>", "", text, flags=re.IGNORECASE)
-    cleaned = re.sub(r"^\s*<(?:think|thinking|reasoning)>[\s\S]*?(?=```|^#{1,3} |\Z)", "", cleaned, flags=re.IGNORECASE | re.MULTILINE) if re.match(r"\s*<(?:think|thinking|reasoning)>", cleaned, re.I) else cleaned
-    cleaned = re.sub(r"^\s*[\s\S]*?</(?:think|thinking|reasoning)>", "", cleaned, count=1, flags=re.IGNORECASE)
-    cleaned = re.sub(r"<tool_call>[\s\S]*?</tool_call>", "", cleaned, flags=re.IGNORECASE).strip()
-    return cleaned if cleaned else text.strip()
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    return "".join(p if p.startswith("```") else _strip_leak_segment(p) for p in parts).strip()
 
 
 def ensure_code_fences(text: str) -> str:
@@ -4799,6 +4881,36 @@ def strip_planning_paragraphs(text: str) -> str:
     return out if out else text
 
 
+_LEAK_LINE = re.compile(
+    r"^(?:"
+    r"(?:okay|ok|alright),?\s+so\s+the user\b.*|"
+    r"the user (?:wants|asks|asked|is asking|needs|requested)\b.*|"
+    r"(?:the )?(?:prompt|request|question) (?:asks|wants|says)\b.*|"
+    r"my plan\b.*|(?:\*\*)?plan:\*?\*?\s*(?:i|we|call|use|first|search|the user)\b.*|"
+    r"(?:first|now|next),?\s+i(?:'|’)ll\b.*|"
+    r"i(?:'|’)ll (?:call|use|invoke|search|look up)\b.*|"
+    r"let me (?:call|use|invoke|search|look up)\b.*|"
+    r"(?:calling|invoking) (?:the |a )?(?:tool|function)\b.*|"
+    r"tool(?:_| )calls?\s*:.*|"
+    r"internal(?: note)?\s*:.*"
+    r")$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def drop_leak_paragraphs(text: str) -> str:
+    """Drop lines that are only planning notes or tool-call narration. Tutorial prose stays."""
+    if not text or not _LEAK_LINE.search(text):
+        return text
+    parts = re.split(r"(```[\s\S]*?```)", text)
+
+    def one(seg: str) -> str:
+        kept = [ln for ln in seg.split("\n") if not (ln.strip() and _LEAK_LINE.match(ln.strip()))]
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
+
+    return "".join(p if p.startswith("```") else one(p) for p in parts).strip()
+
+
 _TEX_LEAK = re.compile(r"\\(?:frac|dfrac|tfrac|sqrt|boxed|mathrm|textrm|text|left|right)\b|\\\[|\\\]|\\\(|\\\)")
 
 
@@ -4813,7 +4925,7 @@ def strip_tex_leaks(text: str) -> str:
 
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
-    text = strip_planning_paragraphs(strip_thinking_and_tool_tags(text or ""))
+    text = drop_leak_paragraphs(strip_planning_paragraphs(strip_thinking_and_tool_tags(text or "")))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
     text = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", text))
     text = re.sub(r"((?:\S{1,8}\s+){1,3}?)\1{7,}", r"\1", text)
@@ -4914,6 +5026,12 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     cleaned = "".join(x if x.startswith("```") else re.sub(r"(?<=[A-Za-zα-ωΑ-Ω])_\(([A-Za-z][A-Za-z0-9]{0,15})\)", r"_\1", x) for x in re.split(r"(```[\s\S]*?```)", cleaned))
     cleaned = strip_tex_leaks(repair_doubled_digit_groups(cleaned))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
+
+
+def visible_reply(text: str, allow_identity_intro: bool = False) -> str:
+    """User-visible reply. A reply that was only planning or tool text becomes a short readable line."""
+    final = sanitize_response(text, allow_identity_intro=allow_identity_intro)
+    return final if (final or "").strip() else EMPTY_REPLY_MESSAGE
 
 
 def is_false_refusal(content: str) -> bool:
@@ -10293,6 +10411,12 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
     })
 
 
+@app.get("/chat/status")
+async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    get_user_conversation(db, user, conversation_id)
+    return {"status": chat_status_get(conversation_id)}
+
+
 @app.post("/chat")
 async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
@@ -10627,17 +10751,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
                 served_models.append("openrouter:" + agent_model_for_version(version))
             else:
-                STRICT_RAISE.set(True)
-                try:
-                    raw = await asyncio.to_thread(
-                        call_llm_with_failover, active_model, messages, temperature, max_out, False, effort
-                    )
-                except DaedalusBusy:
-                    STRICT_RAISE.set(False)
+                raw, busy_failed = await answer_or_busy_retry(version, active_model, messages, temperature, max_out, effort, conv.id)
+                if busy_failed:
                     print(f"[strict] conv={conv.id} no allowed model available", flush=True)
+                    log_user_facing_error("/chat", "busy", normalize_model_slug(model) or version)
                     return JSONResponse({"reply": BUSY_MESSAGE, "title": conv.title, "model": f"Daedalus {version}", "model_requested": normalize_model_slug(model),
                                          "trace": ["Busy: no full-size model available"], "usage": usage_status(db, user), "busy": True})
-                STRICT_RAISE.set(False)
             stage_times["main"] = round(time.monotonic() - t_main, 2)
             prose_len = len(re.sub(r"\\boxed\{[^\n]*\}|\*\*\[[^\n]*?\]\*\*|[\\\s]+", "", raw or ""))
             if version not in ("sol", "astra") and re.search(r"\b(?:derived?|derivation|show (?:your |the )?(?:work|steps)|step[- ]by[- ]step|prove|each derived|explain)\b", lowered_text) and prose_len < 160 and time.monotonic() - t_start < 12.0:
@@ -10905,7 +11024,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
         if wants_run:
             raw = append_requested_program_output(raw, user_text)
-        final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
+        final = visible_reply(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
+        if final == EMPTY_REPLY_MESSAGE:
+            log_user_facing_error("/chat", "empty_reply", normalize_model_slug(model) or version)
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
         final = normalize_coordinate_hemispheres(strip_empty_links(final))
         res_set = set(locals().get("res_urls") or [])
@@ -10946,14 +11067,118 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
     except AgentModelError as e:
         usage_refund(db, user, charged)
+        log_user_facing_error("/chat", "AgentModelError", normalize_model_slug(model) if model else None)
         body = {"error": str(e), "usage": usage_status(db, user)}
         if e.status == 429:
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
     except Exception as e:
-        print(f"Chat error: {e}")
+        print(f"Chat error: {type(e).__name__}", flush=True)
+        log_user_facing_error("/chat", type(e).__name__, normalize_model_slug(model) if model else None)
         usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered a temporary issue processing that request. Please try again."}, status_code=500)
+
+
+PDF_UPLOAD_ERRORS = {
+    "too_large": "This PDF is too large. The limit is 20 MB.",
+    "unreadable": "This PDF couldn't be read. It may be damaged or empty.",
+    "unsupported": "This PDF isn't supported. It may be encrypted or image-only.",
+    "server": "The server couldn't read that PDF. Please try again.",
+}
+
+
+class UploadReadError(Exception):
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+def looks_like_pdf(filename: str, content_type: str, content: bytes) -> bool:
+    ext = os.path.splitext((filename or "").lower())[1]
+    ctype = (content_type or "").lower().split(";", 1)[0].strip()
+    head = content[:5] if content else b""
+    return ext == ".pdf" or ctype in ("application/pdf", "application/x-pdf") or head.startswith(b"%PDF")
+
+
+def _pdf_unescape(raw: str) -> str:
+    out: List[str] = []
+    i = 0
+    while i < len(raw):
+        if raw[i] == "\\" and i + 1 < len(raw):
+            n = raw[i + 1]
+            mapping = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+            if n in mapping:
+                out.append(mapping[n])
+                i += 2
+                continue
+            if n.isdigit():
+                octal = n
+                j = i + 2
+                while j < len(raw) and len(octal) < 3 and raw[j].isdigit():
+                    octal += raw[j]
+                    j += 1
+                out.append(chr(int(octal, 8) % 256))
+                i = j
+                continue
+            out.append(n)
+            i += 2
+            continue
+        out.append(raw[i])
+        i += 1
+    return "".join(out)
+
+
+def _pdf_literals(blob: str) -> str:
+    parts: List[str] = []
+    for m in re.finditer(r"\(((?:\\.|[^\\)])*)\)\s*Tj", blob):
+        parts.append(_pdf_unescape(m.group(1)))
+    for m in re.finditer(r"\[((?:[^\[\]]|\([^)]*\))*)\]\s*TJ", blob, flags=re.S):
+        bits = re.findall(r"\(((?:\\.|[^\\)])*)\)", m.group(1))
+        parts.append("".join(_pdf_unescape(b) for b in bits))
+    return "\n".join(p for p in parts if p.strip())
+
+
+def _pdf_plain_text(content: bytes) -> str:
+    if not content or not content.startswith(b"%PDF"):
+        raise UploadReadError("unreadable", PDF_UPLOAD_ERRORS["unreadable"])
+    if b"/Encrypt" in content[:200000]:
+        raise UploadReadError("unsupported", PDF_UPLOAD_ERRORS["unsupported"])
+    blobs = [content.decode("latin-1", errors="ignore")]
+    for m in re.finditer(br"stream\r?\n", content):
+        end = content.find(b"endstream", m.end())
+        if end < 0 or end - m.end() > 2_000_000:
+            continue
+        data = content[m.end():end]
+        if data.endswith(b"\r\n"):
+            data = data[:-2]
+        elif data.endswith(b"\n"):
+            data = data[:-1]
+        try:
+            blobs.append(zlib.decompress(data).decode("latin-1", errors="ignore"))
+        except Exception:
+            continue
+    text = "\n".join(t for t in (_pdf_literals(b) for b in blobs) if t.strip())
+    text = "".join(ch if ch in "\n\t" or ch.isprintable() else " " for ch in text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) >= 12:
+        return text[:35000]
+    if b"/Image" in content or b"/XObject" in content:
+        raise UploadReadError("unsupported", PDF_UPLOAD_ERRORS["unsupported"])
+    raise UploadReadError("unreadable", PDF_UPLOAD_ERRORS["unreadable"])
+
+
+def describe_pdf_upload(filename: str, content_type: str, content: bytes, limit: Optional[int] = None) -> Tuple[str, str]:
+    """('ok', text) or (too_large|unreadable|unsupported|server, message the user can read)."""
+    cap = MAX_FILE_SIZE if limit is None else limit
+    if len(content or b"") > cap:
+        return "too_large", PDF_UPLOAD_ERRORS["too_large"]
+    try:
+        return "ok", _pdf_plain_text(content or b"")
+    except UploadReadError as exc:
+        return exc.kind, str(exc)
+    except Exception:
+        return "server", PDF_UPLOAD_ERRORS["server"]
 
 
 def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[str]:
@@ -11031,15 +11256,25 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
     try:
         conv = get_user_conversation(db, user, conversation_id)
         content = await file.read(MAX_FILE_SIZE + 1)
-        if len(content) > MAX_FILE_SIZE:
-            return JSONResponse({"error": "File too large (max 20 MB)"}, status_code=400)
         fname = file.filename or "uploaded_file"
         ext = os.path.splitext(fname.lower())[1]
         ctype = (file.content_type or "").lower()
-        code_payload = extract_text_from_uploaded_file(fname, content)
+        pdf_payload = None
+        if looks_like_pdf(fname, ctype, content[:8]):
+            kind, payload = describe_pdf_upload(fname, ctype, content)
+            if kind != "ok":
+                raise UploadReadError(kind, payload)
+            pdf_payload = payload
+        elif len(content) > MAX_FILE_SIZE:
+            raise UploadReadError("too_large", "File too large (max 20 MB)")
+        code_payload = None if pdf_payload is not None else extract_text_from_uploaded_file(fname, content)
         search_vectors: List[str] = []
 
-        if code_payload:
+        if pdf_payload is not None:
+            trace_log.append(f"Ingested PDF ({fname})")
+            visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
+            stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n### Uploaded PDF: `{fname}`\n{pdf_payload}\nRequest: {(caption or 'Read this PDF and answer from it.').strip()}\n<!--DAEDALUS_CTX_END-->"
+        elif code_payload:
             trace_log.append(f"Ingested Code ({fname})")
             visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n{code_payload}\nRequest: {(caption or 'Analyze, debug, and optimize this code.').strip()}\n<!--DAEDALUS_CTX_END-->"
@@ -11142,8 +11377,11 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         raw = strip_out_of_range_citations(raw, len(locals().get("cited_sources") or []))
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
-        final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", lowered_text)))
-        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) else final
+        caption_l = (caption or "").lower()
+        final = visible_reply(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", caption_l)))
+        if final == EMPTY_REPLY_MESSAGE:
+            log_user_facing_error("/upload", "empty_reply", normalize_model_slug(model))
+        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", caption_l) else final
         final = normalize_coordinate_hemispheres(final)
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
@@ -11154,16 +11392,23 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
+    except UploadReadError as e:
+        usage_refund(db, user, charged)
+        log_user_facing_error("/upload", e.kind, normalize_model_slug(model))
+        status = 500 if e.kind == "server" else 400
+        return JSONResponse({"error": str(e), "error_type": e.kind}, status_code=status)
     except AgentModelError as e:
         usage_refund(db, user, charged)
+        log_user_facing_error("/upload", "AgentModelError", normalize_model_slug(model))
         body = {"error": str(e)}
         if e.status == 429:
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
     except Exception as e:
-        print(f"Upload error: {e}")
+        print(f"Upload error: {type(e).__name__}", flush=True)
+        log_user_facing_error("/upload", "server", normalize_model_slug(model))
         usage_refund(db, user, charged)
-        return JSONResponse({"error": "Daedalus encountered an issue analyzing that file. Please try again."}, status_code=500)
+        return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(file.filename or "", file.content_type or "", b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
 
 
 @app.post("/reset")
