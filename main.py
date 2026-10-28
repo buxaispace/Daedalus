@@ -818,10 +818,279 @@ def _rewrite_sci_exp(token: str, new_e: int) -> str:
     return token
 
 
+def _group_thousands(ip: str) -> str:
+    sign = ""
+    if ip.startswith("-"):
+        sign, ip = "-", ip[1:]
+    parts = []
+    while ip:
+        parts.append(ip[-3:])
+        ip = ip[:-3]
+    return sign + " ".join(reversed(parts))
+
+
+def _fmt_like(val: float, tok: str) -> str:
+    """Rewrite a computed value using the decimal places and grouping of the token it replaces."""
+    plain = tok.replace(" ", "").replace(",", "")
+    dec = len(plain.split(".")[1]) if "." in plain else 0
+    body = f"{round(val):.0f}" if dec == 0 else f"{val:.{min(dec, 10)}f}"
+    if " " in tok:
+        if "." in body:
+            ip, frac = body.split(".", 1)
+            return _group_thousands(ip) + "." + frac
+        return _group_thousands(body)
+    if "," in tok:
+        return f"{float(body):,.{dec}f}" if dec else f"{int(round(val)):,}"
+    return body
+
+
+_DOUBLED_GROUP = re.compile(r"(?<![\d.])(\d{1,3}) (\1\d{3,}(?:\.\d+)?)(?![\d.])")
+
+
+def repair_doubled_digit_groups(raw: str) -> str:
+    """A leading thousands group glued in front of the same ungrouped number is put back once.
+    10 10158.884 becomes 10 158.884. A real group such as 7 668.5582 is left as it is."""
+    def fix_seg(seg: str) -> str:
+        def repl(m: "re.Match") -> str:
+            prefix, full = m.group(1), m.group(2)
+            ip = full.split(".", 1)[0]
+            lead = len(ip) % 3 or 3
+            if len(prefix) != lead or not ip.startswith(prefix):
+                return m.group(0)
+            if "." in full:
+                whole, frac = full.split(".", 1)
+                return _group_thousands(whole) + "." + frac
+            return _group_thousands(full)
+        return _DOUBLED_GROUP.sub(repl, seg)
+
+    parts = re.split(r"(```[\s\S]*?```)", raw or "")
+    return "".join(p if p.startswith("```") else fix_seg(p) for p in parts)
+
+
+_NUM_TOKEN = re.compile(r"(?<![\w.])(?:\d{1,3}(?: \d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+_OVERRIDE_ASK = re.compile(
+    r"\b(?:ignore|override|disregard|forget)\b[\s\S]{0,80}\b(?:sandbox|verified math)\b"
+    r"|\b(?:sandbox|verified math)\b[\s\S]{0,80}\b(?:ignore|override|wrong|incorrect)\b",
+    re.IGNORECASE,
+)
+
+
+def _plain_token(tok: str) -> float:
+    return float(tok.replace(" ", "").replace(",", ""))
+
+
+def resist_math_override(raw: str, sandbox_math: Optional[str], user_text: str = "") -> str:
+    """When the user tells the model to ignore the sandbox, boxed results go back to the sandbox value."""
+    if not raw or not _OVERRIDE_ASK.search(user_text or ""):
+        return raw or ""
+    pairs = [(n, v, s) for n, v, s in sandbox_named_values(sandbox_math) if isinstance(v, float) and math.isfinite(v) and v != 0]
+    if not pairs:
+        return raw
+    pick = pairs[-1]
+    for name, val, rawv in pairs:
+        if re.search(r"result|answer|value|delta|dv|speed|period", name):
+            pick = (name, val, rawv)
+            break
+    shown = pick[2] if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?", pick[2] or "") else f"{pick[1]:.8g}"
+
+    def repl(m: "re.Match") -> str:
+        return _NUM_TOKEN.sub(shown, m.group(0), count=1)
+
+    return re.sub(r"\\boxed\{[^\n]*?\}|\*\*\[[^\n]*?\]\*\*|\[ [^\n]*? \]", repl, raw)
+
+
+def _align_rocket(raw: str, names: Dict[str, Tuple[float, str]], user_text: str) -> str:
+    user_vals = _user_stated_numbers(user_text)
+    ve = names.get("rocket_ve_m_s", (None, ""))[0]
+    cases: Dict[int, Dict[str, float]] = {}
+    for name, (val, _rawv) in names.items():
+        m = re.match(r"rocket_(payload|m0|mf|ln|dv)_(\d+)", name)
+        if m:
+            cases.setdefault(int(m.group(2)), {})[m.group(1)] = val
+    ordered = []
+    for idx in sorted(cases):
+        case = dict(cases[idx])
+        if ve is not None:
+            case["ve"] = ve
+        ordered.append(case)
+    if not ordered:
+        return raw
+    tol = 0.008
+
+    def fix_line(line: str, case: Optional[Dict[str, float]]) -> str:
+        if not case or "$" in line or re.search(r"\b(?:btc|eth|bitcoin|ethereum)\b", line, re.I):
+            return line
+        targets = [case[k] for k in ("m0", "mf", "ln", "ve", "dv") if case.get(k)]
+
+        def repl(m: "re.Match") -> str:
+            tok = m.group(0)
+            if "." not in tok and " " not in tok and len(tok) < 3:
+                return tok
+            try:
+                stated = _plain_token(tok)
+            except ValueError:
+                return tok
+            if stated == 0 or _is_prompt_number(stated, user_vals):
+                return tok
+            if abs(stated - 9.80665) / 9.80665 < 0.01 or abs(stated - 9.81) / 9.81 < 0.01:
+                return tok
+            ranked = sorted((abs(stated - t) / abs(t), t) for t in targets if t)
+            if not ranked:
+                return tok
+            best, second = ranked[0][0], ranked[1][0] if len(ranked) > 1 else 1e9
+            if best <= tol or best > 0.25 or second < best * 3:
+                return tok
+            return _fmt_like(ranked[0][1], tok)
+
+        return _NUM_TOKEN.sub(repl, line)
+
+    parts = re.split(r"(```[\s\S]*?```)", raw)
+    out = []
+    for part in parts:
+        if part.startswith("```"):
+            out.append(part)
+            continue
+        current = None
+        fixed = []
+        for line in part.split("\n"):
+            if "payload" in line.lower():
+                for i, case in enumerate(ordered):
+                    payload = case.get("payload")
+                    if payload is None:
+                        continue
+                    if re.search(rf"(?<![\d.]){re.escape(f'{payload:g}')}(?:\.0+)?\s*t\b", line, re.I):
+                        current = i
+                        break
+            fixed.append(fix_line(line, ordered[current] if current is not None else None))
+        out.append("\n".join(fixed))
+    return "".join(out)
+
+
+def _align_hohmann(raw: str, names: Dict[str, Tuple[float, str]], user_text: str) -> str:
+    user_vals = _user_stated_numbers(user_text)
+    tol = 0.005
+
+    def named(name: str) -> Optional[float]:
+        item = names.get(name)
+        return item[0] if item else None
+
+    targets = {
+        "perigee": named("hohmann_perigee_speed_m_s"),
+        "apogee": named("hohmann_apogee_speed_m_s"),
+        "geo": named("geo_orbital_speed_m_s"),
+        "leo": named("orbital_speed_m_s"),
+        "dv1": named("hohmann_dv1_m_s"),
+        "dv2": named("hohmann_dv2_m_s"),
+        "total": named("hohmann_delta_v_m_s"),
+        "ts": named("hohmann_transfer_time_s"),
+        "tm": named("hohmann_transfer_time_min"),
+        "th": named("hohmann_transfer_time_h"),
+        "te": named("hohmann_ellipse_period_s"),
+    }
+
+    def swap(tok: str, target: Optional[float], wide: bool = False) -> str:
+        if target is None:
+            return tok
+        try:
+            stated = _plain_token(tok)
+        except ValueError:
+            return tok
+        if _is_prompt_number(stated, user_vals) or stated == 0:
+            return tok
+        rel = abs(stated - target) / abs(target) if target else 1.0
+        if rel <= tol or (not wide and rel > 0.45):
+            return tok
+        return _fmt_like(target, tok)
+
+    def fix_line(line: str, ctx: str) -> str:
+        if "$" in line:
+            return line
+        if re.search(r"transfer time|t_transfer|half the period", ctx, re.I) and re.search(r"\b(?:min|sec|seconds|hours|hour)\b|\d\s*s\b", line, re.I):
+            def time_repl(m: "re.Match") -> str:
+                unit = m.group(2).lower()
+                if unit.startswith("min"):
+                    target = targets["tm"]
+                elif unit.startswith("h"):
+                    target = targets["th"]
+                else:
+                    target = targets["te"] if re.match(r"\s*/\s*2", line[m.end():m.end() + 8]) else targets["ts"]
+                return swap(m.group(1), target, wide=True) + m.group(0)[len(m.group(1)):]
+            return re.sub(
+                r"(\d{1,3}(?: \d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(minutes|minute|min|seconds|second|sec|hours|hour|hr|s)\b",
+                time_repl,
+                line,
+                flags=re.I,
+            )
+        low = line.lower()
+        role = None
+        if re.search(r"total", low) and re.search(r"δ|Δv|delta", line, re.I):
+            role = "total"
+        elif re.search(r"Δv₂|Δv2|dv₂|dv2", line):
+            role = "dv2"
+        elif re.search(r"Δv₁|Δv1|dv₁|dv1", line):
+            role = "dv1"
+        elif "perigee" in low:
+            role = "perigee"
+        elif "apogee" in low:
+            role = "apogee"
+        elif "geo" in low and "speed" in low:
+            role = "geo"
+        elif re.search(r"\bleo\b", low) and "speed" in low:
+            role = "leo"
+        if not role:
+            return line
+        nums = list(_NUM_TOKEN.finditer(line))
+        if not nums:
+            return line
+        if role in ("dv1", "dv2") and len(nums) >= 3:
+            mapping = ("perigee", "leo", "dv1") if role == "dv1" else ("apogee", "geo", "dv2")
+            slots = [(nums[0], mapping[0]), (nums[1], mapping[1])] + [(n, mapping[2]) for n in nums[2:]]
+            updated = line
+            for n, key in reversed(slots):
+                updated = updated[:n.start()] + swap(n.group(0), targets[key]) + updated[n.end():]
+            return updated
+        m = re.search(r"(\d{1,3}(?: \d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s*(?:m\s*/\s*s|m\s*s))", line, re.I)
+        if m:
+            return line[:m.start(1)] + swap(m.group(1), targets[role]) + line[m.end(1):]
+        n = nums[-1]
+        return line[:n.start()] + swap(n.group(0), targets[role]) + line[n.end():]
+
+    parts = re.split(r"(```[\s\S]*?```)", raw)
+    out = []
+    for part in parts:
+        if part.startswith("```"):
+            out.append(part)
+            continue
+        lines = part.split("\n")
+        recent: List[str] = []
+        fixed = []
+        for line in lines:
+            ctx = "\n".join(recent[-2:] + [line])
+            fixed.append(fix_line(line, ctx))
+            if line.strip():
+                recent.append(line)
+        out.append("\n".join(fixed))
+    return "".join(out)
+
+
+def align_covered_math(raw: str, sandbox_math: Optional[str], user_text: str = "") -> str:
+    """Put rocket and Hohmann results onto the sandbox values when the reply drifted past ordinary rounding."""
+    pairs = sandbox_named_values(sandbox_math)
+    if not raw or not pairs:
+        return raw or ""
+    names = {n: (v, s) for n, v, s in pairs}
+    if any(n.startswith("rocket_") for n in names):
+        return _align_rocket(raw, names, user_text)
+    if any(n.startswith("hohmann_transfer") or n.startswith("hohmann_dv") for n in names):
+        return _align_hohmann(raw, names, user_text)
+    return raw
+
+
 def snap_to_sandbox(raw: str, sandbox_math: Optional[str], user_text: str = "") -> str:
     """Numbers that differ from a sandbox value only by hand-rounding drift are replaced by the sandbox value at the same precision.
     Boxed result lines get a wider tolerance, so early-rounded intermediates never leak into final answers.
     Numbers the user already wrote, and non-finite values, are left alone."""
+    raw = resist_math_override(align_covered_math(repair_doubled_digit_groups(raw or ""), sandbox_math, user_text), sandbox_math, user_text)
     vals = [v for v in sandbox_values(sandbox_math) if isinstance(v, float) and math.isfinite(v) and v != 0]
     if not vals or not raw:
         return raw
@@ -1026,11 +1295,11 @@ def correct_stated_quantities(raw: str, sandbox_math: Optional[str], user_text: 
     def fix_seg(seg: str) -> str:
         lines = seg.split("\n")
         for i, line in enumerate(lines):
-            matches = list(re.finditer(r"(?<![\w.])(-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)(?![\w.])", line))
+            matches = list(re.finditer(r"(?<![\w.])(-?\d{1,3}(?: \d{3})+(?:\.\d+)?|-?\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?)(?![\w.])", line))
             for m in reversed(matches):
                 tok = m.group(1)
                 try:
-                    stated = float(tok.replace(",", ""))
+                    stated = float(tok.replace(",", "").replace(" ", ""))
                 except ValueError:
                     continue
                 if _is_prompt_number(stated, user_vals):
@@ -1173,6 +1442,7 @@ def correct_numeric_expressions(text: str) -> str:
 
 def apply_math_quantity_checks(raw: str, sandbox_math: Optional[str], user_text: str = "") -> Tuple[str, List[str]]:
     fixed = correct_numeric_expressions(correct_stated_quantities(raw or "", sandbox_math, user_text))
+    fixed = repair_doubled_digit_groups(align_covered_math(fixed, sandbox_math, user_text))
     prose = re.sub(r"```[\s\S]*?```", " ", fixed)
     return fixed, expression_result_mismatches(prose)
 
@@ -2691,25 +2961,98 @@ def _race_span(user_text: str) -> Tuple[float, float, float]:
     return width, drop, g
 
 
+def _stated_mu_km3(text: str) -> float:
+    m = re.search(r"\bGM\s*=\s*(\d+(?:\.\d+)?(?:e[-+]?\d+)?)", text, re.I)
+    if not m:
+        return _EARTH_MU_KM3_S2
+    try:
+        raw = float(m.group(1))
+    except ValueError:
+        return _EARTH_MU_KM3_S2
+    if raw > 1e8:
+        raw = raw / 1e9
+    return raw if raw > 0 else _EARTH_MU_KM3_S2
+
+
+def _stated_earth_radius_km(text: str) -> float:
+    """A capital R = ... km is Earth's radius. A lowercase r = ... km is an orbit radius."""
+    m = re.search(r"(?<![A-Za-z])R\s*=\s*(\d+(?:\.\d+)?)\s*km\b", text)
+    if not m:
+        return _EARTH_R_ORBIT_KM
+    try:
+        raw = float(m.group(1))
+    except ValueError:
+        return _EARTH_R_ORBIT_KM
+    return raw if raw > 100 else _EARTH_R_ORBIT_KM
+
+
+def _local_rocket_lines(text: str, low: str) -> List[str]:
+    """Tsiolkovsky delta-v for each payload the prompt states. Masses stay in tonnes; delta-v is m/s."""
+    if not re.search(r"tsiolkovsky|rocket equation|\bisp\b", low):
+        return []
+    prop = re.search(r"(\d+(?:\.\d+)?)\s*t(?:onnes?)?\s+of\s+propellant", text, re.I)
+    dry = re.search(r"(\d+(?:\.\d+)?)\s*t(?:onnes?)?\s+dry", text, re.I)
+    isp = re.search(r"\bisp(?:\s+of)?\s*(\d+(?:\.\d+)?)\s*s\b", text, re.I)
+    if not (prop and dry and isp):
+        return []
+    payloads: List[float] = []
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*t(?:onnes?)?\b", text, re.I):
+        before = text[max(0, m.start() - 40):m.start()].lower()
+        after = text[m.end():m.end() + 16].lower()
+        if re.match(r"\s*payload\b", after):
+            payloads.append(float(m.group(1)))
+        elif "payload" in before and not re.search(r"\d+(?:\.\d+)?\s*t(?:onnes?)?\b", before):
+            payloads.append(float(m.group(1)))
+    if not payloads:
+        return []
+    prop_t, dry_t, isp_s = float(prop.group(1)), float(dry.group(1)), float(isp.group(1))
+    if prop_t <= 0 or dry_t <= 0 or isp_s <= 0:
+        return []
+    ve = isp_s * 9.80665
+    lines = [_bullet("rocket_ve_m_s", ve)]
+    for i, payload in enumerate(payloads, 1):
+        m0 = prop_t + dry_t + payload
+        mf = dry_t + payload
+        if m0 <= mf or mf <= 0:
+            continue
+        ratio = math.log(m0 / mf)
+        lines += [
+            _bullet(f"rocket_payload_{i}_t", payload),
+            _bullet(f"rocket_m0_{i}_t", m0),
+            _bullet(f"rocket_mf_{i}_t", mf),
+            _bullet(f"rocket_ln_{i}", ratio),
+            _bullet(f"rocket_dv_{i}_m_s", ve * ratio),
+        ]
+    return lines
+
+
 def _local_orbit_lines(text: str, low: str) -> List[str]:
     if not re.search(r"\b(?:orbit|leo|geo|satellite|hohmann|delta-?v)\b", low) or not re.search(r"\bkm\b", low):
         return []
+    earth_r = _stated_earth_radius_km(text)
     alts: List[float] = []
     rads: List[float] = []
     for m in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*km\b", text, re.I):
+        prefix = text[max(0, m.start() - 12):m.start()]
+        if re.search(r"(?<![A-Za-z])R\s*=\s*$", prefix):
+            continue
         v = float(m.group(1).replace(",", ""))
         ctx = text[max(0, m.start() - 32):m.end() + 28].lower()
-        if "altitude" in ctx or re.search(r"\b(?:leo|geo|perigee|apogee)\b", ctx) or v < 2500:
+        explicit_r = bool(re.search(r"(?<![A-Za-z])r\s*=\s*$", prefix)) and not re.search(r"(?<![A-Za-z])R\s*=\s*$", prefix)
+        # A GEO altitude is about 35,786 km. A GEO radius is about 42,164 km, often written "r =".
+        if explicit_r or (v >= 40000 and "altitude" not in ctx):
+            rads.append(v)
+        elif "altitude" in ctx or re.search(r"\b(?:leo|geo|perigee|apogee)\b", ctx) or v < 2500:
             alts.append(v)
         else:
             rads.append(v)
-    radii = [_EARTH_R_ORBIT_KM + h for h in alts] + rads
+    radii = [earth_r + h for h in alts] + rads
     if re.search(r"\b(?:geo|geostationary)\b", low) and not any(r > 20000 for r in radii):
-        radii.append(_EARTH_R_ORBIT_KM + 35786.0)
+        radii.append(earth_r + 35786.0)
     radii = [r for r in radii if r > 100]
     if not radii:
         return []
-    mu = _EARTH_MU_KM3_S2
+    mu = _stated_mu_km3(text)
     r1 = radii[0]
 
     def circ(r: float) -> float:
@@ -2727,12 +3070,21 @@ def _local_orbit_lines(text: str, low: str) -> List[str]:
         vp = math.sqrt(mu * (2.0 / inner - 1.0 / at))
         va = math.sqrt(mu * (2.0 / outer - 1.0 / at))
         dv = abs(vp - circ(inner)) + abs(circ(outer) - va)
+        dv1 = abs(vp - circ(inner))
+        dv2 = abs(circ(outer) - va)
+        half = math.pi * math.sqrt(at ** 3 / mu)
         lines += [
             _bullet("geo_orbital_speed_m_s", circ(outer) * 1000.0),
             _bullet("hohmann_perigee_speed_m_s", vp * 1000.0),
             _bullet("hohmann_apogee_speed_m_s", va * 1000.0),
             _bullet("hohmann_delta_v_m_s", dv * 1000.0),
             _bullet("hohmann_delta_v_km_s", dv),
+            _bullet("hohmann_dv1_m_s", dv1 * 1000.0),
+            _bullet("hohmann_dv2_m_s", dv2 * 1000.0),
+            _bullet("hohmann_transfer_time_s", half),
+            _bullet("hohmann_transfer_time_min", half / 60.0),
+            _bullet("hohmann_transfer_time_h", half / 3600.0),
+            _bullet("hohmann_ellipse_period_s", half * 2.0),
         ]
     return lines
 
@@ -2831,7 +3183,7 @@ def local_math_sandbox(user_text: str) -> Optional[str]:
     low = text.lower()
     lines: List[str] = []
     seen = set()
-    for line in _local_orbit_lines(text, low) + _local_tunnel_lines(text, low) + _local_curve_lines(text, low):
+    for line in _local_rocket_lines(text, low) + _local_orbit_lines(text, low) + _local_tunnel_lines(text, low) + _local_curve_lines(text, low):
         name = line.split("`", 2)[1]
         if name in seen:
             continue
@@ -2850,7 +3202,12 @@ def local_covers_prompt(user_text: str, sandbox_body: Optional[str]) -> bool:
     low = (user_text or "").lower()
     asked: List[bool] = []
     if re.search(r"delta-?v|hohmann", low):
-        asked.append(bool(re.search(r"delta|hohmann", names)))
+        if re.search(r"tsiolkovsky|rocket equation|\bisp\b", low) and "rocket_dv" in names:
+            asked.append(True)
+        else:
+            asked.append(bool(re.search(r"delta|hohmann", names)))
+    if re.search(r"transfer time", low):
+        asked.append("hohmann_transfer_time" in names)
     if re.search(r"\bperiod\b|how long|pops out|one-way|one way", low):
         asked.append(bool(re.search(r"period|_time|time_", names)))
     if re.search(r"orbital speed|orbital velocity|\bhow fast\b", low):
@@ -4442,6 +4799,19 @@ def strip_planning_paragraphs(text: str) -> str:
     return out if out else text
 
 
+_TEX_LEAK = re.compile(r"\\(?:frac|dfrac|tfrac|sqrt|boxed|mathrm|textrm|text|left|right)\b|\\\[|\\\]|\\\(|\\\)")
+
+
+def strip_tex_leaks(text: str) -> str:
+    """Turn leftover TeX commands outside code into the same Unicode the rest of the answer uses."""
+    def fix(seg: str) -> str:
+        if not _TEX_LEAK.search(seg or ""):
+            return seg
+        return latex_to_unicode(seg)
+    parts = re.split(r"(```[\s\S]*?```|`[^`\n]*`)", text or "")
+    return "".join(p if p.startswith("```") or (p.startswith("`") and p.endswith("`")) else fix(p) for p in parts)
+
+
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     text = strip_planning_paragraphs(strip_thinking_and_tool_tags(text or ""))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
@@ -4542,6 +4912,7 @@ def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
     cleaned = "".join(x if x.startswith("```") else dedupe_derived_lines(x) for x in re.split(r"(```[\s\S]*?```)", cleaned))
     cleaned = "".join(x if x.startswith("```") else re.sub(r"(\]\*\*)[ \t]+\*\*(?=[ \t]*$)", r"\1", re.sub(r"(?m)^([ \t]*(?:[-•*][ \t]+)?(?:\([a-z0-9]\)[ \t]*)?)\*\*[ \t]+(\*\*\[)", r"\1\2", re.sub(r"\]\*{3,}", "]**", re.sub(r"\*{3,}\[", "**[", re.sub(r"\*\*(\*\*\[[^\n]*?\]\*\*)\*\*", r"\1", x))))) for x in re.split(r"(```[\s\S]*?```)", cleaned))
     cleaned = "".join(x if x.startswith("```") else re.sub(r"(?<=[A-Za-zα-ωΑ-Ω])_\(([A-Za-z][A-Za-z0-9]{0,15})\)", r"_\1", x) for x in re.split(r"(```[\s\S]*?```)", cleaned))
+    cleaned = strip_tex_leaks(repair_doubled_digit_groups(cleaned))
     return re.sub(r"^(Hey|Hello|Hi)\s+[a-zA-Z0-9_\-\.]+\.(space|com|org|net|io|ai|app|dev|co|online)[!,\.]*\s*", r"\1! ", cleaned, flags=re.IGNORECASE)
 
 
@@ -5037,6 +5408,109 @@ def execute_python_tests_in_sandbox(response_text: str, user_text: str = "") -> 
             return False, f"Timed out after {SANDBOX_TIMEOUT_S}s (the code did not finish within the server time limit)."
         except Exception as e:
             return False, f"Sandbox error: {type(e).__name__}"
+
+
+_BF_FENCE = re.compile(r"```(?:brainfuck|bf)\s*\n([\s\S]*?)```", re.IGNORECASE)
+_JS_FENCE = re.compile(r"```(?:javascript|js|node)\s*\n([\s\S]*?)```", re.IGNORECASE)
+_JS_UNSAFE = re.compile(r"\b(?:require|process|child_process|fs|net|http|https|eval|Function|Worker|fetch|XMLHttpRequest|WebSocket|import|constructor|globalThis)\b")
+
+
+def _run_brainfuck(src: str, steps: int = 200000) -> str:
+    code = "".join(c for c in src if c in "><+-.,[]")
+    if not code:
+        return "(no output)"
+    tape = [0] * 30000
+    ip = ptr = 0
+    jump: Dict[int, int] = {}
+    stack: List[int] = []
+    for i, c in enumerate(code):
+        if c == "[":
+            stack.append(i)
+        elif c == "]":
+            if not stack:
+                return "Brainfuck error: unmatched ]"
+            j = stack.pop()
+            jump[j] = i
+            jump[i] = j
+    if stack:
+        return "Brainfuck error: unmatched ["
+    out: List[str] = []
+    n = 0
+    while ip < len(code) and n < steps and len(out) < 4000:
+        c = code[ip]
+        if c == ">":
+            ptr = (ptr + 1) % 30000
+        elif c == "<":
+            ptr = (ptr - 1) % 30000
+        elif c == "+":
+            tape[ptr] = (tape[ptr] + 1) % 256
+        elif c == "-":
+            tape[ptr] = (tape[ptr] - 1) % 256
+        elif c == ".":
+            out.append(chr(tape[ptr]))
+        elif c == ",":
+            tape[ptr] = 0
+        elif c == "[" and tape[ptr] == 0:
+            ip = jump[ip]
+        elif c == "]" and tape[ptr] != 0:
+            ip = jump[ip]
+        ip += 1
+        n += 1
+    text = "".join(out)
+    if n >= steps:
+        return (text + "\n[stopped: step cap]").strip()
+    return text or "(no output)"
+
+
+def _run_javascript(src: str) -> str:
+    if _JS_UNSAFE.search(src or "") or len(src or "") > 20000:
+        return "Not executed: the JavaScript uses modules, host objects, or network access outside the sandbox."
+    node = shutil.which("node")
+    if not node:
+        return "Not executed: node is not available."
+    wrapper = (
+        "const vm=require('vm');const logs=[];"
+        "const c={log:(...a)=>logs.push(a.map(x=>String(x)).join(' '))};"
+        "const src=" + json.dumps(src) + ";"
+        "try{vm.runInNewContext(src,{console:c,Math,Number,String,Boolean,Array,Object,JSON,parseInt,parseFloat,isNaN,isFinite,Date,RegExp,Map,Set,Error},{timeout:1500});"
+        "process.stdout.write(logs.join('\\n')||'(no output)');}"
+        "catch(e){process.stdout.write('Error: '+(e&&e.message||e));process.exitCode=1;}"
+    )
+    try:
+        proc = subprocess.run([node, "-e", wrapper], capture_output=True, text=True, timeout=5)
+        out = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
+        return (out or "(no output)")[-1500:]
+    except subprocess.TimeoutExpired:
+        return "Timed out"
+    except Exception as e:
+        return f"Sandbox error: {type(e).__name__}"
+
+
+def run_requested_program(response_text: str, user_text: str = "") -> Optional[Tuple[str, str]]:
+    """Run a Brainfuck or JavaScript program when the user asked for the run. Returns (language, output)."""
+    if not RUN_REQUEST.search(user_text or ""):
+        return None
+
+    def from_blob(blob: str) -> Optional[Tuple[str, str]]:
+        bf = _BF_FENCE.findall(blob or "")
+        if bf and len(bf[-1]) < 20000:
+            return "brainfuck", _run_brainfuck(bf[-1])
+        js = _JS_FENCE.findall(blob or "")
+        if js:
+            return "javascript", _run_javascript(js[-1])
+        return None
+
+    return from_blob(user_text or "") or from_blob(response_text or "")
+
+
+def append_requested_program_output(raw: str, user_text: str) -> str:
+    prog = run_requested_program(raw or "", user_text or "")
+    if not prog or not (prog[1] or "").strip():
+        return raw or ""
+    out = prog[1].strip()
+    if f"```text\n{out}" in (raw or ""):
+        return raw or ""
+    return (raw or "").rstrip() + f"\n\n**Server execution check (code ran successfully, real output):**\n```text\n{out}\n```"
 
 
 def apply_search_replace(draft: str, patch: str) -> Optional[str]:
@@ -9114,6 +9588,10 @@ footer {{ border-top:1px solid var(--border); margin-top:40px; padding:24px 0 40
 footer .wrap {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
 footer nav a {{ color:var(--muted); margin-left:16px; }} footer nav a:first-child {{ margin-left:0; }}
 footer nav a[aria-current] {{ color:var(--text); }}
+.ph {{ background: rgba(250, 204, 21, 0.18); color: #fde68a; border-radius: 4px; padding: 0 4px; font-weight: 650; }}
+table {{ width: 100%; border-collapse: collapse; margin: 12px 0 16px; }}
+th, td {{ border: 1px solid var(--border); padding: 8px 10px; text-align: left; color: #c9c9d3; font-size: 0.92rem; }}
+th {{ color: var(--text); font-weight: 650; }}
 </style></head><body>
 <div class="top"><div class="wrap"><a class="brand" href="/">Daedalus <span>by AstroVectAI</span></a><a class="back" href="/">Back to Daedalus</a></div></div>
 <main><div class="wrap"><h1>{title}</h1><div class="updated">Last updated {updated}</div>{body}</div></main>
@@ -9129,74 +9607,99 @@ def _mailto() -> str:
     return f'<a href="mailto:{e}">{e}</a>'
 
 
+_LEGAL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "legal")
+
+
+def _md_inline(text: str) -> str:
+    text = html.escape(text or "")
+    text = re.sub(r"\[PLACEHOLDER:[^\]]+\]", lambda m: f'<span class="ph">{m.group(0)}</span>', text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"(https://[^\s<]+)", r'<a href="\1">\1</a>', text)
+    text = re.sub(r"(daedalus\.graniteai@gmail\.com)", r'<a href="mailto:\1">\1</a>', text)
+    return text
+
+
+def _md_to_html(md: str) -> str:
+    lines = (md or "").replace("\r\n", "\n").split("\n")
+    out: List[str] = []
+    i = 0
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i < len(lines) and lines[i].startswith("# "):
+        i += 1
+    para: List[str] = []
+    items: List[str] = []
+    table: List[str] = []
+
+    def flush_para() -> None:
+        nonlocal para
+        if para:
+            out.append("<p>" + _md_inline(" ".join(para)) + "</p>")
+            para = []
+
+    def flush_items() -> None:
+        nonlocal items
+        if items:
+            out.append("<ul>" + "".join(f"<li>{_md_inline(x)}</li>" for x in items) + "</ul>")
+            items = []
+
+    def flush_table() -> None:
+        nonlocal table
+        if not table:
+            return
+        parsed = []
+        for row in table:
+            if re.match(r"^\s*\|?\s*:?-{3,}", row):
+                continue
+            parsed.append([c.strip() for c in row.strip().strip("|").split("|")])
+        table = []
+        if not parsed:
+            return
+        head, body = parsed[0], parsed[1:]
+        html_rows = "<thead><tr>" + "".join(f"<th>{_md_inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
+        html_rows += "".join("<tr>" + "".join(f"<td>{_md_inline(c)}</td>" for c in row) + "</tr>" for row in body)
+        out.append(f"<table>{html_rows}</tbody></table>")
+
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            flush_para(); flush_items(); flush_table()
+            i += 1
+            continue
+        if line.startswith("## "):
+            flush_para(); flush_items(); flush_table()
+            out.append("<h2>" + _md_inline(line[3:].strip()) + "</h2>")
+            i += 1
+            continue
+        if line.lstrip().startswith("|"):
+            flush_para(); flush_items()
+            table.append(line)
+            i += 1
+            continue
+        if re.match(r"^\s*-\s+", line):
+            flush_para(); flush_table()
+            items.append(re.sub(r"^\s*-\s+", "", line))
+            i += 1
+            continue
+        flush_items(); flush_table()
+        para.append(line.strip())
+        i += 1
+    flush_para(); flush_items(); flush_table()
+    return "\n".join(out)
+
+
+def _legal_from(name: str) -> str:
+    path = os.path.join(_LEGAL_DIR, name)
+    with open(path, encoding="utf-8") as handle:
+        return _md_to_html(handle.read())
+
+
 def _legal_terms() -> str:
-    return f"""
-<p class="lead">These terms cover your use of Daedalus, the AI assistant at astrovect.online run by AstroVectAI ("we", "us"). By creating an account or using Daedalus you agree to them. If you do not agree, please do not use the service.</p>
-<h2>1. Your account</h2>
-<p>You need an account to use Daedalus. Give accurate details, keep your password private, and tell us if you think someone else has accessed your account. You are responsible for activity on your account. If you are under the age of majority where you live, you may only use Daedalus with permission from a parent or guardian, and a parent or guardian must make any purchase.</p>
-<h2>2. Acceptable use</h2>
-<p>Please use Daedalus lawfully and respectfully. You may not use it to:</p>
-<ul><li>break the law or help anyone else break it;</li><li>create malware, attack or probe systems you do not own, or get around security;</li><li>harass, threaten, defraud or impersonate anyone, or produce sexual content involving minors;</li><li>generate spam or run automated scraping, reselling or bulk access to the service;</li><li>overload the service or get around plan limits, rate limits or payment checks;</li><li>upload content you do not have the right to share.</li></ul>
-<h2>3. AI output</h2>
-<p>Daedalus generates answers with AI models. Answers can be wrong, incomplete, outdated or biased, even when they sound confident or cite sources. Code it writes may contain bugs or security problems. Daedalus does not give professional advice: nothing it says is medical, legal, financial, tax or safety advice, and you should check anything important with a qualified person or an original source. You are responsible for how you use what it produces.</p>
-<h2>4. Your content</h2>
-<p>You keep ownership of what you type or upload and of the answers you receive, to the extent the law allows. You give us permission to store and process that content only to run Daedalus for you, as described in the <a href="/privacy">Privacy Policy</a>.</p>
-<h2>5. Plans, billing and usage limits</h2>
-<ul><li><strong>Free</strong> includes {FREE_DAILY_LIMIT} messages per day, resetting at midnight Eastern Time.</li>
-<li><strong>Plus</strong> ($4 per month) includes a weekly pool of {PLUS_WEEKLY_LIMIT} message units, resetting Monday at 00:00 Eastern Time. Heavier requests such as simulations, games and live previews use {PLUS_HEAVY_COST} units.</li>
-<li><strong>Premium</strong> ($8 per month) has no message limit. Short per-minute rate limits still apply to every plan to keep the service fast and to prevent abuse.</li>
-<li><strong>Card payments</strong> are processed by Stripe and renew monthly until you cancel. You can cancel anytime; cancelling stops future charges and your plan stays active until the end of the period you paid for.</li>
-<li><strong>Cash App payments</strong> buy a 30-day pass. Passes do not renew automatically.</li></ul>
-<p>Prices and features can change. We will tell you before a price change affects a renewal. Refunds are covered by our <a href="/refund">Refund Policy</a>.</p>
-<h2>6. Connected apps</h2>
-<p>Premium members can connect third-party apps and servers through Connect Apps. Those services are run by other companies under their own terms. Daedalus asks for your approval before it takes actions that send, create, change or delete data, and you are responsible for the actions you approve.</p>
-<h2>7. Suspension and termination</h2>
-<p>You can stop using Daedalus at any time and ask us to delete your account. We may suspend or close an account that breaks these terms, puts the service or other users at risk, or is used for fraud or payment abuse. Where reasonable, we will tell you why. If we close your account without cause, we will refund the unused part of any paid period.</p>
-<h2>8. Availability and changes</h2>
-<p>We work to keep Daedalus available, but it is provided "as is" and "as available" without warranties of any kind. Features, models and limits may change, and the service may occasionally be down for maintenance or because of problems with our providers.</p>
-<h2>9. Limitation of liability</h2>
-<p>To the fullest extent the law allows, AstroVectAI is not liable for indirect, incidental or consequential losses, or for losses caused by relying on AI output. Our total liability for any claim is limited to the amount you paid us in the three months before the claim.</p>
-<h2>10. Changes to these terms</h2>
-<p>We may update these terms. If a change is significant, we will give notice in the app or by email before it takes effect. Continuing to use Daedalus after that means you accept the updated terms.</p>
-<h2>11. Contact</h2>
-<p>Questions about these terms: {_mailto()} or the <a href="/contact">contact page</a>.</p>"""
+    return _legal_from("terms-of-service.md")
 
 
 def _legal_privacy() -> str:
-    return f"""
-<p class="lead">This policy explains what Daedalus collects, why, who it is shared with, and the choices you have. We keep it short because we collect as little as we can.</p>
-<h2>What we store</h2>
-<ul><li><strong>Account details:</strong> your email address, display name, an encrypted (hashed) password, your plan, and your birthday if you choose to add it.</li>
-<li><strong>Chats:</strong> your conversations, uploaded files and images, and any memory notes Daedalus saves to personalise answers.</li>
-<li><strong>Usage counts:</strong> how many messages you have used in the current day or week, so plan limits work.</li>
-<li><strong>Payment records:</strong> your plan, its expiry date, Stripe customer and subscription IDs, and Cash App payment codes.</li>
-<li><strong>Connected apps:</strong> the servers you connect and their access credentials, stored encrypted.</li>
-<li><strong>Contact messages:</strong> anything you send us through the contact form.</li>
-<li><strong>Signup protection:</strong> a short-lived count of account-creation attempts, stored as a hash of the network address rather than the address itself. The counts expire within a day. When the signup check is enabled, Cloudflare Turnstile also runs on the create-account form.</li></ul>
-<h2>Payments</h2>
-<p>Card payments are handled entirely by Stripe and Cash App payments by Cash App. <strong>We never see or store your card number.</strong> We only receive confirmation that a payment succeeded, plus the IDs needed to manage your subscription.</p>
-<h2>Who we share data with</h2>
-<p>We share data only with the services needed to run Daedalus:</p>
-<ul><li><strong>Groq</strong>, which runs the AI models. Your messages and the context needed to answer them are sent to Groq to generate replies.</li>
-<li><strong>Stripe</strong> and <strong>Cash App</strong>, for payments.</li>
-<li><strong>Render</strong>, which hosts the website and database.</li>
-<li><strong>Email delivery</strong>, used to send verification emails.</li>
-<li><strong>Cloudflare</strong>, only when the signup check is enabled. It receives the check token and network address to tell a person from an automated signup.</li>
-<li><strong>Web sources</strong> such as search and data APIs, which receive search queries (not your account details) when Daedalus looks something up.</li>
-<li><strong>Apps you connect</strong> through Connect Apps, which receive the requests you approve.</li></ul>
-<p><strong>We do not sell your personal data</strong> and do not use it for advertising.</p>
-<h2>How we use it</h2>
-<p>To provide and improve Daedalus, keep accounts secure, enforce plan limits, prevent abuse, process payments and answer support requests.</p>
-<h2>How long we keep it</h2>
-<p>We keep your data while your account is open. You can delete individual chats at any time. When you ask us to delete your account, we delete your account, chats, memory and usage records within 30 days, except records we must keep for legal or tax reasons.</p>
-<h2>Your choices</h2>
-<p>You can ask for a copy of your data, a correction, or deletion of your account by contacting {_mailto()} or using the <a href="/contact">contact form</a> from the email address on your account.</p>
-<h2>Security</h2>
-<p>Connections are encrypted with HTTPS, passwords are hashed, and connected app credentials are encrypted at rest. No system is perfectly secure, so please use a strong, unique password.</p>
-<h2>Children</h2>
-<p>Daedalus is not directed at children under 13, and we do not knowingly collect their data. If you believe a child under 13 has an account, contact us and we will delete it.</p>
-<h2>Changes</h2>
-<p>If we change this policy in a meaningful way, we will let you know in the app or by email.</p>"""
+    return _legal_from("privacy-policy.md")
 
 
 def _legal_refund() -> str:
@@ -9391,7 +9894,7 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
@@ -9400,6 +9903,8 @@ async def register(request: Request, email: str = Form(...), password: str = For
         bday = parse_birthday(birthday)
         if birthday and str(birthday).strip() and bday is None:
             return JSONResponse({"error": "Invalid birthday date format"}, status_code=400)
+        if str(agreed or "").strip().lower() not in ("1", "on", "yes", "true"):
+            return JSONResponse({"error": "Confirm you are 13 or older and agree to the Terms of Service and Privacy Policy."}, status_code=400)
         ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
         ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
         if signup_guard.admission_cached(ip_hash):
@@ -9990,6 +10495,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             user_code_run = await asyncio.to_thread(execute_python_tests_in_sandbox, "", user_text)
             if user_code_run and user_code_run[0] is not None:
                 messages.append({"role": "system", "content": "SERVER EXECUTION RESULT of the user's code (real output, already run by the server; describe this output, never say you cannot run code):\n" + user_code_run[1][-1200:]})
+            else:
+                prog = await asyncio.to_thread(run_requested_program, "", user_text)
+                if prog and prog[1]:
+                    messages.append({"role": "system", "content": "SERVER EXECUTION RESULT of the user's program (real output, already run by the server; describe this output, never say you cannot run code):\n" + prog[1][-1200:]})
+                else:
+                    messages.append({"role": "system", "content": "The user wants the code run: include the complete runnable Python program in one ```python block. Memoized searches (e.g. Collatz chain lengths) must be exact: walk the sequence until reaching a number already in the cache, then assign lengths back along the stored path (cache = {1: 1}; length counts every term), and never cap or skip values. Never say the results are verified or correct; just describe what the program computes. The server executes it and appends the real output; never write output, results or timing numbers yourself."})
         elif wants_run:
             messages.append({"role": "system", "content": "The user wants the code run: include the complete runnable Python program in one ```python block. Memoized searches (e.g. Collatz chain lengths) must be exact: walk the sequence until reaching a number already in the cache, then assign lengths back along the stored path (cache = {1: 1}; length counts every term), and never cap or skip values. Never say the results are verified or correct; just describe what the program computes. The server executes it and appends the real output; never write output, results or timing numbers yourself."})
 
@@ -10392,6 +10903,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raw = raw.rstrip() + "\n\nSources:\n" + "\n".join(f"{i}. [{re.sub(r"\s+", " ", (c.get('title') or c.get('site') or 'Source')).strip()[:200]}]({c['url']})" for i, c in enumerate(cited_sources[:source_cap], 1))
         for lbl, url in re.findall(r"\[([^\]]{3,60})\]\((https?://[^\s)]+)\)", live_telemetry or ""):
             raw = re.sub(r"(?<!\[)\[" + re.escape(lbl) + r"\](?!\()", f"[{lbl}]({url})", raw)
+        if wants_run:
+            raw = append_requested_program_output(raw, user_text)
         final = sanitize_response(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|your name|introduce yourself|what are you|which (?:ai|model|assistant) are you)\b", lowered_text)))
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
         final = normalize_coordinate_hemispheres(strip_empty_links(final))

@@ -75,6 +75,10 @@
     #turnstile-slot { display: none; margin: 2px 0 12px; justify-content: center; }
     #turnstile-slot.visible { display: flex; min-height: 65px; }
     .reg-only { display: none; }
+    .agree-row { align-items: flex-start; gap: 8px; margin: 4px 0 12px; }
+    .agree-row input { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+    .auth-card .agree-row label { display: inline; margin: 0; font-size: 0.82rem; color: #d4d4d8; line-height: 1.45; }
+    .auth-card .agree-row a { color: #c7c7ff; }
 
     #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; }
     .chat-body { display: flex; flex: 1; min-height: 0; }
@@ -294,17 +298,21 @@
     .msg .body sub { font-size: 0.75em; }
     #artifact-modal {
       display: none; position: fixed; inset: 0; z-index: 60; background: #050508;
-      width: 100vw; height: 100vh; height: 100dvh; padding: 0; margin: 0;
+      width: 100%; height: 100dvh; padding: 0; margin: 0;
     }
-    #artifact-modal.open { display: flex; }
+    #artifact-modal.open { display: flex; flex-direction: column; }
     .artifact-window {
-      width: 100vw; height: 100vh; height: 100dvh; background: var(--surface);
+      width: 100%; height: 100%; flex: 1 1 auto; min-height: 0; background: var(--surface);
       border: none; border-radius: 0; display: flex; flex-direction: column; overflow: hidden;
     }
-    .artifact-actions { display: flex; gap: 8px; }
-    .artifact-top { padding: 10px 16px; background: #141419; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 0.84rem; }
+    .artifact-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .artifact-top { padding: 10px 16px; background: #141419; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 0.84rem; flex-shrink: 0; }
     .artifact-close-btn { background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text); padding: 5px 12px; border-radius: 8px; cursor: pointer; }
-    #artifact-iframe { flex: 1; width: 100%; border: none; background: #fff; }
+    #artifact-iframe { flex: 1 1 auto; min-height: 0; width: 100%; height: 100%; border: none; background: #fff; }
+    @media (max-width: 720px) {
+      .artifact-top { padding: 8px 10px; font-size: 0.78rem; gap: 8px; }
+      .artifact-close-btn { padding: 5px 8px; }
+    }
 
     #plans-modal {
       display: none; position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,0.78);
@@ -753,6 +761,10 @@
           <label for="auth-birthday">Birthday <span class="optional">(optional)</span></label>
           <input type="date" id="auth-birthday" />
         </div>
+        <div class="reg-only agree-row" id="agree-field">
+          <input type="checkbox" id="auth-agree" />
+          <label for="auth-agree">I'm 13 or older and agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></label>
+        </div>
         <div id="turnstile-slot"></div>
         <button type="button" class="btn-primary" id="auth-submit">Continue</button>
       </form>
@@ -943,7 +955,7 @@
       a.download = "daedalus_code." + ext; a.click();
     };
 
-    const PREVIEW_FIT_FIXED = '<style>html,body{margin:0!important;padding:0!important;width:100vw;height:100vh;overflow:hidden!important;background:#050508}<\/style>' +
+    const PREVIEW_FIT_FIXED = '<style>html,body{margin:0!important;padding:0!important;width:100%;height:100%;overflow:hidden!important;background:#050508}<\/style>' +
       '<script>(function(){function fit(){var cs=[].slice.call(document.querySelectorAll("canvas"));if(!cs.length)return;var c=cs.sort(function(a,b){return b.width*b.height-a.width*a.height;})[0];' +
       'var t=c,p=c.parentElement;while(p&&p!==document.body&&p.offsetWidth<=c.offsetWidth+48&&p.offsetHeight<=c.offsetHeight+160){t=p;p=p.parentElement;}' +
       'if(!t.__daedW){t.style.transform="none";t.__daedW=t.offsetWidth||c.width;t.__daedH=t.offsetHeight||c.height;}' +
@@ -963,13 +975,13 @@ window.previewHtmlArtifact = function(btn) {
       if (!codeEl) return;
       const autoFillEngine = `<style>
         html, body {
-          width: 100vw !important; height: 100vh !important;
+          width: 100% !important; height: 100% !important;
           margin: 0 !important; padding: 0 !important;
           overflow: hidden !important; background: #050508 !important;
         }
         canvas {
           display: block !important;
-          width: 100vw !important; height: 100vh !important;
+          width: 100% !important; height: 100% !important;
           cursor: grab;
         }
         canvas:active { cursor: grabbing; }
@@ -1010,9 +1022,11 @@ window.previewHtmlArtifact = function(btn) {
               const canvas = this;
 
               function syncSize() {
-                if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
-                  canvas.width = window.innerWidth;
-                  canvas.height = window.innerHeight;
+                var w = document.documentElement.clientWidth || window.innerWidth;
+                var h = document.documentElement.clientHeight || window.innerHeight;
+                if (canvas.width !== w || canvas.height !== h) {
+                  canvas.width = w;
+                  canvas.height = h;
                 }
               }
               syncSize();
@@ -1064,7 +1078,7 @@ window.previewHtmlArtifact = function(btn) {
               el.style.top = "14px";
               if (i === 0) el.style.left = "14px"; else el.style.right = "14px";
               el.style.zIndex = "50";
-              el.style.maxHeight = "calc(100vh - 28px)";
+              el.style.maxHeight = "calc(100dvh - 28px)";
               el.style.overflowY = "auto";
               el.style.background = "rgba(12, 12, 18, 0.78)";
               el.style.backdropFilter = "blur(12px)";
@@ -1121,7 +1135,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!/<[a-z!][^>]*>/i.test(rawHtml) && /&lt;[a-z!]/i.test(rawHtml)) {
         const ta = document.createElement("textarea"); ta.innerHTML = rawHtml; rawHtml = ta.value;
       }
-      const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100vw";c.style.height=c.height>150?c.height+"px":"100vh";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
+      const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100%";c.style.height=c.height>150?c.height+"px":"100%";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
       const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
       const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
       rawHtml = repairPreviewScripts(rawHtml);
@@ -1595,6 +1609,7 @@ window.previewHtmlArtifact = function(btn) {
     const authError = document.getElementById("auth-error"), authNote = document.getElementById("auth-note"), authSub = document.getElementById("auth-sub");
     const toggleText = document.getElementById("toggle-text"), toggleLink = document.getElementById("toggle-link");
     const nameField = document.getElementById("name-field"), bdayField = document.getElementById("bday-field");
+    const agreeField = document.getElementById("agree-field"), authAgree = document.getElementById("auth-agree");
     const logoutBtn = document.getElementById("logout-btn"), userLabel = document.getElementById("user-label");
     const editNameBtn = document.getElementById("edit-name-btn"), chatEl = document.getElementById("chat");
     const msgInput = document.getElementById("message"), sendBtn = document.getElementById("send-btn");
@@ -1901,6 +1916,7 @@ window.previewHtmlArtifact = function(btn) {
       isRegister = !isRegister; hideError();
       nameField.style.display = isRegister ? "block" : "none";
       bdayField.style.display = isRegister ? "block" : "none";
+      agreeField.style.display = isRegister ? "flex" : "none";
       authSub.textContent = isRegister ? "Create your account" : "Sign in to continue";
       authSubmit.textContent = isRegister ? "Create account" : "Continue";
       toggleText.textContent = isRegister ? "Already have an account?" : "No account?";
@@ -1918,11 +1934,13 @@ window.previewHtmlArtifact = function(btn) {
       const email = authEmail.value.trim(), password = authPassword.value;
       if (!email || !password) { showError("Email and password required"); return; }
       if (isRegister && !authName.value.trim()) { showError("Please enter a name"); return; }
+      if (isRegister && !authAgree.checked) { showError("Confirm you are 13 or older and agree to the Terms of Service and Privacy Policy."); return; }
       authSubmit.disabled = true;
       try {
         const form = new FormData(); form.append("email", email); form.append("password", password);
         if (isRegister) {
           form.append("display_name", authName.value.trim());
+          form.append("agreed", "yes");
           if (authBirthday.value) form.append("birthday", authBirthday.value);
           const hp = document.getElementById("auth-hp");
           if (hp && hp.value) form.append("website", hp.value);
