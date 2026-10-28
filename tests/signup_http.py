@@ -35,10 +35,15 @@ def main_check():
         check("home renders", home.status_code == 200 and "Daedalus" in home.text)
         check("turnstile script stays off without keys", "challenges.cloudflare.com" not in home.text)
         privacy = client.get("/privacy")
-        check("privacy mentions signup protection", privacy.status_code == 200 and "Signup protection" in privacy.text)
+        terms = client.get("/terms")
+        check("privacy publishes the policy", privacy.status_code == 200 and "AstroVectAI" in privacy.text and "13" in privacy.text and "[PLACEHOLDER:" in privacy.text and "Groq" not in privacy.text and "Render" not in privacy.text)
+        check("terms name AstroVectAI and keep other placeholders", terms.status_code == 200 and "AstroVectAI" in terms.text and "[PLACEHOLDER:" in terms.text and "OWNER LEGAL NAME" not in terms.text and "Groq" not in terms.text and "Stripe" not in terms.text)
+        check("signup agreement is on the page", "I'm 13 or older and agree to the" in home.text and 'id="auth-agree"' in home.text)
 
         ip = {"X-Forwarded-For": "203.0.113.10"}
-        created = client.post("/register", data={"email": "sam@gmail.com", "password": "secret12", "display_name": "Sam"}, headers=ip)
+        refused = client.post("/register", data={"email": "noagree@gmail.com", "password": "secret12", "display_name": "No"}, headers={"X-Forwarded-For": "203.0.113.11"})
+        check("signup without agreement is rejected", refused.status_code == 400 and "13" in refused.json().get("error", ""))
+        created = client.post("/register", data={"email": "sam@gmail.com", "password": "secret12", "display_name": "Sam", "agreed": "yes"}, headers=ip)
         body = created.json()
         check("ordinary signup still returns a session", created.status_code == 200 and body.get("token") and body.get("email_verified") is True, str(body)[:240])
         token = body["token"]
@@ -47,11 +52,11 @@ def main_check():
         bad_login = client.post("/login", data={"email": "sam@gmail.com", "password": "nope"})
         check("wrong password still rejected", bad_login.status_code == 401)
 
-        blocked = client.post("/register", data={"email": "arizona-6c712625@gmail.com", "password": "secret12", "display_name": "Ari"}, headers=ip)
+        blocked = client.post("/register", data={"email": "arizona-6c712625@gmail.com", "password": "secret12", "display_name": "Ari", "agreed": "yes"}, headers=ip)
         check("generated email rejected", blocked.status_code == 400 and "regular personal email" in blocked.json().get("error", ""))
-        disposable = client.post("/register", data={"email": "bot@mailinator.com", "password": "secret12", "display_name": "Bot"}, headers=ip)
+        disposable = client.post("/register", data={"email": "bot@mailinator.com", "password": "secret12", "display_name": "Bot", "agreed": "yes"}, headers=ip)
         check("disposable email rejected", disposable.status_code == 400)
-        slur = client.post("/register", data={"email": "person2@gmail.com", "password": "secret12", "display_name": "n1gg3r"}, headers=ip)
+        slur = client.post("/register", data={"email": "person2@gmail.com", "password": "secret12", "display_name": "n1gg3r", "agreed": "yes"}, headers=ip)
         check("slur name rejected", slur.status_code == 400 and slur.json().get("error") == main.signup_guard.NAME_MESSAGE)
         renamed = client.post("/update-profile", data={"display_name": "n1gg3r"}, headers={"Authorization": "Bearer " + token})
         check("profile rename rejects a slur", renamed.status_code == 400)
@@ -93,7 +98,7 @@ def main_check():
         flood_ip = {"X-Forwarded-For": "203.0.113.50"}
         statuses = []
         for i in range(6):
-            res = client.post("/register", data={"email": "flood%d@gmail.com" % i, "password": "secret12", "display_name": "Flood"}, headers=flood_ip)
+            res = client.post("/register", data={"email": "flood%d@gmail.com" % i, "password": "secret12", "display_name": "Flood", "agreed": "yes"}, headers=flood_ip)
             statuses.append(res.status_code)
         check("sixth signup from one address is rate limited", statuses[:5] == [200, 200, 200, 200, 200] and statuses[5] == 429, str(statuses))
 
@@ -106,7 +111,7 @@ def main_check():
             return True
 
         main.send_verify_email = fake_send
-        created = client.post("/register", data={"email": "newperson@gmail.com", "password": "secret12", "display_name": "New"}, headers={"X-Forwarded-For": "203.0.113.60"})
+        created = client.post("/register", data={"email": "newperson@gmail.com", "password": "secret12", "display_name": "New", "agreed": "yes"}, headers={"X-Forwarded-For": "203.0.113.60"})
         created_body = created.json()
         check("signup still opens a session when email delivery is on", created.status_code == 200 and created_body.get("token") and created_body.get("needs_verification") is True, str(created_body)[:240])
         check("verification email is still sent", sent["n"] == 1 and created_body.get("email_sent") is True)
@@ -115,7 +120,7 @@ def main_check():
 
         os.environ["TURNSTILE_SITE_KEY"] = "site-key"
         os.environ["TURNSTILE_SECRET_KEY"] = "secret-key"
-        missing = client.post("/register", data={"email": "another@gmail.com", "password": "secret12", "display_name": "Ann"}, headers={"X-Forwarded-For": "203.0.113.70"})
+        missing = client.post("/register", data={"email": "another@gmail.com", "password": "secret12", "display_name": "Ann", "agreed": "yes"}, headers={"X-Forwarded-For": "203.0.113.70"})
         check("signup does not wait on turnstile", missing.status_code == 200 and missing.json().get("token"))
 
 
