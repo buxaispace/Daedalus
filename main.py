@@ -12229,19 +12229,8 @@ async def chat_computer_result(conversation_id: int = Form(...), summary: str = 
 
 @app.get("/desktop/download")
 async def desktop_download():
-    """Zip of the desktop app without installed dependencies. Computer use on the website points here."""
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [name for name in dirnames if name not in {"node_modules", "__pycache__", ".git"}]
-            for name in filenames:
-                if name.endswith(".pyc"):
-                    continue
-                full = os.path.join(dirpath, name)
-                archive.write(full, os.path.join("desktop", os.path.relpath(full, root)))
-    payload = buf.getvalue()
-    return Response(content=payload, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=Daedalus-Desktop.zip"})
+    """The desktop app is not offered for download from this site."""
+    raise HTTPException(status_code=404, detail="Not found")
 
 
 @app.get("/agent/config")

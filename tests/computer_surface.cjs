@@ -35,7 +35,8 @@ function showChat(page) {
 
     const download = await web.request.get(base + "/desktop/download");
     const bytes = await download.body();
-    check("desktop download is a zip", download.ok() && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes.length > 1000);
+    const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    check("desktop download does not serve a zip", download.status() === 404 && !isZip, String(download.status()));
 
     await showChat(web);
     await web.evaluate(() => window.__daedalusRunComputer({ task: "open the calculator", conversation_id: 1 }));

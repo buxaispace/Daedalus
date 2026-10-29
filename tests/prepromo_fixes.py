@@ -96,6 +96,11 @@ def test_transparency_and_pages():
     check("in-chat computer use has no desktop download link", "/desktop/download" not in page and "/desktop/download" not in main.computer_use_website_reply())
     check("an open mobile drawer hides the menu button", "#sidebar.open ~ .main-col #menu-btn" in page)
     check("nebula 1 file left static", os.path.isfile(os.path.join(ROOT, "archive", "nebula1_main.py")) and not os.path.exists(os.path.join(ROOT, "static", "main.py")))
+    from fastapi.testclient import TestClient
+    with TestClient(main.app) as client:
+        res = client.get("/desktop/download")
+    is_zip = res.content.startswith(b"PK") or "zip" in (res.headers.get("content-type") or "")
+    check("desktop download does not serve a zip", res.status_code == 404 and not is_zip, str(res.status_code))
 
 
 if __name__ == "__main__":
