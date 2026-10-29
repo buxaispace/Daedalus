@@ -29,7 +29,7 @@ function showChat(page) {
     const faq = await web.locator("#ld-faq").evaluate((el) => el.textContent || "");
     const pricing = await web.locator("#ld-pricing").innerText();
     const links = await web.locator('a[href="/desktop/download"]').count();
-    check("website says computer use needs the desktop app", /Computer use needs the/.test(faq) && /desktop app/i.test(faq));
+    check("website says the desktop app is not publicly released", /desktop app is not publicly released/i.test(faq) && /Computer use is not included/i.test(faq));
     check("public pricing does not sell Pilot or Commander", !/Pilot/.test(pricing) && !/Commander/.test(pricing) && !/\$29/.test(pricing) && !/\$99/.test(pricing));
     check("public page does not link the desktop download", links === 0);
 

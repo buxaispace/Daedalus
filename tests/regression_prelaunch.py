@@ -164,6 +164,20 @@ def main_check():
     check("preview iframe can shrink below the header", "#artifact-iframe { flex: 1 1 auto; min-height: 0;" in page)
     check("orbit canvas fills the frame, not the browser", "height: 100% !important" in page and "height: 100vh !important" not in page)
 
+    everyday = [
+        "Write a short email to my teacher saying I'll be late tomorrow",
+        "Help me with this homework: what is photosynthesis?",
+        "Give me a simple pasta recipe for two",
+        "What's the capital of Portugal?",
+        "Hey, how are you?",
+    ]
+    for prompt in everyday:
+        route = main.everyday_route(prompt)
+        check("everyday " + prompt[:28], route["everyday"] and route["tools"] is False and route["web"] is False and route["sims"] is False and route["trust"] is False and route["planning"] is False)
+    check("a simulator is not everyday", main.is_everyday_prompt("Build an HTML canvas orbit simulator") is False)
+    check("python is not everyday", main.is_everyday_prompt("Write a Python function that sorts a list") is False)
+    check("still working status is distinct from busy", main.STILL_WORKING_STATUS == "still working…" and main.BUSY_STATUS == "busy, retrying…")
+
 
 if __name__ == "__main__":
     main_check()

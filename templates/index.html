@@ -180,7 +180,7 @@
     }
     .trace-hud { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px 25px; }
     .trace-pill {
-      font-size: 0.68rem; font-weight: 600; color: #a7f3d0; background: rgba(52,211,153,0.08);
+      font-size: 0.7rem; font-weight: 550; letter-spacing: 0.01em; color: #a7f3d0; background: rgba(52,211,153,0.08);
       border: 1px solid rgba(52,211,153,0.24); padding: 3px 9px; border-radius: 999px;
     }
     .trace-pill.fail { color: #fecaca; background: rgba(248,113,113,0.08); border-color: rgba(248,113,113,0.3); }
@@ -519,7 +519,6 @@
     .msg.ai .body { line-height: 1.72; font-size: 0.95rem; color: #e6e6ea; }
     .msg.system .body { border-color: var(--border); background: transparent; }
     .trace-hud { margin-bottom: var(--sp-3); }
-    .trace-pill { font-weight: 550; letter-spacing: 0.01em; }
     .md-h1, .md-h2, .md-h3 { margin: 18px 0 8px; letter-spacing: -0.01em; }
     .md-h1 { font-size: 1.2rem; } .md-h2 { font-size: 1.06rem; } .md-h3 { font-size: 0.97rem; }
     .md-hr { border-top-color: var(--border); margin: 18px 0; }
@@ -597,7 +596,6 @@
     .code-block-header { display: flex; align-items: center; justify-content: space-between; min-height: 38px; }
     .code-lang-label { font: 600 0.72rem/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #9a9aa6; letter-spacing: 0.04em; }
     .copy-code-btn, .dl-code-btn { background: transparent; border: 1px solid var(--border-strong); color: #c9c9d3; font-size: 0.72rem; }
-    .trace-pill { border-radius: 999px; font-size: 0.7rem; padding: 3px 9px; }
     .chat-link { border-radius: 6px; transition: color .15s var(--ease), background .15s var(--ease); }
     .empty-hero { max-width: 760px; margin: 7vh auto 22px; text-align: center; animation: msgIn .3s var(--ease) both; }
     .empty-hero h1 { font-size: 1.75rem; font-weight: 650; letter-spacing: -0.02em; color: #f4f4f6; }
@@ -2266,6 +2264,11 @@ window.previewHtmlArtifact = function(btn) {
         } catch (e) {}
       }, 300);
     }
+    function friendlyError(err) {
+      const text = typeof err === "string" ? err.trim() : "";
+      if (!text || text.length > 220 || /traceback|exception|sqlalchemy|openai|openrouter|httpx|\{|\[/.test(text)) return "Something went wrong. Please try again.";
+      return text;
+    }
     function readableFailure(data) {
       const reply = data && String(data.reply || "").trim();
       if (reply) return reply;
@@ -2429,7 +2432,7 @@ window.previewHtmlArtifact = function(btn) {
         if (!data) addMessage("system", "Daedalus is busy right now, please try again in a minute.");
         else if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
-        else if (data.error) addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again."));
+        else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
         else if (data.computer_use && desktopBridge() && sentConvId === currentConvId) { await runInlineComputerUse(data, sentConvId); }
         else if (data.computer_use && sentConvId === currentConvId) { addMessage("ai", "Computer use needs the Daedalus desktop app, which is not offered from this site.", null, true); }
         else if (data.computer_upgrade && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); addUpgradeButton(data.reply); }
@@ -2474,7 +2477,7 @@ window.previewHtmlArtifact = function(btn) {
         hideTyping(); refreshUsage();
         if (!data) addMessage("system", "The server couldn't read that file. Please try again.");
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
-        else if (data.error) addMessage("system", data.error);
+        else if (data.error) addMessage("system", friendlyError(typeof data.error === "string" ? data.error : ""));
         else if (!String(data.reply || "").trim()) addMessage("system", "The server couldn't read that file. Please try again.");
         else addMessage("ai", data.reply, data.trace, true);
         refreshConversations();
@@ -2815,7 +2818,7 @@ window.previewHtmlArtifact = function(btn) {
         let r; try { r = await fetch(path, o); } finally { clearTimeout(timer); }
         let d = {};
         try { d = await r.json(); } catch (e) {}
-        if (!r.ok) throw new Error(d.error || d.detail || ("Request failed (" + r.status + ")"));
+        if (!r.ok) throw new Error(friendlyError(d.error || d.detail || "Request failed. Please try again."));
         return d;
       }
       function logo(item) {
@@ -2878,7 +2881,7 @@ window.previewHtmlArtifact = function(btn) {
           meta.lastChild.title = x.reason || "";
           top.appendChild(meta);
           t.appendChild(top);
-          t.appendChild(el("div", "app-row")).appendChild(el("span", "pill", "Not listed"));
+          t.appendChild(el("div", "app-row")).appendChild(el("span", "pill", x.coming_soon ? "Coming soon" : "Not listed"));
           hiddenEl.appendChild(t);
         });
         hiddenSec.style.display = hidden.length ? "" : "none";
@@ -3016,8 +3019,8 @@ window.previewHtmlArtifact = function(btn) {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); hideTyping();
-            if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again.")));
-            else if (data.error) addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again."));
+            if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
+            else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
             else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
           } catch (e) { hideTyping(); addMessage("system", "Network error: " + e.message); }
           setStatus("Ready", "var(--green)");

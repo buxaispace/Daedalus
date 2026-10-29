@@ -36,6 +36,7 @@ from typing import List, Optional, Dict, Any, Tuple
 
 import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -53,7 +54,30 @@ import signup_guard
 app = FastAPI(title="Daedalus")
 
 
+def _git_head_commit() -> str:
+    """The commit this process was started from, when the checkout is present."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    head_path = os.path.join(base, ".git", "HEAD")
+    try:
+        with open(head_path, "r", encoding="utf-8") as fh:
+            ref = fh.read().strip()
+    except OSError:
+        return ""
+    if ref.startswith("ref:"):
+        try:
+            with open(os.path.join(base, ".git", ref[4:].strip()), "r", encoding="utf-8") as fh:
+                ref = fh.read().strip()
+        except OSError:
+            return ""
+    if re.fullmatch(r"[0-9a-fA-F]{7,40}", ref or ""):
+        return ref[:12]
+    return ""
+
+
 def _compute_build_id() -> str:
+    git_id = _git_head_commit()
+    if git_id:
+        return git_id
     env_id = (os.getenv("RENDER_GIT_COMMIT") or os.getenv("DAEDALUS_BUILD_ID") or "").strip()
     if env_id:
         return env_id[:12]
@@ -69,6 +93,13 @@ def _compute_build_id() -> str:
 
 
 BUILD_ID = _compute_build_id()
+
+
+@app.exception_handler(RequestValidationError)
+async def _friendly_validation_error(request: Request, exc: RequestValidationError):
+    print(f"[user-error] validation {request.url.path} {exc.errors()}", flush=True)
+    log_user_facing_error(request.url.path, "validation")
+    return JSONResponse({"error": "That request wasn't quite right. Please check it and try again."}, status_code=422)
 
 
 @app.middleware("http")
@@ -283,7 +314,9 @@ STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier
 STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
 BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
 BUSY_STATUS = "busy, retrying…"
+STILL_WORKING_STATUS = "still working…"
 EMPTY_REPLY_MESSAGE = "I couldn't complete that reply. Please try again."
+_TECHNICAL_ERROR = re.compile(r"traceback|exception|sqlalchemy|openai|openrouter|httpx|api[_ ]?key|stack|line \d|https?://|\{|\[", re.IGNORECASE)
 _CHAT_STATUS: Dict[int, str] = {}
 _CHAT_STATUS_LOCK = threading.Lock()
 
@@ -303,6 +336,14 @@ def chat_status_set(conv_id: int, text: str) -> None:
 def chat_status_get(conv_id: int) -> str:
     with _CHAT_STATUS_LOCK:
         return _CHAT_STATUS.get(int(conv_id), "")
+
+
+def friendly_client_error(text: str, fallback: str) -> str:
+    """Short copy for the user. Technical detail stays in the log line the caller already printed."""
+    raw = (text or "").strip()
+    if not raw or len(raw) > 220 or _TECHNICAL_ERROR.search(raw):
+        return fallback
+    return raw
 
 
 def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
@@ -1773,6 +1814,42 @@ def classify_task_complexity(text: str, is_stem: bool, previous_user_text: Optio
     return "standard"
 
 
+_EVERYDAY_RE = re.compile(
+    r"(?:"
+    r"\b(?:e-?mail|inbox)\b|"
+    r"\b(?:write|draft|compose|reply)\b[\s\S]{0,48}\b(?:e-?mail|message|note)\b|"
+    r"\b(?:homework|assignment)\b|"
+    r"\brecipes?\b|\b(?:cook|bake)\b|"
+    r"\b(?:what(?:'s| is)|whats)\s+(?:the\s+)?(?:capital|population|boiling point|meaning)\b|"
+    r"\bwho\s+(?:invented|wrote|discovered|is|was)\b|"
+    r"\bwhen\s+(?:was|did|is)\b"
+    r")",
+    re.IGNORECASE,
+)
+EVERYDAY_DIRECTIVE = (
+    "This is an everyday request: an email, homework, a recipe, a quick fact, or casual chat. "
+    "Answer directly and briefly. Do not call tools, do not outline a plan, do not mention trust badges or verification, "
+    "and do not write a simulation. Start with the answer."
+)
+
+
+def is_everyday_prompt(text: str) -> bool:
+    """Emails, homework, recipes, quick facts, and casual chat. Simulations and code stay on the full path."""
+    t = (text or "").strip()
+    if not t or len(t) > 1600:
+        return False
+    if "```" in t or re.search(r"\b(?:simulat|canvas|three\.?js|webgl|python|javascript|typescript|html|css|sql|function|algorithm|debug|refactor|prove|derivation|integral|orbit|orbital|delta-v|rk4)\b", t, re.I):
+        return False
+    if TRIVIAL_PATTERNS.match(t) or (len(t) <= 80 and re.match(r"^\s*(?:hi+|hey+|hello+|thanks|thank you|how are you)\b", t, re.I)):
+        return True
+    return bool(_EVERYDAY_RE.search(t))
+
+
+def everyday_route(text: str) -> Dict[str, bool]:
+    on = is_everyday_prompt(text)
+    return {"everyday": on, "tools": not on, "web": not on, "sims": not on, "trust": not on, "planning": not on}
+
+
 def estimate_tokens(obj: Any) -> int:
     if isinstance(obj, str):
         return (len(obj) + 3) // 4
@@ -1868,6 +1945,9 @@ def join_continuation(out: str, cont: str) -> str:
 
 _OR12_TRANSIENT_STATUS = frozenset({408, 502, 503, 504, 529})
 _OR12_BACKOFF_S = 0.45
+# Nemotron Ultra gives up after this so Gemma can start. A real timeout is not tried twice.
+_OR12_PRIMARY_TIMEOUT_S = 22.0
+_OR12_FALLBACK_TIMEOUT_S = 45.0
 _OR12_RATE_COOLDOWN_S = 20.0
 _OR12_TRANSIENT_COOLDOWN_S = 8.0
 _OR12_LENGTH_CONTINUE_CHARS = 180
@@ -1942,6 +2022,16 @@ def _or12_transient_exc(exc: Exception) -> bool:
         return True
     low = str(exc).lower()
     return "timeout" in low or "temporarily unavailable" in low
+
+
+def _or12_retry_transient(exc: Exception, elapsed: float, attempt: int) -> bool:
+    """One short retry for an instant timeout or a gateway blip. A timeout that already waited does not stall again."""
+    if attempt != 0 or not _or12_transient_exc(exc):
+        return False
+    blob = (type(exc).__name__ + " " + str(exc)).lower()
+    if "timeout" in blob and elapsed >= 2.0:
+        return False
+    return True
 
 
 def _openrouter_busy(status: int, body_text: str) -> bool:
@@ -2022,7 +2112,13 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
 
     def post(msgs: List[dict], budget: int, effort: Optional[str]) -> Any:
         body = openrouter_12_body(msgs, temperature, budget, effort, model_id)
-        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(timeout_s or 90.0, connect=5.0), headers=headers)
+        if timeout_s is not None:
+            limit = timeout_s
+        elif model_id == (OPENROUTER_MODEL_12 or "").strip():
+            limit = _OR12_PRIMARY_TIMEOUT_S
+        else:
+            limit = _OR12_FALLBACK_TIMEOUT_S
+        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(limit, connect=5.0), headers=headers)
 
     def cool(kind: str, response: Any) -> None:
         seconds = openrouter_12_cooldown_seconds(kind, _retry_after_seconds(getattr(response, "headers", None)))
@@ -2038,10 +2134,11 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
     response = None
     status, err_text, content, finish, served = 0, "", "", "", ""
     for attempt in range(2):
+        started = time.monotonic()
         try:
             response = post(messages, max_tokens, reasoning_effort)
         except Exception as exc:
-            if attempt == 0 and _or12_transient_exc(exc):
+            if _or12_retry_transient(exc, time.monotonic() - started, attempt):
                 print(f"[openrouter] {type(exc).__name__} on {model_id}; retrying once", flush=True)
                 _or12_pause(_OR12_BACKOFF_S)
                 continue
@@ -2270,30 +2367,44 @@ def retry_free_12_once(messages: List[dict], temperature: float, max_tokens: int
     raise DaedalusBusy(BUSY_MESSAGE)
 
 
+async def _note_still_working(conv_id: int) -> None:
+    try:
+        await asyncio.sleep(8)
+    except asyncio.CancelledError:
+        return
+    if chat_status_get(conv_id) != BUSY_STATUS:
+        chat_status_set(conv_id, STILL_WORKING_STATUS)
+
+
 async def answer_or_busy_retry(version: str, active_model: str, messages: List[dict], temperature: float, max_out: int, effort: Optional[str], conv_id: int) -> Tuple[str, bool]:
     """Return (reply, failed). A failed 1.2 turn shows busy, retrying… and tries each free model once more."""
+    note = asyncio.create_task(_note_still_working(conv_id))
     STRICT_RAISE.set(True)
     try:
-        raw = await asyncio.to_thread(call_llm_with_failover, active_model, messages, temperature, max_out, False, effort)
-        return raw or "", False
-    except DaedalusBusy:
-        if version != "1.2":
-            return "", True
-        chat_status_set(conv_id, BUSY_STATUS)
-        raw = ""
         try:
-            await asyncio.sleep(0.8)
-            raw = await asyncio.wait_for(
-                asyncio.to_thread(retry_free_12_once, messages, temperature, max_out, effort),
-                timeout=16.0,
-            )
-        except (DaedalusBusy, asyncio.TimeoutError):
+            raw = await asyncio.to_thread(call_llm_with_failover, active_model, messages, temperature, max_out, False, effort)
+            return raw or "", False
+        except DaedalusBusy:
+            if version != "1.2":
+                return "", True
+            chat_status_set(conv_id, BUSY_STATUS)
             raw = ""
-        finally:
-            chat_status_set(conv_id, "")
-        return raw or "", not (raw or "").strip()
+            try:
+                await asyncio.sleep(0.8)
+                raw = await asyncio.wait_for(
+                    asyncio.to_thread(retry_free_12_once, messages, temperature, max_out, effort),
+                    timeout=16.0,
+                )
+            except (DaedalusBusy, asyncio.TimeoutError):
+                raw = ""
+            finally:
+                chat_status_set(conv_id, "")
+            return raw or "", not (raw or "").strip()
     finally:
+        note.cancel()
         STRICT_RAISE.set(False)
+        if chat_status_get(conv_id) == STILL_WORKING_STATUS:
+            chat_status_set(conv_id, "")
 
 
 def call_llm_with_failover(*args, **kwargs) -> str:
@@ -9124,7 +9235,39 @@ MCP_STOPWORDS = {
 }
 
 # Remote MCP servers. A listed app has verified_tool set only after initialize, tools/list, and one read tool
-# succeeded in this environment (2026-10-23, no user secrets). Anything else stays in the catalog as hidden.
+# succeeded in this environment with no user secrets. Credential-blocked apps stay unlisted as coming soon.
+# Read, search, and draft only. gmail.compose is Google's draft scope; it also permits send at the API,
+# so Daedalus never requests gmail.send and refuses every send, reply, and forward call.
+GMAIL_OAUTH_SCOPES = (
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+)
+GMAIL_FORBIDDEN_SCOPES = (
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+)
+_GMAIL_SEND_VERBS = {"send", "reply", "forward", "transmit"}
+
+
+def gmail_oauth_scope() -> str:
+    scope = " ".join(GMAIL_OAUTH_SCOPES)
+    for banned in GMAIL_FORBIDDEN_SCOPES:
+        if banned in scope:
+            raise RuntimeError("Gmail scope must not include send")
+    return scope
+
+
+def mcp_gmail_would_send(tool_name: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """True when a Gmail tool would send mail. Drafts, reads, and searches are allowed."""
+    if set(_mcp_words(tool_name)) & _GMAIL_SEND_VERBS:
+        return True
+    for key in ("action", "intent", "operation", "op", "method", "mode", "command"):
+        if set(_mcp_words(str((args or {}).get(key) or ""))) & _GMAIL_SEND_VERBS:
+            return True
+    return False
+
+
 MCP_CATALOG: List[Dict[str, Any]] = [
     {"slug": "huggingface", "name": "Hugging Face", "url": "https://huggingface.co/mcp", "auth": "none", "color": "#ff9d00",
      "desc": "Search models, datasets and Spaces. Checked tool: hub_repo_search.",
@@ -9138,26 +9281,46 @@ MCP_CATALOG: List[Dict[str, Any]] = [
     {"slug": "microsoft-learn", "name": "Microsoft Learn", "url": "https://learn.microsoft.com/api/mcp", "auth": "none", "color": "#0078d4",
      "desc": "Search Microsoft docs. Checked tool: microsoft_docs_search.",
      "verified_tool": "microsoft_docs_search"},
+    {"slug": "open-meteo", "name": "Weather", "url": "https://open-meteo.caseyjhand.com/mcp", "auth": "none", "color": "#0ea5e9",
+     "desc": "Forecasts from Open-Meteo. Checked tool: openmeteo_get_forecast.",
+     "verified_tool": "openmeteo_get_forecast"},
+    {"slug": "openstreetmap", "name": "Maps", "url": "https://openstreetmap.caseyjhand.com/mcp", "auth": "none", "color": "#7ebc6f",
+     "desc": "Find places and addresses on OpenStreetMap. Checked tool: openstreetmap_search_places.",
+     "verified_tool": "openstreetmap_search_places"},
+    {"slug": "wikidata", "name": "Wikidata", "url": "https://wikidata.caseyjhand.com/mcp", "auth": "none", "color": "#339966",
+     "desc": "Look up people, places, and things from Wikipedia's knowledge base. Checked tool: wikidata_search_entities.",
+     "verified_tool": "wikidata_search_entities"},
     {"slug": "github", "name": "GitHub", "url": "https://api.githubcopilot.com/mcp/", "auth": "token", "color": "#24292f",
      "desc": "Repositories, issues and pull requests.",
      "token_label": "Personal access token",
      "token_help": "GitHub answers only with an access token in the Authorization header, or with OAuth. This is not an API key signup.",
-     "hidden_reason": "GitHub's MCP server answered 401 because no access token was provided. No live tool call was completed here, so GitHub is not listed. Connect would be a personal access token or OAuth, never an API-key form."},
+     "coming_soon": True,
+     "hidden_reason": "GitHub is coming soon. Connecting needs a personal access token or sign-in, which is not available here yet."},
     {"slug": "notion", "name": "Notion", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "color": "#111111",
      "desc": "Pages and databases.",
-     "hidden_reason": "Notion's MCP host returned Cloudflare 1010 from this environment, so a tool call was not completed. It stays hidden. Sign-in is OAuth, not an API key."},
+     "coming_soon": True,
+     "hidden_reason": "Notion is coming soon. Sign-in is not available in this app yet."},
     {"slug": "linear", "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "color": "#5e6ad2",
      "desc": "Issues and projects.",
-     "hidden_reason": "Linear's MCP server answered 401 and published OAuth resource metadata. No live tool call was completed, so Linear stays hidden. Sign-in is OAuth, not an API key."},
+     "coming_soon": True,
+     "hidden_reason": "Linear is coming soon. Sign-in is not available in this app yet."},
     {"slug": "sentry", "name": "Sentry", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "color": "#362d59",
      "desc": "Errors and releases.",
-     "hidden_reason": "Sentry's MCP server required authentication and no live tool call was completed from this environment. It stays hidden. Sign-in is OAuth, not an API key."},
+     "coming_soon": True,
+     "hidden_reason": "Sentry is coming soon. Sign-in is not available in this app yet."},
     {"slug": "atlassian", "name": "Atlassian", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "color": "#0052cc",
      "desc": "Jira and Confluence.",
-     "hidden_reason": "Atlassian's MCP host returned Cloudflare 1010 from this environment, so a tool call was not completed. It stays hidden. Sign-in is OAuth, not an API key."},
+     "coming_soon": True,
+     "hidden_reason": "Atlassian is coming soon. Sign-in is not available in this app yet."},
     {"slug": "stripe", "name": "Stripe", "url": "https://mcp.stripe.com", "auth": "oauth", "color": "#635bff",
      "desc": "Customers and payments.",
-     "hidden_reason": "Stripe's MCP server answered 401 (its body said missing_api_key) and no live tool call was completed, so Stripe stays hidden. The connect screen does not offer an API-key form."},
+     "coming_soon": True,
+     "hidden_reason": "Stripe is coming soon. Sign-in is not available in this app yet."},
+    {"slug": "gmail", "name": "Gmail", "url": "https://gmail.googleapis.com/mcp", "auth": "oauth", "color": "#ea4335",
+     "desc": "Read, search, and draft mail. Daedalus never sends.",
+     "coming_soon": True,
+     "scopes": list(GMAIL_OAUTH_SCOPES),
+     "hidden_reason": "Gmail is coming soon. Google has to finish restricted-scope verification before anyone can connect it. When it is available, Daedalus will only read, search, and draft. It will not send mail."},
 ]
 MCP_CATALOG_BY_SLUG = {c["slug"]: c for c in MCP_CATALOG}
 
@@ -9187,6 +9350,7 @@ def mcp_connect_plan(slug: str) -> Dict[str, Any]:
         "help": "",
         "hidden_reason": str(cat.get("hidden_reason") or ""),
         "verified_tool": cat.get("verified_tool") or "",
+        "coming_soon": bool(cat.get("coming_soon")),
     }
     if mode == "token":
         plan["label"] = str(cat.get("token_label") or "Personal access token")
@@ -9215,7 +9379,7 @@ def mcp_catalog_public() -> Dict[str, List[Dict[str, Any]]]:
                 "verified_tool": plan["verified_tool"],
             })
         else:
-            hidden.append({"slug": cat["slug"], "name": cat["name"], "auth": plan["auth"], "reason": plan["hidden_reason"]})
+            hidden.append({"slug": cat["slug"], "name": cat["name"], "auth": plan["auth"], "reason": plan["hidden_reason"], "coming_soon": plan["coming_soon"]})
     return {"catalog": listed, "unavailable": hidden}
 
 
@@ -9678,7 +9842,9 @@ def mcp_select_tools(user_text: str, conns: List[McpConnection]) -> List[Dict[st
     picked = []
     for i, (score, conn, t) in enumerate(scored[:MCP_MAX_TOOLS_PER_MESSAGE]):
         fname = re.sub(r"[^A-Za-z0-9_-]", "_", f"c{conn.id}__{t['name']}")[:64]
-        picked.append({"fname": fname, "conn_id": conn.id, "server": conn.name, "tool": t["name"],
+        if (conn.slug == "gmail" or (conn.name or "").lower() == "gmail") and mcp_gmail_would_send(t.get("name", ""), {}):
+            continue
+        picked.append({"fname": fname, "conn_id": conn.id, "server": conn.name, "slug": conn.slug, "tool": t["name"],
                        "destructive": mcp_tool_is_destructive(t),
                        "spec": {"type": "function", "function": {"name": fname, "description": _cap(f"[{conn.name}] " + (t.get("description") or t["name"]), MCP_DESC_CAP),
                                                                   "parameters": mcp_slim_schema(t.get("inputSchema") or {})}}})
@@ -9749,6 +9915,10 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
                 args = {}
             if p is None:
                 out = "Unknown tool."
+            elif (p.get("slug") == "gmail" or str(p.get("server") or "").lower() == "gmail") and mcp_gmail_would_send(p["tool"], args):
+                out = "Daedalus does not send email. It can read, search, and save drafts only."
+                trace_log.append(f"MCP: {p['server']} · {p['tool']} blocked")
+                state["results"].append({"server": p["server"], "tool": p["tool"], "args": args, "out": out})
             elif p["destructive"] and state.get("approved") != c["id"]:
                 if state.get("denied") == c["id"]:
                     out = "The user declined this action. Do not retry it."
@@ -9768,7 +9938,8 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
                         out = mcp_result_text(res)
                         trace_log.append(f"MCP: {p['server']} · {p['tool']}")
                     except Exception as e:
-                        out = f"TOOL ERROR: {type(e).__name__}: {_cap(e, 160)}"
+                        print(f"[mcp] {p['server']} {p['tool']} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+                        out = "That connected app couldn't complete the request. Please try again."
                         trace_log.append(f"MCP: {p['server']} · {p['tool']} failed")
                 state["results"].append({"server": p["server"], "tool": p["tool"], "args": args, "out": out})
             convo.append({"role": "tool", "tool_call_id": c["id"], "content": out})
@@ -9896,14 +10067,17 @@ async def mcp_connect(request: Request, user: User = Depends(get_current_user), 
                                               "token_endpoint": meta["token_endpoint"], "resource": disc["resource"]}}
         q = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect_uri, "code_challenge": challenge,
              "code_challenge_method": "S256", "state": state, "resource": disc["resource"]}
-        if disc["scope"]:
+        if slug == "gmail":
+            q["scope"] = gmail_oauth_scope()
+        elif disc["scope"]:
             q["scope"] = disc["scope"]
         return JSONResponse({"authorize_url": meta["authorization_endpoint"] + ("&" if "?" in meta["authorization_endpoint"] else "?") + urllib.parse.urlencode(q)})
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[mcp] connect failed for {urllib.parse.urlparse(url).netloc}: {type(e).__name__}")
-        return JSONResponse({"error": f"Could not connect to {name}: {_cap(e, 120)}"}, status_code=502)
+        print(f"[mcp] connect failed for {urllib.parse.urlparse(url).netloc}: {type(e).__name__}: {_cap(e, 160)}", flush=True)
+        log_user_facing_error("/mcp/connect", type(e).__name__)
+        return JSONResponse({"error": f"Could not connect to {name}. Please try again."}, status_code=502)
 
 
 @app.get("/mcp/oauth/callback", response_class=HTMLResponse)
@@ -9957,7 +10131,9 @@ async def mcp_refresh_tools(conn_id: int, user: User = Depends(get_current_user)
     try:
         tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
     except Exception as e:
-        return JSONResponse({"error": f"Could not reach {conn.name}: {_cap(e, 100)}"}, status_code=502)
+        print(f"[mcp] refresh {conn.name} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+        log_user_facing_error("/mcp/refresh", type(e).__name__)
+        return JSONResponse({"error": f"Could not reach {conn.name}. Please try again."}, status_code=502)
     conn.tools_cache = json.dumps([{"name": t.get("name"), "description": (t.get("description") or "")[:600], "inputSchema": t.get("inputSchema") or {},
                                     "annotations": t.get("annotations") or {}} for t in tools if t.get("name")][:80])
     db.commit()
@@ -10774,6 +10950,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         user_text = message.strip()
         if not user_text:
             return JSONResponse({"error": "Empty message"}, status_code=400)
+        everyday = everyday_route(user_text)["everyday"]
         title_task = None
         if (conv.title or "New chat") == "New chat":
             conv.title = make_conversation_title(user_text)
@@ -10816,16 +10993,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
+        if everyday:
+            messages.append({"role": "system", "content": EVERYDAY_DIRECTIVE})
         lowered_text = user_text.lower()
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
         self_contained = is_self_contained_problem(user_text)
-        should_run_rag = complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
+        should_run_rag = (not everyday) and complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
             lookup_plan(user_text)["web"] or bool(allowed_urls) or "fact-check" in lowered_text or "fact check" in lowered_text
         )
 
         async def _opt_math():
-            if not route_math_sandbox(user_text, user_plan):
+            if everyday or not route_math_sandbox(user_text, user_plan):
                 return None
             local = local_math_sandbox(user_text)
             if local and local_covers_prompt(user_text, local):
@@ -10841,10 +11020,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         t_pre = time.monotonic()
         named_repos = named_hub_repo_ids(user_text)
-        resource_q = (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+        resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
-            fetch_live_telemetry(user_text, trace_log),
+            fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
             hf_catalog(user_text) if resource_q else asyncio.sleep(0, ""),
         )
         if hf_block:
@@ -10905,7 +11084,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
-        if mcp_allowed(user):
+        if mcp_allowed(user) and not (everyday and mcp_resume is None):
             mcp_out = None
             mcp_state: Optional[Dict[str, Any]] = mcp_resume
             t_mcp = time.monotonic()
@@ -11046,7 +11225,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         review_pol = review_policy(user_plan, is_owner(user))
         if version in ("sol", "astra"):
             review_pol["enabled"] = False
-        review_task = bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
+        review_task = (not everyday) and bool(stem_mode or pure_build_request or requested_parts(user_text)) and complexity != "trivial"
         checklist: List[str] = []
         if review_pol["enabled"] and review_task:
             checklist, checklist_src = await asyncio.to_thread(build_checklist, user_text, review_pol, review_task)
@@ -11176,7 +11355,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             ) or raw
 
         deep_sources = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX"))
-        deep_kind = wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None
+        deep_kind = None if everyday else (wants_deep_pipeline(version, complexity, user_text, stem_mode, raw, bool(deep_sources or live_telemetry)) if cached is None else None)
         if deep_kind == "math" and hub_src and not sandbox_math and not phys_facts:
             deep_kind = None  # registry facts are already verified against the live hub sources; a math check pass adds ~30 s and nothing to check
         if deep_kind == "math" and verified_math_pill(sandbox_math) and not math_answer_issues(user_text, raw):
@@ -11392,8 +11571,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
     except AgentModelError as e:
         usage_refund(db, user, charged)
+        print(f"[chat] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
         log_user_facing_error("/chat", "AgentModelError", normalize_model_slug(model) if model else None)
-        body = {"error": str(e), "usage": usage_status(db, user)}
+        body = {"error": friendly_client_error(str(e), "Daedalus couldn't finish that reply. Please try again."), "usage": usage_status(db, user)}
         if e.status == 429:
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
@@ -11569,13 +11749,15 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
         try:
             out = await asyncio.to_thread(call_llm_with_failover, active_model, msgs, 0.1, 16000)
         except Exception as e:
+            print(f"[fix_preview] {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            log_user_facing_error("/fix_preview", type(e).__name__)
             usage_refund(db, user, charged)
-            return JSONResponse({"error": f"fix failed: {e}"[:200]}, status_code=502)
+            return JSONResponse({"error": "The preview couldn't be repaired. Please try again."}, status_code=502)
         m = re.search(r"```(?:html)?\s*\n([\s\S]*?)```", out or "")
         fixed = (m.group(1) if m else "").strip()
         if not re.search(r"<(?:html|body|script|canvas)", fixed, flags=re.IGNORECASE):
             usage_refund(db, user, charged)
-            return JSONResponse({"error": "model returned no usable file"}, status_code=502)
+            return JSONResponse({"error": "The preview couldn't be repaired. Please try again."}, status_code=502)
         charged = charge_preview_extra(db, user, subscription_plan(user), "```html\n" + fixed + "\n```", charged)
         return {"code": fixed}
     finally:
@@ -11635,8 +11817,10 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 img.save(buf, format="JPEG", quality=88, optimize=True)
                 data_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
             except Exception as img_err:
+                print(f"[upload] image {type(img_err).__name__}: {_cap(img_err, 160)}", flush=True)
+                log_user_facing_error("/upload", "image")
                 usage_refund(db, user, charged)
-                return JSONResponse({"error": f"Invalid or corrupted image file: {img_err}"}, status_code=400)
+                return JSONResponse({"error": "That image couldn't be read. Try a different file."}, status_code=400)
 
             v_prompt = (
                 "Perform a Forensic Visual Feature Extraction on this image:\n"
@@ -11760,13 +11944,16 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
     except UploadReadError as e:
         usage_refund(db, user, charged)
+        print(f"[upload] {e.kind}: {_cap(e, 200)}", flush=True)
         log_user_facing_error("/upload", e.kind, normalize_model_slug(model))
         status = 500 if e.kind == "server" else 400
-        return JSONResponse({"error": str(e), "error_type": e.kind}, status_code=status)
+        fallback = PDF_UPLOAD_ERRORS.get(e.kind, "Daedalus encountered an issue analyzing that file. Please try again.")
+        return JSONResponse({"error": friendly_client_error(str(e), fallback), "error_type": e.kind}, status_code=status)
     except AgentModelError as e:
         usage_refund(db, user, charged)
+        print(f"[upload] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
         log_user_facing_error("/upload", "AgentModelError", normalize_model_slug(model))
-        body = {"error": str(e)}
+        body = {"error": friendly_client_error(str(e), "Daedalus couldn't finish reading that file. Please try again.")}
         if e.status == 429:
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
@@ -11818,7 +12005,9 @@ async def stripe_request(method: str, path: str, data: Optional[List[Tuple[str, 
         body = {}
     if r.status_code >= 300:
         msg = (body.get("error") or {}).get("message") or f"HTTP {r.status_code}"
-        raise HTTPException(status_code=502, detail=f"Stripe error: {_cap(msg, 160)}")
+        print(f"[stripe] {r.status_code} {_cap(msg, 200)}", flush=True)
+        log_user_facing_error("/stripe", "stripe")
+        raise HTTPException(status_code=502, detail="Payment could not be started. Please try again.")
     return body
 
 

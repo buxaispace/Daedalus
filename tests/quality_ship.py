@@ -180,7 +180,7 @@ def test_apps():
     public = main.mcp_catalog_public()
     listed = {row["slug"] for row in public["catalog"]}
     hidden = {row["slug"]: row for row in public["unavailable"]}
-    check("listed apps are the four that answered", listed == {"huggingface", "deepwiki", "context7", "microsoft-learn"})
+    check("listed apps are the ones that answered", listed == {"huggingface", "deepwiki", "context7", "microsoft-learn", "open-meteo", "openstreetmap", "wikidata"})
     for row in public["catalog"]:
         plan = main.mcp_connect_plan(row["slug"])
         check(row["slug"] + " is listed with a tool", plan["listed"] and plan["verified_tool"] and plan["auth"] == "none" and plan["api_key_ui"] is False)
@@ -197,6 +197,14 @@ def test_apps():
             check(cat["slug"] + " oauth has no token sheet", plan["needs_token"] is False and "API key" not in plan["label"])
         check(cat["slug"] + " auth is a real mode", plan["auth"] in ("none", "oauth", "token"))
     check("hidden copy is present", all(row["reason"] for row in public["unavailable"]))
+    check("credential apps are coming soon", all(row.get("coming_soon") for row in public["unavailable"]))
+    gmail = main.mcp_connect_plan("gmail")
+    check("gmail is not listed", gmail["listed"] is False and gmail["coming_soon"] is True)
+    check("gmail scope is read and draft only", "gmail.readonly" in main.gmail_oauth_scope() and "gmail.compose" in main.gmail_oauth_scope())
+    check("gmail scope never includes send", all(banned not in main.gmail_oauth_scope() for banned in main.GMAIL_FORBIDDEN_SCOPES))
+    check("gmail send is refused and drafts are not", main.mcp_gmail_would_send("send_email", {}) and main.mcp_gmail_would_send("create_draft", {}) is False)
+    check("gmail send action is refused", main.mcp_gmail_would_send("gmail_action", {"action": "send"}) is True)
+    check("build id is the git commit", main.BUILD_ID == main._git_head_commit() and len(main.BUILD_ID) >= 7)
     check("a key auth mode maps to token", main.mcp_auth_mode({"auth": "key"}) == "token")
     check("oauth stays oauth", main.mcp_auth_mode({"auth": "oauth"}) == "oauth")
 
@@ -365,6 +373,8 @@ def test_openrouter_retry_length_and_blocks():
         out = main.call_openrouter([{"role": "user", "content": "ping"}], 0.2, 64, "low", model=primary)
         check("a timeout retries once", out == "after timeout" and len(posts) == 2 and pauses == [main._OR12_BACKOFF_S])
         check("timeout retry did not call groq", groq_calls["n"] == 0)
+        check("a real timeout does not retry", main._or12_retry_transient(TimeoutError("timed out"), 22.0, 0) is False)
+        check("an instant timeout still retries", main._or12_retry_transient(TimeoutError("timed out"), 0.01, 0) is True)
 
     _run_openrouter([TimeoutError("timed out"), _or_ok("after timeout")], timeout_once)
 
