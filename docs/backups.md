@@ -61,3 +61,32 @@ Sign-up burst limits that were already in place (`SIGNUP_IP_PER_10MIN`, `SIGNUP_
 First-party counts (signups, returning accounts, upgrades) need no key. The operator account opens `/admin/analytics` while signed in on this site. The data URL is `/admin/analytics/data` and answers only for that account. Counts do not include message text and are not sent to a third party.
 
 Cash App plan unlock is unchanged.
+
+## Connect Apps sign-in (GitHub and Google)
+
+GitHub and Google stay on Coming soon until both the client id and the client secret are set. Per-user tokens are encrypted in the existing database (`connect_tokens`). They are never stored in plaintext and the key is not the app `SECRET_KEY`.
+
+Generate `CONNECT_TOKEN_KEY` once and keep it. Losing it makes stored tokens unreadable:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Set these on the production host. Do not commit them.
+
+| Variable | Purpose |
+| --- | --- |
+| `GITHUB_OAUTH_CLIENT_ID` | GitHub OAuth App client id |
+| `GITHUB_OAUTH_CLIENT_SECRET` | GitHub OAuth App client secret |
+| `GOOGLE_OAUTH_CLIENT_ID` | Google OAuth client id |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Google OAuth client secret |
+| `CONNECT_TOKEN_KEY` | Fernet key from the command above. Encrypts GitHub and Google tokens at rest. |
+
+Register these callback URLs on the OAuth apps. This site uses `APP_URL`, so production is:
+
+- `https://astrovect.online/connect/github/callback`
+- `https://astrovect.online/connect/google/callback`
+
+GitHub is asked for `read:user` and `repo`. `repo` is only so private repositories can be read. Daedalus lists repositories and issues. It does not push, merge, or open pull requests. Google is asked for `gmail.readonly`, `gmail.compose`, `calendar.readonly`, and `drive.readonly`. One Google sign-in covers Gmail, Calendar, and Drive. Send, reply, and forward stay blocked.
+
+Google's OAuth app is in testing mode. Only Google accounts added as test users in the Google Cloud console can connect. The Gmail, Calendar, and Drive tiles say so.
