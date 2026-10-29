@@ -672,6 +672,31 @@ ORBIT_SIM_NOTE = (
     "planet dot: ctx.arc(sx, sy, Math.max(6, p.radiusPx || 6), 0, 2 * Math.PI); "
     "orbit path (star at a focus, perihelion on +x): const [cx, cy] = toScreen(-p.a * p.e, 0), s = baseScale * zoom; ctx.beginPath(); ctx.ellipse(cx, cy, p.a * s, p.a * Math.sqrt(1 - p.e * p.e) * s, 0, 0, 2 * Math.PI); ctx.stroke()."
 )
+EARTH_ORBIT_SIM_NOTE = (
+    " Earth-satellite view (this overrides a true-scale fit): do not draw Earth at 6371 or 6378 km, or the planet fills the canvas and a 400 km satellite sits on the limb. "
+    "const earthR = 0.16 * Math.min(W, H); const altPx = earthR * 0.55; screen radius = earthR + (altitude_km / 400) * altPx, so Earth is about a third of the shorter side and 400 km is clearly outside the limb. "
+    "Time warp: one LEO period is about 92 minutes. At warp 1 the satellite completes that orbit in about 15 real seconds: "
+    "const PERIOD = 92 * 60, WARP = 368; angle += dt * WARP / PERIOD * Math.PI * 2, with the speed control defaulting to 1. "
+    "Draw a trail: let trail = []; each frame trail.push([sx, sy]); if (trail.length > 400) trail.shift(); stroke that polyline before the satellite. Start trail empty, never at (0, 0). "
+    "Update the altitude readout from the live state every frame."
+)
+
+
+def _wants_earth_sat_sim(low: str) -> bool:
+    low = low or ""
+    if re.search(r"\b(?:mercury|venus|mars|jupiter|saturn|uranus|neptune|solar system)\b", low):
+        return False
+    if re.search(r"\bsun\b|\bsolar\b", low) and not re.search(r"\b(?:satellite|leo)\b", low):
+        return False
+    if re.search(r"\b(?:satellite|leo)\b", low):
+        return True
+    return bool(re.search(r"\bearth\b", low) and re.search(r"\borbit", low) and not re.search(r"\bmoon\b", low))
+
+
+def earth_orbit_sim_note(low: str) -> str:
+    return EARTH_ORBIT_SIM_NOTE if _wants_earth_sat_sim(low) else ""
+
+
 PENDULUM_REFERENCE = """
 Reference structure (adapt, keep it complete and valid JavaScript):
 let L = 1.5, g = 9.81, b = 0, theta0 = 120 * Math.PI / 180, theta = theta0, omega = 0, t = 0, paused = false;
@@ -1028,6 +1053,9 @@ def _align_hohmann(raw: str, names: Dict[str, Tuple[float, str]], user_text: str
         "te": named("hohmann_ellipse_period_s"),
     }
 
+    def _near_q(stated: float, target: Optional[float], band: float = 0.02) -> bool:
+        return bool(target) and abs(stated - target) / abs(target) <= band
+
     def swap(tok: str, target: Optional[float], wide: bool = False) -> str:
         if target is None:
             return tok
@@ -1038,22 +1066,56 @@ def _align_hohmann(raw: str, names: Dict[str, Tuple[float, str]], user_text: str
         if _is_prompt_number(stated, user_vals) or stated == 0:
             return tok
         rel = abs(stated - target) / abs(target) if target else 1.0
-        if rel <= tol or (not wide and rel > 0.45):
+        if rel <= tol:
+            return tok
+        # A burn or a total written as the transfer time (or the full ellipse period) is still that burn.
+        mixed = _near_q(stated, targets["ts"]) or _near_q(stated, targets["te"])
+        if not wide and rel > 0.45 and not mixed:
             return tok
         return _fmt_like(target, tok)
+
+    _CHAIN = re.compile(
+        r"((?:Δ\s*v|delta[-\s]?v|dv)\s*[₁₂12])\s*=\s*((?:Δ\s*v|delta[-\s]?v|dv)\s*[₁₂12])\s*=\s*(\d{1,3}(?: \d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)",
+        re.I,
+    )
+
+    def _burn_key(label: str) -> str:
+        return "dv1" if re.search(r"1|₁", label) else "dv2"
+
+    def _split_chain(m: "re.Match") -> str:
+        a, b, tok = m.group(1), m.group(2), m.group(3)
+        ka, kb = _burn_key(a), _burn_key(b)
+        if targets.get(ka) is None or targets.get(kb) is None:
+            return m.group(0)
+        return f"{a} = {_fmt_like(targets[ka], tok)} m/s, {b} = {_fmt_like(targets[kb], tok)}"
 
     def fix_line(line: str, ctx: str) -> str:
         if "$" in line:
             return line
-        if re.search(r"transfer time|t_transfer|half the period", ctx, re.I) and re.search(r"\b(?:min|sec|seconds|hours|hour)\b|\d\s*s\b", line, re.I):
+        if _CHAIN.search(line):
+            return _CHAIN.sub(_split_chain, line)
+        time_ctx = bool(re.search(r"transfer time|t_transfer|half the period", ctx, re.I))
+        period_line = bool(re.search(r"\bperiod\b", line, re.I)) and not re.search(r"orbital period|\bleo\b|circular", line, re.I)
+        if (time_ctx or period_line) and re.search(r"\b(?:min|sec|seconds|hours|hour)\b|\d\s*s\b", line, re.I):
+            half_at = re.search(r"half the period|transfer time|t_transfer", line, re.I)
+
             def time_repl(m: "re.Match") -> str:
                 unit = m.group(2).lower()
+                try:
+                    stated = _plain_token(m.group(1))
+                except ValueError:
+                    return m.group(0)
+                before_half = bool(half_at and m.start() < half_at.start())
                 if unit.startswith("min"):
                     target = targets["tm"]
                 elif unit.startswith("h"):
                     target = targets["th"]
+                elif re.match(r"\s*/\s*2", line[m.end():m.end() + 8]):
+                    target = targets["te"]
+                elif before_half or (period_line and not half_at and (_near_q(stated, targets["ts"]) or _near_q(stated, targets["te"]))):
+                    target = targets["te"]
                 else:
-                    target = targets["te"] if re.match(r"\s*/\s*2", line[m.end():m.end() + 8]) else targets["ts"]
+                    target = targets["ts"]
                 return swap(m.group(1), target, wide=True) + m.group(0)[len(m.group(1)):]
             return re.sub(
                 r"(\d{1,3}(?: \d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(minutes|minute|min|seconds|second|sec|hours|hour|hr|s)\b",
@@ -1063,7 +1125,7 @@ def _align_hohmann(raw: str, names: Dict[str, Tuple[float, str]], user_text: str
             )
         low = line.lower()
         role = None
-        if re.search(r"total", low) and re.search(r"δ|Δv|delta", line, re.I):
+        if re.search(r"dv[_\s-]*total|δv[_\s-]*total|total\s+(?:delta[-\s]?v|δv|dv)", low) or (re.search(r"\btotal\b", low) and re.search(r"δ|Δv|delta|\bdv\b", line, re.I)):
             role = "total"
         elif re.search(r"Δv₂|Δv2|dv₂|dv2", line):
             role = "dv2"
@@ -4025,6 +4087,10 @@ def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
     words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in noise}
     hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
     hits = sum(1 for w in words if w[:6] in hay)
+    if newsy and words and words <= {"space", "nasa", "rocket", "launch", "orbit", "spaceflight"}:
+        site = ((item.get("site") or "") + " " + (item.get("url") or "")).lower()
+        if hits >= 1 or any(host in site for host in ("spaceflight", "nasa.gov", "space.com", "spacenews", "spaceflightnow")):
+            return True
     if newsy:
         return not words or hits >= 1
     if len(words) < 2:
@@ -5111,12 +5177,35 @@ _THUMB_RE = re.compile(r"<!--DAEDALUS_THUMB:(data:image/jpeg;base64,[A-Za-z0-9+/
 _THUMB_MAX = 140_000
 
 
+def composite_transparency(img: Image.Image) -> Image.Image:
+    """Lay transparent pixels on a dark checker. A white logo on a clear PNG stays visible; an opaque image is unchanged."""
+    if img.mode == "P":
+        img = img.convert("RGBA") if "transparency" in (img.info or {}) else img.convert("RGB")
+    if img.mode == "LA":
+        img = img.convert("RGBA")
+    if img.mode != "RGBA":
+        return img if img.mode == "RGB" else img.convert("RGB")
+    if img.getchannel("A").getextrema() == (255, 255):
+        return img.convert("RGB")
+    w, h = img.size
+    tile = 16
+    dark, mid = (22, 22, 26, 255), (48, 48, 54, 255)
+    tile_img = Image.new("RGBA", (tile * 2, tile * 2), dark)
+    from PIL import ImageDraw
+    draw = ImageDraw.Draw(tile_img)
+    draw.rectangle((tile, 0, tile * 2 - 1, tile - 1), fill=mid)
+    draw.rectangle((0, tile, tile - 1, tile * 2 - 1), fill=mid)
+    bg = Image.new("RGBA", (w, h))
+    for y in range(0, h, tile * 2):
+        for x in range(0, w, tile * 2):
+            bg.paste(tile_img, (x, y))
+    return Image.alpha_composite(bg, img).convert("RGB")
+
+
 def image_thumb_marker(raw: bytes) -> str:
     """A small JPEG comment stored with the user message so the bubble can show it again later."""
     try:
-        img = Image.open(io.BytesIO(raw))
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
+        img = composite_transparency(Image.open(io.BytesIO(raw)))
         quality, side = 70, 480
         marker = ""
         for _ in range(6):
@@ -6797,7 +6886,22 @@ def physics_sanity_issues(user_text: str, html_src: str) -> List[str]:
         v = re.escape(hill.group(1))
         if not re.search(r"[\w.]+\s*-\s*" + v + r"\b|\b" + v + r"\s*-\s*[\w.]+", scripts) or re.search(r"Vector3\(\s*" + v + r"\s*,|\[\s*" + v + r"\s*,|x\s*:\s*" + v + r"\s*[,}]", scripts):
             out.append(f"{hill.group(1)} is the Hill-sphere distance, measured from the smaller body, but it is used as a position from the larger one. Place L1 at (separation - r) and L2 at (separation + r) from the primary, and label each distance with the body it is measured from.")
-    return out[:3]
+    return (earth_orbit_sim_issues(user_text, scripts) + out)[:3]
+
+
+def earth_orbit_sim_issues(user_text: str, scripts: str) -> List[str]:
+    """A LEO view drawn at true kilometres fills the canvas, crawls in real time, and often skips the trail."""
+    if not _wants_earth_sat_sim((user_text or "").lower()):
+        return []
+    src = scripts or ""
+    out: List[str] = []
+    if not re.search(r"\btrail\b", src, re.I):
+        out.append("No orbital trail is drawn. Keep an array of recent screen points, push one per frame (cap about 400), and stroke it before the satellite. Start the array empty.")
+    if re.search(r"\b(?:6371|6378)\b", src) and not re.search(r"0\.16\s*\*\s*Math\.min|earthR\s*=\s*[^;\n]{0,48}Math\.min", src):
+        out.append("Earth is drawn at true kilometres, so it fills the view and a 400 km orbit sits on the limb. Draw Earth at about 0.16 * min(W, H) and exaggerate altitude so 400 km is clearly outside the limb.")
+    if not re.search(r"\b(?:warp|WARP|timeScale|time_scale)\b", src):
+        out.append("The satellite moves in real time, so a LEO orbit barely advances. At warp 1, complete one orbit of about 92 minutes in about 15 real seconds.")
+    return out
 
 
 def sim_hud_trail_issues(html_src: str) -> List[str]:
@@ -7562,7 +7666,20 @@ def filter_stale_news(sources: List[Dict[str, Any]], query: str) -> List[Dict[st
             stamp = 0.0
         if stamp < 1_000_000_000 or news_item_fresh(stamp, query):
             kept.append(src)
-    return kept
+    if kept:
+        return kept
+    dated = []
+    for src in sources:
+        try:
+            stamp = float(src.get("ts") or 0)
+        except (TypeError, ValueError):
+            stamp = 0.0
+        if stamp >= 1_000_000_000:
+            dated.append((stamp, src))
+    dated.sort(key=lambda pair: pair[0], reverse=True)
+    if dated:
+        return [src for _, src in dated[:5]]
+    return list(sources[:5])
 
 
 def reconcile_spot_prices(quotes: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -8243,6 +8360,58 @@ def world_clock_telemetry(lower: str) -> Optional[str]:
         return None
 
 
+def weather_observation_label(observed: str, tz_name: str = "", tz_abbr: str = "") -> str:
+    """Open-Meteo current.time is UTC unless timezone=auto was requested. Label the clock that was actually returned."""
+    clock = (observed or "").strip()
+    abbr = (tz_abbr or "").strip()
+    name = (tz_name or "").strip()
+    if abbr and abbr.upper() not in ("UTC", "GMT"):
+        return f"{clock} {abbr}".strip()
+    if name and name.upper() not in ("UTC", "GMT", "GMT+0"):
+        return f"{clock} ({name})".strip()
+    return f"{clock} UTC".strip()
+
+
+_NOT_A_ROCKET = re.compile(
+    r"^(?:mir|iss|tiangong|salyut|skylab|hubble|jwst|james webb|starlink|oneweb|gps|glonass|galileo|beidou|progress|cygnus)$",
+    re.I,
+)
+
+
+def rocket_display_name(item: dict) -> str:
+    """Vehicle name from the launch configuration. A station or payload such as Mir is not the rocket."""
+    cfg = ((item or {}).get("rocket") or {}).get("configuration") or {}
+    full = str(cfg.get("full_name") or "").strip()
+    short = str(cfg.get("name") or "").strip()
+    launch = str((item or {}).get("name") or "")
+    left = launch.split("|", 1)[0].strip() if "|" in launch else ""
+    mission = str(((item or {}).get("mission") or {}).get("name") or "").strip()
+
+    def vehicle(s: str) -> bool:
+        if not s or _NOT_A_ROCKET.match(s) or re.fullmatch(r"(?i)unknown|tbd|tba|n/?a", s):
+            return False
+        if mission and s.lower() == mission.lower() and left and left.lower() != s.lower():
+            return False
+        return True
+
+    for cand in (full, short, left):
+        if vehicle(cand):
+            return cand
+    return left or short or full or "Unknown rocket"
+
+
+def space_news_terms(q_low: str) -> List[str]:
+    """Search terms for Spaceflight News. An empty string asks for the latest articles, not a NASA-only search."""
+    q_low = q_low or ""
+    if "starship" in q_low:
+        return ["Starship"]
+    if "spacex" in q_low:
+        return ["SpaceX"]
+    if re.search(r"\bnasa\b", q_low) and not re.search(r"\bspace\b", q_low):
+        return ["NASA"]
+    return ["", "spaceflight"]
+
+
 async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional[str]:
     lower = user_text.lower()
     telemetry_lines: List[str] = []
@@ -8316,17 +8485,18 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
             if gr.status_code == 200 and gr.json().get("results"):
                 loc = gr.json()["results"][0]
                 lat, lon = loc["latitude"], loc["longitude"]
-                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure", timeout=3.8)
+                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure&timezone=auto", timeout=3.8)
                 if wr.status_code == 200:
-                    cur = wr.json().get("current", {})
+                    payload = wr.json()
+                    cur = payload.get("current", {})
                     tc = cur.get("temperature_2m")
                     tf = round(tc * 9 / 5 + 32, 1) if isinstance(tc, (int, float)) else None
-                    observed = cur.get("time") or ""
+                    observed = weather_observation_label(cur.get("time") or "", payload.get("timezone") or "", payload.get("timezone_abbreviation") or "")
                     telemetry_lines.append(
                         f"• VERIFIED LIVE WEATHER FOR {loc.get('name')}, {loc.get('country', '')} ({format_lat_lon(lat, lon)}): "
                         f"Temperature = {tc} °C ({tf} °F), Humidity = {cur.get('relative_humidity_2m')}%, "
                         f"Wind = {cur.get('wind_speed_10m')} km/h, Pressure = {cur.get('surface_pressure')} hPa, "
-                        f"observation time {observed} (station local), fetched {utc_stamp()} — [Open-Meteo Live API](https://open-meteo.com/)"
+                        f"observation time {observed}, fetched {utc_stamp()} — [Open-Meteo Live API](https://open-meteo.com/)"
                     )
                     trace_log.append(f"Open-Meteo Weather ({loc.get('name')})")
                 else:
@@ -8371,7 +8541,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                         pass
                     status = (item.get("status") or {}).get("name", "Scheduled")
                     pad = item.get("pad") or {}
-                    rocket = ((item.get("rocket") or {}).get("configuration") or {}).get("full_name") or ((item.get("rocket") or {}).get("configuration") or {}).get("name", "")
+                    rocket = rocket_display_name(item)
                     provider = (item.get("launch_service_provider") or {}).get("name", "")
                     mission = item.get("mission") or {}
                     orbit = (mission.get("orbit") or {}).get("abbrev", "")
@@ -8802,15 +8972,38 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     feed_n = 8 if newsish else 5
 
     if any(k in q_low for k in ["spacex", "starship", "nasa", "rocket", "launch", "orbit", "space"]):
-        st = "Starship" if "starship" in q_low else ("SpaceX" if "spacex" in q_low else "NASA")
-        try:
-            r = await http.get(f"https://api.spaceflightnewsapi.net/v4/articles/?search={urllib.parse.quote(st)}&limit=5&ordering=-published_at", timeout=4.0)
-            if r.status_code == 200:
-                for item in r.json().get("results", [])[:5]:
-                    pub = item.get("published_at", "")
-                    sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:380], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
-        except Exception:
-            pass
+        before = len(sources)
+        for st in space_news_terms(q_low):
+            url = "https://api.spaceflightnewsapi.net/v4/articles/?limit=5&ordering=-published_at"
+            if st:
+                url += "&search=" + urllib.parse.quote(st)
+            try:
+                r = await http.get(url, timeout=4.0)
+                if r.status_code == 200:
+                    for item in r.json().get("results", [])[:5]:
+                        pub = item.get("published_at", "")
+                        sources.append({"title": f"{item.get('title', '')} ({pub[:10]})", "url": item.get("url", ""), "snippet": item.get("summary", "")[:380], "site": item.get("news_site", "Spaceflight"), "ts": parse_rss_timestamp(pub)})
+            except Exception:
+                pass
+            if len(sources) > before:
+                break
+        if len(sources) == before:
+            for feed in ("https://www.nasa.gov/rss/dyn/breaking_news.rss", "https://www.space.com/feeds/all"):
+                try:
+                    r = await http.get(feed, timeout=4.0)
+                    if r.status_code != 200 or not r.text:
+                        continue
+                    for item in ET.fromstring(r.text).findall(".//item")[:5]:
+                        title = unescape(re.sub(r"<[^>]+>", "", item.findtext("title") or "")).strip()
+                        link = (item.findtext("link") or "").strip()
+                        desc = unescape(re.sub(r"<[^>]+>", "", item.findtext("description") or "")).strip()
+                        pub = (item.findtext("pubDate") or "").strip()
+                        if title and link:
+                            sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": urllib.parse.urlparse(link).netloc or "Spaceflight", "ts": parse_rss_timestamp(pub)})
+                    if len(sources) > before:
+                        break
+                except Exception:
+                    pass
     try:
         r = await http.get(f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(query)}&format=rss", timeout=4.0)
         if r.status_code == 200:
@@ -10168,7 +10361,8 @@ async def register(request: Request, email: str = Form(...), password: str = For
         db.rollback()
         if "unique" in str(e).lower() or "duplicate" in str(e).lower():
             return JSONResponse({"error": "Email already registered"}, status_code=400)
-        return JSONResponse({"error": f"Registration error: {str(e)}"}, status_code=500)
+        print(f"Registration error: {type(e).__name__}", flush=True)
+        return JSONResponse({"error": "Could not create the account. Please try again."}, status_code=500)
 
 
 @app.post("/login")
@@ -10184,7 +10378,8 @@ async def login(email: str = Form(...), password: str = Form(...), db: Session =
             db.add(conv); db.commit(); db.refresh(conv)
         return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
     except Exception as e:
-        return JSONResponse({"error": f"Login error: {str(e)}"}, status_code=500)
+        print(f"Login error: {type(e).__name__}", flush=True)
+        return JSONResponse({"error": "Could not sign in. Please try again."}, status_code=500)
 
 
 @app.get("/verify-email")
@@ -10455,7 +10650,7 @@ def computer_use_upgrade_reply() -> str:
 
 
 def computer_use_website_reply() -> str:
-    return "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)"
+    return "Computer use needs the Daedalus desktop app, which is not offered from this site."
 
 
 def _prior_computer_use(db: Session, conversation_id: int) -> bool:
@@ -10522,7 +10717,7 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
         db.add(Message(conversation_id=conv.id, role="assistant", content=COMPUTER_USE_MARK + "\n" + reply))
         conv.updated_at = datetime.now(timezone.utc)
         db.commit()
-        return JSONResponse({"reply": reply, "desktop_required": True, "download": "/desktop/download", "title": conv.title, "usage": usage_status(db, user)})
+        return JSONResponse({"reply": reply, "desktop_required": True, "title": conv.title, "usage": usage_status(db, user)})
     block = agent_tokens_block_reason(db, user)
     if block:
         return JSONResponse({"error": block, "limit_reached": True, "usage": usage_status(db, user)}, status_code=429)
@@ -10695,7 +10890,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\bdouble pendulums?\b", lowered_text):
             messages.append({"role": "system", "content": DOUBLE_PENDULUM_NOTE})
         if re.search(r"three\.?js|\bwebgl\b", lowered_text):
-            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
+            messages.append({"role": "system", "content": THREE_SCENE_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text) + earth_orbit_sim_note(lowered_text)})
         elif re.search(r"\bsimulat|\bcanvas\b", lowered_text) and re.search(r"\bhtml\b|\bcanvas\b", lowered_text) and not re.search(r"\bslider", lowered_text):
             layout = SIM_LAYOUT_FIXED_NOTE if re.search(r"\b\d{3,4}\s*[x×]\s*\d{3,4}\b", lowered_text) else SIM_LAYOUT_NOTE
             if re.search(r"\bdouble pendulums?\b", lowered_text):
@@ -10704,9 +10899,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 choice = SIM_CHOICE_NOTE + " If you do choose a double pendulum:" + DOUBLE_PENDULUM_NOTE
             else:
                 choice = SIM_CHOICE_NOTE
-            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
+            messages.append({"role": "system", "content": SIM_SCENE_NOTE + layout + choice + " " + SIM_HUD_TRAIL_NOTE + PHYSICS_SANITY_NOTE + SIM_RUNTIME_NOTE + curve_race_note_for(user_text) + earth_orbit_sim_note(lowered_text)})
         if re.search(r"\bsimulat|\bcanvas\b|\bhtml\b", lowered_text) and re.search(r"\bslider", lowered_text):
-            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulums?\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "") + SIM_RUNTIME_NOTE + curve_race_note_for(user_text)})
+            messages.append({"role": "system", "content": SIM_CONTROLS_NOTE + PHYSICS_SANITY_NOTE + SIM_LAYOUT_NOTE + (PENDULUM_PERIOD_NOTE + PENDULUM_REFERENCE if re.search(r"\bpendulum\b", lowered_text) and not re.search(r"\bdouble pendulums?\b", lowered_text) else "") + (ORBIT_SIM_NOTE if re.search(r"\borbit", lowered_text) and not re.search(r"three\.?js|webgl", lowered_text) else "") + (OSCILLATOR_REFERENCE if re.search(r"\boscillat|\bspring\b", lowered_text) and re.search(r"\bdriv(?:e|en|ing)\b", lowered_text) else "") + SIM_RUNTIME_NOTE + curve_race_note_for(user_text) + earth_orbit_sim_note(lowered_text)})
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
@@ -10837,7 +11032,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
                     "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
                     "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]. "
-                    "Never cite a number that is not in this list):\n" + citation_block(cited_sources) + "\n\n" + "\n\n".join(fmt)})
+                    "Never cite a number that is not in this list."
+                    + (" When the question asks for news, summarize the headlines below; do not say that no news items were provided." if news_q else "")
+                    + "):\n" + citation_block(cited_sources) + "\n\n" + "\n\n".join(fmt)})
             elif should_run_rag and not hub_src:
                 kind = "news" if "news" in lookup_plan(user_text)["kinds"] else "web"
                 messages.append({"role": "system", "content": empty_live_note(kind)})
@@ -11052,7 +11249,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                             trace_log.append("Auto-Heal Compiler Pass")
                 timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
                 server_ran = bool(test_run) and test_run[0] is not None and not timed_out
-                raw = strip_model_claimed_outputs(raw, server_ran or timed_out)
+                raw = strip_model_claimed_outputs(raw, server_ran or timed_out or verified_math_pill(sandbox_math))
                 if test_run is None and re.search(r"\b(?:all tests pass(?:ed)?|tests? (?:pass|passed)|PASS(?:ED)?)\b", raw):
                     trace_log.append("Python Tests Not Executed")
                     raw = raw.rstrip() + "\n\n**Server execution check (NOT RUN):** no runnable test block was found, so any test claims above are unverified."
@@ -11110,7 +11307,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raise RuntimeError("Empty model reply")
         if "Server execution check" not in raw:
             raw = re.sub(r"^[^\n]*\b(?:measured|actual|real) (?:runtime|run ?time|time|elapsed)\b[^\n]*\d[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
-        if stem_mode and not server_ran and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
+        if stem_mode and not server_ran and not verified_math_pill(sandbox_math) and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         if resource_q or re.search(r"\b(?:pip3? install|npm (?:install|i))\b", raw):
             try:
@@ -11432,9 +11629,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n{code_payload}\nRequest: {(caption or 'Analyze, debug, and optimize this code.').strip()}\n<!--DAEDALUS_CTX_END-->"
         elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
             try:
-                img = Image.open(io.BytesIO(content))
-                if img.mode in ("RGBA", "P"):
-                    img = img.convert("RGB")
+                img = composite_transparency(Image.open(io.BytesIO(content)))
                 img.thumbnail((2048, 2048))
                 buf = io.BytesIO()
                 img.save(buf, format="JPEG", quality=88, optimize=True)

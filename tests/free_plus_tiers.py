@@ -58,7 +58,7 @@ def main_check():
 
     computer = inspect.getsource(main.begin_computer_use_turn)
     check("computer use checks the plan before the desktop link", computer.index("computer_use_allowed") < computer.index("not desktop_flag"))
-    check("desktop download reply is unchanged", "desktop app" in main.computer_use_website_reply() and "/desktop/download" in main.computer_use_website_reply())
+    check("desktop reply does not link a public download", "desktop app" in main.computer_use_website_reply() and "/desktop/download" not in main.computer_use_website_reply())
     check("upgrade reply does not name higher tiers", "Pilot" not in main.computer_use_upgrade_reply() and "Commander" not in main.computer_use_upgrade_reply())
 
     buf = io.BytesIO()
