@@ -1,7 +1,7 @@
 # Daedalus Privacy Policy
 
 **Effective date:** October 28, 2026
-**Last updated:** October 28, 2026
+**Last updated:** October 29, 2026
 
 This Privacy Policy explains what information Daedalus collects, how we use it, who we share it with, and the choices you have. It applies to the Daedalus website at https://astrovect.online, the Daedalus chat service, the Daedalus Desktop app for Windows, and related features (together, the "Service").
 
@@ -34,8 +34,8 @@ Legal notices are sent and received at that email address. We do not use a physi
 
 **Information collected automatically**
 
-- **Usage information:** usage counters (for example, how many messages you have sent and which models or features you used) so we can apply plan limits.
-- **Security and technical information:** your IP address, browser or device type, timestamps, and basic server logs. We use IP-based rate limiting, email address filtering, anti-bot checks, and email verification to protect sign-up and the Service from spam and abuse.
+- **Usage information:** usage counters (for example, how many messages you have sent and which models or features you used) so we can apply plan limits. We also keep first-party totals of new accounts, days an existing account comes back, and plan upgrades. Those totals do not include your messages, and they are not sent to a third-party analytics service.
+- **Security and technical information:** your IP address, browser or device type, timestamps, and basic server logs. We use IP-based rate limiting on sign-up and sign-in, a cap on how many accounts one IP address or device can create, email address filtering, anti-bot checks, and email verification to protect sign-up and the Service from spam and abuse.
 
 **Information from features you choose to use**
 
@@ -106,6 +106,7 @@ Saved in local storage, until you clear it or log out:
 - **nebula_conv** remembers which chat you had open
 - **daedalus_selected_model** and **daedalus_manual_choice** remember which model you picked
 - **daedalus_updates_seen** and **daedalus_updates_bar_hidden** remember that you already saw the updates notice
+- **daedalus_device** is a random id on this device, used only to limit how many free accounts one device can create
 
 Saved in session storage, and gone when you close the tab:
 

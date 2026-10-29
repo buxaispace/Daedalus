@@ -102,6 +102,16 @@ async def _friendly_validation_error(request: Request, exc: RequestValidationErr
     return JSONResponse({"error": "That request wasn't quite right. Please check it and try again."}, status_code=422)
 
 
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, exc: Exception):
+    if isinstance(exc, HTTPException):
+        raise exc
+    import traceback
+    traceback.print_exc()
+    log_user_facing_error(request.url.path, type(exc).__name__)
+    return JSONResponse({"error": "Something went wrong. Please try again."}, status_code=500)
+
+
 @app.middleware("http")
 async def _build_header(request, call_next):
     resp = await call_next(request)
@@ -346,16 +356,67 @@ def friendly_client_error(text: str, fallback: str) -> str:
     return raw
 
 
+_ALERT_LAST: Dict[str, float] = {}
+_ALERT_LOCK = threading.Lock()
+
+
 def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
     """One line the owner can grep. Route, error type, model, and time only — never the user's text."""
     rec = {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "level": "error",
         "route": (route or "")[:80],
         "error": (error_type or "error")[:80],
     }
     if model:
         rec["model"] = str(model)[:80]
     print("[user-error] " + json.dumps(rec, separators=(",", ":")), flush=True)
+    _maybe_alert_error(rec)
+
+
+def _maybe_alert_error(rec: Dict[str, Any]) -> None:
+    """Optional webhook or email. Does nothing when both env vars are unset.
+
+    ERROR_ALERT_WEBHOOK  POST the JSON record here
+    ERROR_ALERT_EMAIL    send the same record with Resend, when RESEND_API_KEY is set
+
+    The same route and error type alerts at most once every five minutes.
+    """
+    webhook = os.getenv("ERROR_ALERT_WEBHOOK", "").strip()
+    email_to = os.getenv("ERROR_ALERT_EMAIL", "").strip()
+    if not webhook and not email_to:
+        return
+    key = rec.get("route", "") + "|" + rec.get("error", "")
+    now = time.monotonic()
+    with _ALERT_LOCK:
+        if now - _ALERT_LAST.get(key, 0.0) < 300.0:
+            return
+        _ALERT_LAST[key] = now
+        if len(_ALERT_LAST) > 500:
+            for stale in [k for k, seen in _ALERT_LAST.items() if now - seen > 300.0]:
+                _ALERT_LAST.pop(stale, None)
+    threading.Thread(target=_send_error_alert, args=(dict(rec), webhook, email_to), daemon=True).start()
+
+
+def _send_error_alert(rec: Dict[str, Any], webhook: str, email_to: str) -> None:
+    body = json.dumps(rec, separators=(",", ":"))
+    if webhook:
+        try:
+            httpx.post(webhook, json={"text": "Daedalus error " + body, "event": rec}, timeout=4.0)
+        except Exception:
+            pass
+    if email_to and RESEND_API_KEY:
+        try:
+            httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+                json={"from": FROM_EMAIL, "to": [email_to], "subject": "Daedalus error", "text": body},
+                timeout=4.0,
+            )
+        except Exception:
+            pass
+
+
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
@@ -3619,6 +3680,8 @@ class User(Base):
     payment_code = Column(String(100), nullable=True)
     pending_plan = Column(String(50), nullable=True)
     welcome_seen = Column(Boolean, default=False)
+    signup_ip_hash = Column(String(64), nullable=True, index=True)
+    signup_device_hash = Column(String(64), nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3924,6 +3987,25 @@ class ContactMessage(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class AnalyticsDaily(Base):
+    """First-party totals only. No message text, no third-party tracker."""
+    __tablename__ = "analytics_daily"
+    __table_args__ = (UniqueConstraint("day", "kind", name="uq_analytics_day_kind"),)
+    id = Column(Integer, primary_key=True)
+    day = Column(String(10), nullable=False)
+    kind = Column(String(16), nullable=False)
+    hits = Column(Integer, nullable=False, default=0)
+
+
+class AnalyticsReturn(Base):
+    """One row per account per day, stored as a one-way code, so a return visit is counted once."""
+    __tablename__ = "analytics_returns"
+    __table_args__ = (UniqueConstraint("actor", "day", name="uq_analytics_return_actor_day"),)
+    id = Column(Integer, primary_key=True)
+    actor = Column(String(64), nullable=False)
+    day = Column(String(10), nullable=False)
+
+
 @app.on_event("startup")
 def on_startup():
     if not signup_guard.turnstile_configured():
@@ -3942,11 +4024,22 @@ def on_startup():
                 ("users", "plan_expires_at", "TIMESTAMP"),
                 ("users", "stripe_subscription_id", "VARCHAR(100)"),
                 ("users", "welcome_seen", "BOOLEAN"),
+                ("users", "signup_ip_hash", "VARCHAR(64)"),
+                ("users", "signup_device_hash", "VARCHAR(64)"),
                 ("conversations", "chat_memory", "TEXT"),
             ]
             for tbl, col, ctype in migrations:
                 try:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col} {ctype};"))
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+            for stmt in (
+                "CREATE INDEX IF NOT EXISTS ix_users_signup_ip_hash ON users (signup_ip_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_users_signup_device_hash ON users (signup_device_hash)",
+            ):
+                try:
+                    conn.execute(text(stmt))
                     conn.commit()
                 except Exception:
                     conn.rollback()
@@ -10152,7 +10245,7 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "buxai@astrovect.online").strip()
-LEGAL_UPDATED = "October 28, 2026"
+LEGAL_UPDATED = "October 29, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10404,9 +10497,155 @@ async def dev_inject_render(conversation_id: int = Form(...), html_src: str = Fo
     return {"ok": True}
 
 
-@app.get("/health")
+def _database_ping() -> bool:
+    if engine is None:
+        return True
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return True
+
+
+def _analytics_add(db: Session, kind: str) -> None:
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    db.execute(
+        text(
+            "INSERT INTO analytics_daily (day, kind, hits) VALUES (:day, :kind, 1) "
+            "ON CONFLICT (day, kind) DO UPDATE SET hits = analytics_daily.hits + 1"
+        ),
+        {"day": day, "kind": kind},
+    )
+
+
+def note_signup(db: Session) -> None:
+    try:
+        _analytics_add(db, "signup")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def note_upgrade(db: Session) -> None:
+    try:
+        _analytics_add(db, "upgrade")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def note_return(db: Session, user: "User") -> None:
+    """Count an existing account once per UTC day. Same-day signups are not returns."""
+    try:
+        created = getattr(user, "created_at", None)
+        if isinstance(created, datetime):
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created.astimezone(timezone.utc).date() >= datetime.now(timezone.utc).date():
+                return
+        actor = hashlib.sha256((SECRET_KEY + "|return|" + str(user.id)).encode()).hexdigest()[:32]
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        db.execute(text("INSERT INTO analytics_returns (actor, day) VALUES (:actor, :day)"), {"actor": actor, "day": day})
+        _analytics_add(db, "return")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def analytics_snapshot(db: Session) -> Dict[str, Any]:
+    rows = db.execute(text("SELECT day, kind, hits FROM analytics_daily ORDER BY day DESC, kind")).mappings().all()
+    totals = {"signup": 0, "return": 0, "upgrade": 0}
+    days = []
+    for row in rows:
+        kind = str(row["kind"])
+        hits = int(row["hits"] or 0)
+        days.append({"day": row["day"], "kind": kind, "count": hits})
+        if kind in totals:
+            totals[kind] += hits
+    return {"totals": totals, "days": days}
+
+
+_ADMIN_ANALYTICS_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daedalus counts</title>
+<style>
+body{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:40px 20px}
+h1{font-size:1.4rem;font-weight:650;letter-spacing:-0.02em}
+p{color:#9a9aa6;line-height:1.5}
+table{width:100%;border-collapse:collapse;margin-top:18px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.92rem}
+th{color:#9a9aa6;font-weight:600}
+.cards{display:flex;gap:12px;margin-top:18px;flex-wrap:wrap}
+.card{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}
+.card b{display:block;font-size:1.4rem;margin-top:4px}
+</style></head><body><main>
+<h1>Daedalus counts</h1>
+<p id="msg">Loading…</p>
+<div class="cards" id="cards"></div>
+<table id="table" hidden><thead><tr><th>Day (UTC)</th><th>Event</th><th>Count</th></tr></thead><tbody></tbody></table>
+</main><script>
+(function () {
+  var msg = document.getElementById("msg"), cards = document.getElementById("cards"), table = document.getElementById("table");
+  var token = "";
+  try { token = localStorage.getItem("nebula_token") || ""; } catch (e) {}
+  if (!token) { msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }
+  fetch("/admin/analytics/data", { headers: { Authorization: "Bearer " + token, Accept: "application/json" } })
+    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { msg.textContent = "This page is for the operator account."; return; }
+      var t = res.d.totals || {};
+      msg.textContent = "First-party totals only. No message text is stored here.";
+      [["Signups", t.signup || 0], ["Returning days", t.return || 0], ["Upgrades", t.upgrade || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card";
+        c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>";
+        cards.appendChild(c);
+      });
+      var body = table.querySelector("tbody");
+      (res.d.days || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.day, row.kind, row.count].forEach(function (val) {
+          var td = document.createElement("td"); td.textContent = val; tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      table.hidden = false;
+    })
+    .catch(function () { msg.textContent = "Could not load the counts."; });
+})();
+</script></body></html>"""
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
-    return {"status": "ok", "version": DAEDALUS_VERSION, "build": BUILD_ID}
+    """Public liveness check for an external uptime monitor. 200 when the process and database answer."""
+    database = "not_configured"
+    ok = True
+    if engine is not None:
+        try:
+            await asyncio.to_thread(_database_ping)
+            database = "ok"
+        except Exception:
+            ok = False
+            database = "error"
+            log_user_facing_error("/health", "database")
+    body = {"status": "ok" if ok else "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": database}
+    if not ok:
+        return JSONResponse(body, status_code=503)
+    return body
+
+
+@app.get("/admin/analytics", response_class=HTMLResponse)
+async def admin_analytics_page():
+    return HTMLResponse(_ADMIN_ANALYTICS_PAGE, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/admin/analytics/data")
+async def admin_analytics_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not is_owner(user):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        return JSONResponse(analytics_snapshot(db))
+    except Exception:
+        db.rollback()
+        return JSONResponse({"totals": {"signup": 0, "return": 0, "upgrade": 0}, "days": []})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -10494,10 +10733,12 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
+        if (website or "").strip():
+            return JSONResponse({"error": "Invalid registration details"}, status_code=400)
         if not email_n or len(password) < 6 or not name or len(name) > 100:
             return JSONResponse({"error": "Invalid registration details"}, status_code=400)
         bday = parse_birthday(birthday)
@@ -10515,18 +10756,27 @@ async def register(request: Request, email: str = Form(...), password: str = For
             signup_guard.remember_admission_block(ip_hash, decision.scope)
             print(f"[signup] rate limited ({decision.scope})", flush=True)
             return _signup_limited(decision.message)
+        device_hash = signup_guard.device_key(device_id or "", SECRET_KEY)
+        if signup_guard.account_cap_reached(db, ip_hash, device_hash):
+            print("[signup] account cap", flush=True)
+            return _signup_limited(signup_guard.RATE_LIMIT_MESSAGE)
         reason = signup_guard.signup_block_reason(email_n, name)
         if reason:
             print(f"[signup] blocked {reason}", flush=True)
             return JSONResponse({"error": signup_guard.message_for(reason)}, status_code=400)
+        turnstile = await signup_guard.verify_turnstile(cf_turnstile_response or "", ip)
+        if not signup_guard.turnstile_allows(turnstile):
+            print("[signup] blocked turnstile", flush=True)
+            return JSONResponse({"error": signup_guard.TURNSTILE_MESSAGE}, status_code=400)
         if db.query(User).filter(User.email == email_n).first():
             return JSONResponse({"error": "Email already registered"}, status_code=400)
         auto_v = not (RESEND_API_KEY and APP_URL)
         tok = None if auto_v else secrets.token_urlsafe(32)
-        user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok)
+        user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok, signup_ip_hash=ip_hash or None, signup_device_hash=device_hash or None)
         db.add(user)
         db.commit()
         db.refresh(user)
+        note_signup(db)
         conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
         db.add(conv)
         db.commit()
@@ -10542,12 +10792,24 @@ async def register(request: Request, email: str = Form(...), password: str = For
 
 
 @app.post("/login")
-async def login(email: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+async def login(request: Request, email: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
     try:
+        ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
+        ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
+        login_key = "login:" + ip_hash
+        if signup_guard.admission_cached(login_key):
+            return _signup_limited(signup_guard.LOGIN_LIMIT_MESSAGE)
+        decision = signup_guard.consume_login(db, ip_hash)
+        db.commit()
+        if decision.blocked:
+            signup_guard.remember_admission_block(login_key, decision.scope)
+            print(f"[login] rate limited ({decision.scope})", flush=True)
+            return _signup_limited(decision.message)
         user = db.query(User).filter(User.email == email.strip().lower()).first()
         if not user or not verify_password(password, user.password_hash):
             return JSONResponse({"error": "Wrong email or password"}, status_code=401)
         check_and_enforce_plan_expiration(db, user)
+        note_return(db, user)
         conv = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
         if not conv:
             conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
@@ -10603,6 +10865,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         db.add(Conversation(user_id=created.id, title="New chat", chat_memory=None))
         signup_guard.delete_pending_email(db, email_n)
         db.commit()
+        note_signup(db)
     except Exception:
         db.rollback()
         try:
@@ -10627,6 +10890,7 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
 
 @app.get("/me")
 async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    note_return(db, user)
     data = user_public(user)
     data["usage"] = usage_status(db, user)
     return JSONResponse(data)
@@ -12093,6 +12357,7 @@ async def stripe_prorated_upgrade(db: Session, user: User, target: str) -> JSONR
     user.plan_expires_at = None
     user.pending_plan = None
     db.commit()
+    note_upgrade(db)
     return JSONResponse({"upgraded": True, "plan": target})
 
 
@@ -12171,6 +12436,8 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         return JSONResponse({"received": True, "duplicate": True})
+    if str(result).startswith("upgraded to "):
+        note_upgrade(db)
     print(f"[stripe] {event.get('type')} {eid}: {result}")
     return JSONResponse({"received": True, "result": result})
 
@@ -12247,6 +12514,7 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
         user.payment_code = None
         user.pending_plan = None
         db.commit()
+        note_upgrade(db)
         days = get_days_left_on_plan(user)
         if target_plan == "premium":
             message = f"Premium is unlocked for {days} days. There is no message cap."

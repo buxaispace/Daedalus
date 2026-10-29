@@ -121,7 +121,7 @@ def main_check():
         os.environ["TURNSTILE_SITE_KEY"] = "site-key"
         os.environ["TURNSTILE_SECRET_KEY"] = "secret-key"
         missing = client.post("/register", data={"email": "another@gmail.com", "password": "secret12", "display_name": "Ann", "agreed": "yes"}, headers={"X-Forwarded-For": "203.0.113.70"})
-        check("signup does not wait on turnstile", missing.status_code == 200 and missing.json().get("token"))
+        check("signup waits for turnstile when keys are set", missing.status_code == 400 and missing.json().get("error") == main.signup_guard.TURNSTILE_MESSAGE)
 
 
 if __name__ == "__main__":
