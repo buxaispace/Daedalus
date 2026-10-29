@@ -31,16 +31,17 @@ function showChat(page) {
     const links = await web.locator('a[href="/desktop/download"]').count();
     check("website says computer use needs the desktop app", /Computer use needs the/.test(faq) && /desktop app/i.test(faq));
     check("public pricing does not sell Pilot or Commander", !/Pilot/.test(pricing) && !/Commander/.test(pricing) && !/\$29/.test(pricing) && !/\$99/.test(pricing));
-    check("pricing links the desktop download", links >= 1);
+    check("public page does not link the desktop download", links === 0);
 
     const download = await web.request.get(base + "/desktop/download");
     const bytes = await download.body();
-    check("desktop download is a zip", download.ok() && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes.length > 1000);
+    const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    check("desktop download does not serve a zip", download.status() === 404 && !isZip, String(download.status()));
 
     await showChat(web);
     await web.evaluate(() => window.__daedalusRunComputer({ task: "open the calculator", conversation_id: 1 }));
     const webReply = await web.locator(".msg.ai .body").last().innerText();
-    check("website chat points at the desktop app", /desktop app/i.test(webReply) && /Download/.test(webReply));
+    check("website chat points at the desktop app", /desktop app/i.test(webReply) && !/\/desktop\/download/.test(webReply));
 
     const desk = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await desk.addInitScript(() => {

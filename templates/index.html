@@ -370,7 +370,8 @@
     @media (max-width: 720px) {
       #menu-btn { display: flex; align-items: center; justify-content: center; }
       #sidebar { position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
-      #sidebar.open { transform: translateX(0); }
+      #sidebar.open { transform: translateX(0); z-index: 80; }
+      #sidebar.open ~ .main-col #menu-btn { visibility: hidden; pointer-events: none; }
       #sidebar-overlay.open { display: block; }
     }
     #landing { display: none; position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #000; color: #f4f4f6; -webkit-overflow-scrolling: touch; }
@@ -2351,7 +2352,7 @@ window.previewHtmlArtifact = function(btn) {
     async function runInlineComputerUse(data, sentConvId) {
       const bridge = desktopBridge();
       if (!bridge) {
-        addMessage("ai", "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)", null, true);
+        addMessage("ai", "Computer use needs the Daedalus desktop app, which is not offered from this site.", null, true);
         return;
       }
       const bubble = startComputerBubble();
@@ -2428,9 +2429,9 @@ window.previewHtmlArtifact = function(btn) {
         if (!data) addMessage("system", "Daedalus is busy right now, please try again in a minute.");
         else if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
-        else if (data.error) addMessage("system", "Error: " + data.error);
+        else if (data.error) addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again."));
         else if (data.computer_use && desktopBridge() && sentConvId === currentConvId) { await runInlineComputerUse(data, sentConvId); }
-        else if (data.computer_use && sentConvId === currentConvId) { addMessage("ai", "Computer use needs the Daedalus desktop app. [Download the desktop app](/desktop/download)", null, true); }
+        else if (data.computer_use && sentConvId === currentConvId) { addMessage("ai", "Computer use needs the Daedalus desktop app, which is not offered from this site.", null, true); }
         else if (data.computer_upgrade && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); addUpgradeButton(data.reply); }
         else if (data.desktop_required && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); }
         else if (sentConvId === currentConvId) {
@@ -3015,8 +3016,8 @@ window.previewHtmlArtifact = function(btn) {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); hideTyping();
-            if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + data.error));
-            else if (data.error) addMessage("system", "Error: " + data.error);
+            if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again.")));
+            else if (data.error) addMessage("system", "Error: " + (typeof data.error === "string" ? data.error : "Something went wrong. Please try again."));
             else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
           } catch (e) { hideTyping(); addMessage("system", "Network error: " + e.message); }
           setStatus("Ready", "var(--green)");
