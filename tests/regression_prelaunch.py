@@ -153,7 +153,7 @@ def main_check():
     privacy = main._legal_privacy()
     for label, page in (("terms", terms), ("privacy", privacy)):
         check(label + " names AstroVectAI", "AstroVectAI" in page and "OWNER LEGAL NAME" not in page, page[:240])
-        check(label + " keeps placeholders visible", 'class="ph"' in page and "[PLACEHOLDER:" in page)
+        check(label + " has no placeholders", "[PLACEHOLDER:" not in page and 'class="ph"' not in page)
         for vendor in ("Groq", "Render", "Stripe", "Cloudflare", "OpenAI", "Neon", "Anthropic"):
             check(label + " does not name " + vendor, vendor not in page)
     check("terms still describe Cash App", "Cash App" in terms)

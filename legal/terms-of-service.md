@@ -1,7 +1,7 @@
 # Daedalus Terms of Service
 
-**Effective date:** October 25, 2026
-**Last updated:** October 25, 2026
+**Effective date:** October 28, 2026
+**Last updated:** October 28, 2026
 
 Welcome to Daedalus. These Terms of Service ("Terms") are an agreement between you and the operator of Daedalus. They cover your use of the Daedalus website at https://astrovect.online, the Daedalus chat service, the Daedalus Desktop app for Windows, and any related features (together, the "Service").
 
@@ -9,10 +9,10 @@ Please read these Terms carefully. By creating an account or using the Service, 
 
 ## 1. Who we are
 
-Daedalus is an AI chat product offered under the name AstroVectAI. The Service is operated by AstroVectAI ("AstroVectAI," "we," "us," or "our"). AstroVectAI is the party you are contracting with.
+Daedalus is an AI chat product offered under the name AstroVectAI. The Service is operated by AstroVectAI ("AstroVectAI," "we," "us," or "our") from Florida, USA. AstroVectAI is the party you are contracting with.
 
-Contact: contact@astrovect.online
-Mailing address: [PLACEHOLDER: mailing address]
+Contact: buxai@astrovect.online
+Legal notices are sent and received at that email address. We do not use a physical mailing address.
 
 ## 2. Age requirements
 
@@ -24,7 +24,7 @@ Mailing address: [PLACEHOLDER: mailing address]
 ## 3. Your account
 
 - You must provide accurate information when you sign up and keep it up to date.
-- You are responsible for keeping your login details secure and for all activity on your account. Tell us right away at contact@astrovect.online if you think someone has accessed your account without permission.
+- You are responsible for keeping your login details secure and for all activity on your account. Tell us right away at buxai@astrovect.online if you think someone has accessed your account without permission.
 - One person, one account. You may not share, sell, or transfer your account, and you may not create accounts using automated means or create multiple accounts to get around limits.
 - To protect the Service from spam and abuse, sign-up may involve rate limits based on your IP address, filtering of certain email addresses (such as disposable addresses), anti-bot checks, and email verification. We may refuse or cancel a sign-up that looks automated or abusive.
 
@@ -55,7 +55,7 @@ See our Privacy Policy for more detail.
 
 ## 6. Daedalus Desktop and computer use
 
-Daedalus Desktop is a Windows app. Computer use is not included with Free, Plus, or Premium. The app may include an optional "computer use" feature that, **only when you start it**, can take screenshots of your screen and control your mouse and keyboard to carry out tasks you ask for.
+The Daedalus desktop app is not publicly released. Computer use is not included with Free, Plus, or Premium. The app may include an optional "computer use" feature that, **only when you start it**, can take screenshots of your screen and control your mouse and keyboard to carry out tasks you ask for.
 
 - Screenshots taken during computer use are sent to third-party AI model providers so the AI can decide what to do next. Anything visible on your screen may be captured, including other apps, notifications, and personal information.
 - Close or hide anything private before starting computer use, and watch what it does. You can stop it at any time.
@@ -73,15 +73,15 @@ Daedalus offers these plans:
 | Premium | $8 per month |
 
 - Plan features and usage limits are described on the Service and may change. If we raise the price of a paid plan, we will tell you before the new price applies to you.
-- **Payments.** You can pay with Cash App, or with a card processor when that option is enabled on the Service. Follow the payment instructions shown on the Service. Your paid plan is activated after the payment is confirmed.
-- Cash App payments buy a 30-day pass that does not renew by itself. To keep that plan, you pay again for the next period. If you do not, your account returns to the Free plan.
-- When a card subscription is enabled, it renews each month until you cancel it. Cancelling stops later charges. Your plan stays active until the end of the period you already paid for.
+- **Payments.** Paid plans are Cash App only. Follow the payment instructions shown in the app. Your paid plan is activated after the Cash App payment is confirmed.
+- Each Cash App payment buys a 30-day pass that does not renew by itself. You can stop using a paid plan at any time. Access continues through the end of the 30 days you already paid for. To keep the plan after that, you pay again. If you do not, your account returns to the Free plan.
+- If you already have Plus and move to Premium during that period, you pay the $4 difference and Premium lasts until the same end date.
 - **Users under 18:** a parent or guardian must make any purchase.
-- Cash App and any card processor are third-party services. Your use of them is governed by their own terms and privacy policies, and we do not control them.
+- Cash App is a third-party service. Your use of it is governed by its own terms and privacy policies, and we do not control it.
 
 ## 8. Refunds
 
-[PLACEHOLDER: refund policy]
+There are no refunds. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for. See the Refund Policy for the short version of this rule.
 
 ## 9. Usage limits and fair use
 
@@ -130,7 +130,7 @@ If you are in crisis or thinking about harming yourself, contact local emergency
 
 ## 13. Third-party services and Connect Apps
 
-- The Service relies on third parties, including cloud hosting and database providers, third-party AI model providers, email delivery and anti-bot security services, Cash App, and a card processor when that option is enabled. Their services are governed by their own terms. A list of the categories of service providers we use is available on request at contact@astrovect.online.
+- The Service relies on third parties, including cloud hosting and database providers, third-party AI model providers, email delivery and anti-bot security services, and Cash App. Their services are governed by their own terms. A list of the categories of service providers we use is available on request at buxai@astrovect.online.
 - **Connect Apps** lets you connect third-party apps and services. Daedalus acts in a connected app only after you connect it and only within the access you grant. When you connect an app, you authorize Daedalus to access and act on your behalf in that app as needed to do what you ask. You can disconnect an app at any time.
 - AI may make mistakes in connected apps (for example, sending, changing, or deleting something you did not intend). You are responsible for actions taken through apps you connect, and for following those apps' terms.
 - Web search features show content from third-party websites. We do not control, endorse, or take responsibility for third-party content, websites, or services.
@@ -144,7 +144,7 @@ THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE," WITHOUT WARRANTIES OF ANY KI
 TO THE FULLEST EXTENT ALLOWED BY LAW:
 
 - WE (INCLUDING AstroVectAI AND ANYONE WHO HELPS OPERATE THE SERVICE) WILL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES, OR FOR ANY LOSS OF DATA, PROFITS, REVENUE, OR GOODWILL, ARISING FROM OR RELATED TO THE SERVICE, AI OUTPUTS, COMPUTER USE, CONNECTED APPS, OR THESE TERMS, EVEN IF WE WERE TOLD SUCH DAMAGES WERE POSSIBLE.
-- OUR TOTAL LIABILITY FOR ALL CLAIMS RELATED TO THE SERVICE WILL NOT BE MORE THAN THE GREATER OF (A) THE AMOUNT YOU PAID US FOR THE SERVICE IN THE 12 MONTHS BEFORE THE CLAIM, OR (B) [PLACEHOLDER: liability cap amount].
+- OUR TOTAL LIABILITY FOR ALL CLAIMS RELATED TO THE SERVICE WILL NOT BE MORE THAN THE GREATER OF (A) THE AMOUNT YOU PAID US FOR THE SERVICE IN THE 12 MONTHS BEFORE THE CLAIM, OR (B) $50.
 
 Some places do not allow these limits, so they may not fully apply to you. Nothing in these Terms limits liability that cannot be limited by law.
 
@@ -154,18 +154,18 @@ To the extent allowed by law, you agree to defend, indemnify, and hold harmless 
 
 ## 17. Suspension and termination
 
-- **You** can stop using the Service at any time and can ask us to delete your account by emailing contact@astrovect.online (or using an in-app option, if available).
+- **You** can stop using the Service at any time and can ask us to delete your account by emailing buxai@astrovect.online (or using an in-app option, if available).
 - **We** may suspend, limit, or close your account, or remove content, if you break these Terms, if we must do so by law, if your use creates risk or harm for others or for the Service, or if we suspect you are under 13. We will try to give notice when reasonable, but we may act immediately in serious cases.
 - We may change, pause, or stop offering all or part of the Service at any time. If we shut down the Service permanently, we will try to give reasonable notice.
 - Sections that by their nature should continue after termination (including Sections 11 through 16 and 19) will continue to apply.
 
 ## 18. Changes to these Terms
 
-We may update these Terms from time to time. We will post the new version with a new "Last updated" date. If a change is material, we will give notice through the Service or by email at least [PLACEHOLDER: notice period for changes] before it takes effect, when reasonably possible. If you keep using the Service after the changes take effect, you accept the updated Terms. If you do not agree, stop using the Service.
+We may update these Terms from time to time. We will post the new version with a new "Last updated" date. If a change is material, we will give notice through the Service or by email at least 14 days before it takes effect, when reasonably possible. If you keep using the Service after the changes take effect, you accept the updated Terms. If you do not agree, stop using the Service.
 
 ## 19. Governing law and disputes
 
-These Terms are governed by the laws of [PLACEHOLDER: state/country], without regard to its conflict-of-law rules. Any dispute that is not resolved informally will be handled in the courts located in [PLACEHOLDER: state/country], unless the law where you live gives you the right to bring a claim in your local courts. Before filing any claim, please contact us at contact@astrovect.online so we can try to resolve it informally.
+These Terms are governed by the laws of the State of Florida, USA, without regard to its conflict-of-law rules. Any dispute that is not resolved informally will be handled in the state or federal courts located in Florida, USA, unless the law where you live gives you the right to bring a claim in your local courts. Before filing any claim, please contact us at buxai@astrovect.online so we can try to resolve it informally.
 
 ## 20. Other terms
 
@@ -178,5 +178,5 @@ These Terms are governed by the laws of [PLACEHOLDER: state/country], without re
 
 Questions about these Terms? Contact us:
 
-- Email: contact@astrovect.online
-- Mail: AstroVectAI, [PLACEHOLDER: mailing address]
+- Email: buxai@astrovect.online
+- Legal notices go to that email address. We do not use a physical mailing address.

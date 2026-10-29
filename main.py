@@ -3445,6 +3445,7 @@ class User(Base):
     memory = Column(Text, nullable=True)
     payment_code = Column(String(100), nullable=True)
     pending_plan = Column(String(50), nullable=True)
+    welcome_seen = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3767,6 +3768,7 @@ def on_startup():
                 ("users", "pending_plan", "VARCHAR(50)"),
                 ("users", "plan_expires_at", "TIMESTAMP"),
                 ("users", "stripe_subscription_id", "VARCHAR(100)"),
+                ("users", "welcome_seen", "BOOLEAN"),
                 ("conversations", "chat_memory", "TEXT"),
             ]
             for tbl, col, ctype in migrations:
@@ -7389,7 +7391,52 @@ def user_public(user: User) -> dict:
         "free_daily_limit": FREE_DAILY_LIMIT,
         "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "owner": is_owner(user),
+        "welcome_seen": bool(getattr(user, "welcome_seen", False)),
     }
+
+
+_CASHAPP_PHRASES = ("sent you", "paid you", "you got", "received")
+
+
+def cashapp_paid_amount(text: str) -> Optional[float]:
+    """Dollar amount closest to a Cash App payment phrase. A later balance is ignored."""
+    if not text:
+        return None
+    low = text.lower()
+    best: Optional[Tuple[int, float]] = None
+    for phrase in _CASHAPP_PHRASES:
+        start = 0
+        while True:
+            i = low.find(phrase, start)
+            if i < 0:
+                break
+            end = i + len(phrase)
+            window_start = max(0, i - 16)
+            window = text[window_start:end + 80]
+            for match in re.finditer(r"\$\s*(\d{1,6}(?:\.\d{2})?)", window):
+                abs_pos = window_start + match.start()
+                dist = abs_pos - end if abs_pos >= i else 1000 + (i - (window_start + match.end()))
+                amount = float(match.group(1))
+                if best is None or dist < best[0]:
+                    best = (dist, amount)
+            start = end
+    return None if best is None else best[1]
+
+
+def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
+    """The plan the user checked out, only when the receipt shows they paid at least that plan's amount."""
+    code = (payment_code or "").lower().strip()
+    expected = (expected_plan or "").lower().strip()
+    if not code or not text or code not in text.lower():
+        return None
+    if expected not in ("plus", "premium", "pilot", "commander"):
+        return None
+    if not any(phrase in text.lower() for phrase in _CASHAPP_PHRASES):
+        return None
+    paid = cashapp_paid_amount(text)
+    if paid is None or paid + 1e-9 < float(min_expected_dollars):
+        return None
+    return expected
 
 
 def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
@@ -7435,17 +7482,9 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                     combined = f"{subj} {body}"
                     if not any(d in from_h for d in ["square.com", "cash.app", "squareup.com"]) or code_lower not in combined.lower():
                         continue
-                    if not any(w in combined.lower() for w in ["sent you", "received", "paid you", "you got"]):
-                        continue
-
-                    if expected_plan == "commander" and re.search(r"\$\s*(?:99|[1-9]\d{2,})(?:\.\d{2})?\b", combined):
-                        return "commander"
-                    if expected_plan == "pilot" and re.search(r"\$\s*(?:29|[3-9]\d|[1-9]\d{2,})(?:\.\d{2})?\b", combined):
-                        return "pilot"
-                    if re.search(r"\$\s*(?:8|9|[1-9]\d)(?:\.\d{2})?\b", combined):
-                        return "premium"
-                    if min_expected_dollars <= 4 and re.search(r"\$\s*[4567](?:\.\d{2})?\b", combined):
-                        return "premium" if expected_plan == "premium" else "plus"
+                    plan = cashapp_plan_from_receipt(combined, payment_code, expected_plan, min_expected_dollars)
+                    if plan:
+                        return plan
     except Exception:
         pass
     finally:
@@ -7905,7 +7944,7 @@ async def fetch_webpage_content(url: str, max_chars: int = 2000) -> Optional[Dic
             wr = await http.get(
                 "https://en.wikipedia.org/api/rest_v1/page/summary/" + urllib.parse.quote(title, safe=""),
                 timeout=4.0,
-                headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; contact@astrovect.online)", "Accept": "application/json"},
+                headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; buxai@astrovect.online)", "Accept": "application/json"},
             )
             if wr.status_code == 200:
                 j = wr.json() or {}
@@ -8566,7 +8605,7 @@ async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
     for q in qs[:1]:
         try:
             r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 3, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"},
-                               headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; contact@astrovect.online)"}, timeout=4.0)
+                               headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; buxai@astrovect.online)"}, timeout=4.0)
             if r.status_code == 200:
                 for pg in sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9)):
                     if pg.get("fullurl") and pg.get("extract"):
@@ -9743,8 +9782,8 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
 # ---------------------------------------------------------------------------
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
-CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "contact@astrovect.online").strip()
-LEGAL_UPDATED = "October 25, 2026"
+CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "buxai@astrovect.online").strip()
+LEGAL_UPDATED = "October 28, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9902,11 +9941,13 @@ def _legal_privacy() -> str:
 
 def _legal_refund() -> str:
     return f"""
-<p class="lead">The refund rule is not published yet. The placeholder below is the whole policy until it is filled in.</p>
-<h2>Refund policy</h2>
-<p><span class="ph">[PLACEHOLDER: refund policy]</span></p>
-<h2>How to ask</h2>
-<p>Email {_mailto()} or use the <a href="/contact">contact form</a> with the email address on your account and the date of the payment. See also the <a href="/terms">Terms of Service</a>.</p>"""
+<p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
+<h2>Cash App passes</h2>
+<p>Plus ($4) and Premium ($8) are paid with Cash App. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
+<h2>Moving from Plus to Premium</h2>
+<p>If you already have Plus, you can move to Premium by paying the $4 difference. Premium then lasts until the same end date. There is nothing to refund on the Plus portion.</p>
+<h2>How to cancel or ask a billing question</h2>
+<p>You do not need to send a cancellation notice for a Cash App pass, because it does not renew. To close your account, or if a payment did not unlock the plan you paid for, email {_mailto()} or use the <a href="/contact">contact form</a> with the email address on your account, the payment date, and your payment code. See also the <a href="/terms">Terms of Service</a>.</p>"""
 
 
 def _legal_contact() -> str:
@@ -9947,6 +9988,7 @@ _CONTACT_SCRIPT = """<script>
 
 def _render_legal(path: str, title: str, body: str, script: str = "") -> HTMLResponse:
     nav = "".join(f'<a href="{p}"' + (' aria-current="page"' if p == path else "") + f">{n}</a>" for p, n in _LEGAL_NAV)
+    nav += f'<a href="mailto:{html.escape(CONTACT_EMAIL)}?subject=Daedalus%20problem%20report">Report a problem</a>'
     return HTMLResponse(_LEGAL_SHELL.format(title=title, path=path, updated=LEGAL_UPDATED, body=body, nav=nav, script=script))
 
 
@@ -10013,6 +10055,7 @@ async def home(request: Request):
         "commander_prompt_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_prompt_tokens']:,}",
         "commander_completion_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_completion_tokens']:,}",
         "turnstile_site_key": signup_guard.site_key_for_page(),
+        "contact_email": CONTACT_EMAIL,
     })
 
 
@@ -10231,6 +10274,13 @@ async def update_profile(display_name: str = Form(...), user: User = Depends(get
     user.display_name = name or "Friend"
     db.commit()
     return JSONResponse(user_public(user))
+
+
+@app.post("/welcome-seen")
+async def mark_welcome_seen(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user.welcome_seen = True
+    db.commit()
+    return JSONResponse({"welcome_seen": True})
 
 
 @app.post("/update-memory")
@@ -11780,8 +11830,10 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
 async def verify_cashapp(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     db.refresh(user)
-    if not user.payment_code or not EMAIL_USER or not EMAIL_APP_PASSWORD:
-        return JSONResponse({"verified": False, "error": "Pending upgrade or email credentials not configured."}, status_code=400)
+    if not user.payment_code:
+        return JSONResponse({"verified": False, "error": "Choose Plus or Premium first so we can give you a payment code."}, status_code=400)
+    if not EMAIL_USER or not EMAIL_APP_PASSWORD:
+        return JSONResponse({"verified": False, "error": f"We cannot see Cash App receipts automatically yet. Email {CONTACT_EMAIL} with your payment code and the plan you paid for, and we will unlock it."}, status_code=400)
 
     target_plan = (user.pending_plan or "plus").lower()
     is_prorated_upg = "UPG4-" in (user.payment_code or "")
@@ -11793,29 +11845,39 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
         min_dollars = 4 if (target_plan == "plus" or is_prorated_upg) else 8
 
     matched = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, min_dollars)
-    if matched in ("plus", "premium", "pilot", "commander"):
+    if matched == target_plan and matched in ("plus", "premium", "pilot", "commander"):
         now_utc = datetime.now(timezone.utc)
-        if is_prorated_upg and user.plan_expires_at:
-            user.plan = "premium"
-        else:
+        keep_expiry = False
+        if is_prorated_upg and target_plan == "premium" and user.plan_expires_at:
+            exp = user.plan_expires_at if user.plan_expires_at.tzinfo else user.plan_expires_at.replace(tzinfo=timezone.utc)
+            keep_expiry = exp > now_utc
+        user.plan = target_plan
+        if not keep_expiry:
             base_time = now_utc
             if user.plan_expires_at:
                 exp = user.plan_expires_at if user.plan_expires_at.tzinfo else user.plan_expires_at.replace(tzinfo=timezone.utc)
                 if exp > now_utc:
                     base_time = exp
-            user.plan = matched
             user.plan_expires_at = base_time + timedelta(days=SUBSCRIPTION_DAYS)
 
         user.payment_code = None
         user.pending_plan = None
         db.commit()
+        days = get_days_left_on_plan(user)
+        if target_plan == "premium":
+            message = f"Premium is unlocked for {days} days. There is no message cap."
+        elif target_plan == "plus":
+            message = f"Plus is unlocked for {days} days. Your weekly pool of {PLUS_WEEKLY_LIMIT} messages applies now."
+        else:
+            message = f"Upgraded to {target_plan.upper()}!"
         return JSONResponse({
             "verified": True,
             "plan": user.plan,
-            "days_left": get_days_left_on_plan(user),
-            "message": f"Upgraded to {user.plan.upper()}!",
+            "days_left": days,
+            "message": message,
+            "usage": usage_status(db, user),
         })
-    return JSONResponse({"verified": False, "message": "Waiting for Cash App payment receipt... Make sure your code is in the 'For' note."})
+    return JSONResponse({"verified": False, "message": f"We have not seen that Cash App receipt yet. Keep the code in the For note. It usually shows up within a few minutes. If it still has not unlocked, email {CONTACT_EMAIL} with your code."})
 
 
 # ---------------------------------------------------------------------------
