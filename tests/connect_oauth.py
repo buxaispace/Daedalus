@@ -1,0 +1,200 @@
+"""GitHub and Google Connect: state check, encrypted tokens, refresh, and read-only tool calls. No live network."""
+import asyncio
+import os
+import sys
+import tempfile
+import time
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+fd, _DB_PATH = tempfile.mkstemp(suffix=".db")
+os.close(fd)
+os.environ["DATABASE_URL"] = "sqlite:///" + _DB_PATH
+os.environ["SECRET_KEY"] = "test-secret-key-for-connect-oauth-only"
+os.environ["MCP_ENABLED"] = "1"
+os.environ["MCP_TIERS"] = "free,premium"
+os.environ["APP_URL"] = "https://astrovect.online"
+os.environ.pop("RESEND_API_KEY", None)
+os.environ.pop("TURNSTILE_SITE_KEY", None)
+os.environ.pop("TURNSTILE_SECRET_KEY", None)
+for _name in ("GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "CONNECT_TOKEN_KEY"):
+    os.environ.pop(_name, None)
+
+import main
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        raise SystemExit("FAIL " + name + (": " + detail if detail else ""))
+    print("PASS " + name)
+
+
+CALLS = []
+
+
+async def fake_http(method, url, headers=None, data=None, json_body=None, params=None):
+    CALLS.append({"method": method, "url": url, "headers": headers or {}, "data": data, "json": json_body, "params": params})
+    data = data or {}
+    if url.startswith("https://github.com/login/oauth/access_token"):
+        if data.get("code") == "nope":
+            return 400, {"error": "bad_verification_code"}
+        if data.get("grant_type") == "refresh_token":
+            return 200, {"access_token": "gho_refreshed", "expires_in": 3600}
+        return 200, {"access_token": "gho_test", "refresh_token": "ghr_test", "expires_in": 3600, "scope": "read:user,repo"}
+    if "oauth2.googleapis.com/token" in url:
+        if data.get("grant_type") == "refresh_token":
+            return 200, {"access_token": "ya29_new", "expires_in": 3600}
+        return 200, {"access_token": "ya29_test", "refresh_token": "1//refresh", "expires_in": 3600, "scope": "gmail.readonly"}
+    if url.startswith("https://api.github.com/user/repos"):
+        return 200, [{"full_name": "ada/demo", "private": False}]
+    if "api.github.com" in url and url.rstrip("/").endswith("/issues"):
+        return 200, [{"number": 3, "title": "Fix the door"}]
+    if url.endswith("/users/me/messages"):
+        return 200, {"messages": [{"id": "m1"}]}
+    if "/users/me/messages/" in url:
+        return 200, {"snippet": "hello there", "payload": {"headers": [{"name": "Subject", "value": "Hi"}, {"name": "From", "value": "a@b.c"}]}}
+    if url.endswith("/users/me/drafts"):
+        return 200, {"id": "d1"}
+    if "/calendar/v3/" in url and url.endswith("/events"):
+        return 200, {"items": [{"summary": "Standup", "start": {"dateTime": "2026-10-30T15:00:00Z"}}]}
+    if url.startswith("https://www.googleapis.com/drive/v3/files"):
+        return 200, {"files": [{"id": "f1", "name": "Notes.txt", "mimeType": "text/plain"}]}
+    return 500, {"error": "unexpected"}
+
+
+def _state_from(url):
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["state"][0]
+
+
+def main_check():
+    if main.engine is None or main.engine.dialect.name != "sqlite":
+        raise SystemExit("Refusing to run the connect OAuth test against a non-sqlite database.")
+    public = main.mcp_catalog_public()
+    listed = {row["slug"] for row in public["catalog"]}
+    hidden = {row["slug"] for row in public["unavailable"]}
+    check("oauth off keeps github and gmail coming soon", "github" not in listed and "gmail" not in listed and "github" in hidden and "gmail" in hidden and "calendar" in hidden and "drive" in hidden)
+    check("google scope adds calendar and drive and still blocks send", "calendar.readonly" in main.connect_google_scope() and "drive.readonly" in main.connect_google_scope() and "gmail.readonly" in main.connect_google_scope() and "gmail.compose" in main.connect_google_scope() and all(banned not in main.connect_google_scope() for banned in main.GMAIL_FORBIDDEN_SCOPES))
+
+    os.environ["GITHUB_OAUTH_CLIENT_ID"] = "gh_client_test"
+    os.environ["GITHUB_OAUTH_CLIENT_SECRET"] = "gh_secret_test"
+    os.environ["GOOGLE_OAUTH_CLIENT_ID"] = "goog_client_test"
+    os.environ["GOOGLE_OAUTH_CLIENT_SECRET"] = "goog_secret_test"
+    shown = main.mcp_catalog_public()
+    by_slug = {row["slug"]: row for row in shown["catalog"]}
+    hidden_on = {row["slug"] for row in shown["unavailable"]}
+    check("tiles offer connect when env is set", by_slug["github"]["oauth_start"] == "/connect/github/start" and by_slug["gmail"]["oauth_start"] == "/connect/google/start" and by_slug["calendar"]["oauth_start"] == "/connect/google/start" and by_slug["drive"]["oauth_start"] == "/connect/google/start")
+    check("google tiles note testing mode", "testing mode" in by_slug["gmail"]["note"] and "test users" in by_slug["gmail"]["note"])
+    check("promoted tiles leave coming soon", "github" not in hidden_on and "gmail" not in hidden_on and "notion" in hidden_on)
+
+    main.connect_http = fake_http
+    with TestClient(main.app) as client:
+        db = main.SessionLocal()
+        user = main.User(email="oauth-connect@gmail.com", password_hash=main.hash_password("secret12"), display_name="OAuth", plan="free", email_verified=True)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        headers = {"Authorization": "Bearer " + main.create_access_token(user.id)}
+        missing = client.get("/connect/github/start", headers=headers)
+        check("start refuses to store tokens without CONNECT_TOKEN_KEY", missing.status_code == 400 and "CONNECT_TOKEN_KEY" in missing.json().get("error", ""))
+        os.environ["CONNECT_TOKEN_KEY"] = Fernet.generate_key().decode()
+
+        started = client.get("/connect/github/start", headers=headers)
+        authorize = started.json().get("authorize_url", "")
+        decoded = urllib.parse.unquote(authorize)
+        check("github start returns the authorize url", started.status_code == 200 and "github.com/login/oauth/authorize" in authorize and "gh_client_test" in decoded and "read:user" in decoded and "repo" in decoded and "state=" in authorize)
+        state = _state_from(authorize)
+        bad = client.get("/connect/github/callback", params={"code": "abc", "state": state[:-1] + ("A" if state[-1] != "A" else "B")})
+        db.rollback()
+        check("tampered state stores nothing", bad.status_code == 200 and "did not match" in bad.text and db.query(main.ConnectToken).count() == 0)
+        crossed = client.get("/connect/google/callback", params={"code": "abc", "state": state})
+        db.rollback()
+        check("github state is rejected on the google callback", "did not match" in crossed.text and db.query(main.ConnectToken).count() == 0)
+        before = len(CALLS)
+        failed = client.get("/connect/github/callback", params={"code": "nope", "state": state})
+        db.rollback()
+        check("a failed token exchange stores nothing", "Could not finish" in failed.text and db.query(main.ConnectToken).count() == 0 and len(CALLS) == before + 1)
+
+        done = client.get("/connect/github/callback", params={"code": "good", "state": state})
+        db.rollback()
+        row = db.query(main.ConnectToken).filter(main.ConnectToken.provider == "github").one()
+        secret = main.connect_decrypt(row.secret_enc)
+        check("github callback stores an encrypted token", "connected" in done.text and "gho_test" not in (row.secret_enc or "") and secret.get("access_token") == "gho_test" and secret.get("refresh_token") == "ghr_test")
+        db.rollback()
+        conn = db.query(main.McpConnection).filter(main.McpConnection.user_id == user.id, main.McpConnection.slug == "github").one()
+        check("github connection lists read tools", "github_list_repos" in (conn.tools_cache or "") and conn.secret_enc is None)
+
+        async def boom(*_a, **_k):
+            raise RuntimeError("mcp should not run")
+
+        saved = main.mcp_with_conn
+        main.mcp_with_conn = boom
+        steps = {"n": 0}
+
+        def fake_step(_model, _messages, _tools):
+            steps["n"] += 1
+            if steps["n"] == 1:
+                return {"content": "", "tool_calls": [{"id": "c1", "name": "fn", "arguments": "{}"}]}
+            return {"content": "", "tool_calls": []}
+
+        main.mcp_llm_step = fake_step
+        state_loop = {
+            "picked": [{"fname": "fn", "conn_id": conn.id, "server": "GitHub", "slug": "github", "tool": "github_list_repos", "destructive": False,
+                        "spec": {"type": "function", "function": {"name": "fn", "description": "list", "parameters": {"type": "object", "properties": {}}}}}],
+            "convo": [{"role": "user", "content": "list my github repos"}],
+            "round": 0, "queued": [], "results": [], "model": "test",
+        }
+        try:
+            result = asyncio.run(main.mcp_run_tool_loop(db, user, state_loop, []))
+        finally:
+            main.mcp_with_conn = saved
+        check("tool loop uses the github token", result["done"] and "ada/demo" in result["results"][0]["out"])
+        repos = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_issues", {"owner": "ada", "repo": "demo"}))
+        check("issues call is read only and sends the bearer", "Fix the door" in repos and CALLS[-1]["headers"].get("Authorization") == "Bearer gho_test")
+
+        removed = client.delete("/mcp/connections/" + str(conn.id), headers=headers)
+        db.rollback()
+        check("disconnect drops the github token", removed.status_code == 200 and removed.json().get("deleted") is True and db.query(main.ConnectToken).filter(main.ConnectToken.provider == "github").count() == 0)
+
+        gstart = client.get("/connect/google/start", headers=headers)
+        gurl = urllib.parse.unquote(gstart.json().get("authorize_url", ""))
+        check("google start asks for read and draft scopes offline", gstart.status_code == 200 and "accounts.google.com" in gurl and "gmail.readonly" in gurl and "gmail.compose" in gurl and "calendar.readonly" in gurl and "drive.readonly" in gurl and "gmail.send" not in gurl and "access_type=offline" in gurl and "prompt=consent" in gurl)
+        gstate = _state_from(gstart.json()["authorize_url"])
+        gdone = client.get("/connect/google/callback", params={"code": "good", "state": gstate})
+        db.rollback()
+        grows = db.query(main.McpConnection).filter(main.McpConnection.user_id == user.id, main.McpConnection.slug.in_(("gmail", "calendar", "drive"))).all()
+        check("one google sign-in connects three tiles", "connected" in gdone.text and {row.slug for row in grows} == {"gmail", "calendar", "drive"})
+
+        main.connect_put_token(db, user.id, "google", {"access_token": "ya29_old", "refresh_token": "1//old", "expires_at": time.time() - 30}, "")
+        before_refresh = len(CALLS)
+        bearer = asyncio.run(main.connect_bearer(db, user.id, "google"))
+        refreshed = main.connect_decrypt(db.query(main.ConnectToken).filter(main.ConnectToken.provider == "google").one().secret_enc)
+        refresh_call = CALLS[before_refresh]
+        check("expired google token is refreshed", bearer == "ya29_new" and refreshed.get("access_token") == "ya29_new" and refreshed.get("refresh_token") == "1//old" and refresh_call["data"].get("grant_type") == "refresh_token")
+
+        mail = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_search", {"q": "newer_than:7d"}))
+        draft = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_save_draft", {"to": "a@b.c", "subject": "Hi", "body": "Draft body"}))
+        events = asyncio.run(main.connect_call_tool(db, user, "calendar", "calendar_list_events", {}))
+        files = asyncio.run(main.connect_call_tool(db, user, "drive", "drive_search", {"query": "Notes"}))
+        check("gmail search calendar and drive use the refreshed token", "Hi" in mail and "hello there" in mail and draft == "Draft saved." and "Standup" in events and "Notes.txt" in files and CALLS[-1]["headers"].get("Authorization") == "Bearer ya29_new")
+        sent_before = len(CALLS)
+        blocked = asyncio.run(main.connect_call_tool(db, user, "gmail", "send_email", {"action": "send"}))
+        check("gmail send stays blocked with no request", blocked.startswith("Daedalus does not send email") and len(CALLS) == sent_before)
+
+        for row in grows:
+            client.delete("/mcp/connections/" + str(row.id), headers=headers)
+        db.rollback()
+        check("last google tile removes the stored token", db.query(main.ConnectToken).filter(main.ConnectToken.provider == "google").count() == 0)
+        db.close()
+
+
+if __name__ == "__main__":
+    try:
+        main_check()
+    finally:
+        try:
+            os.remove(_DB_PATH)
+        except OSError:
+            pass

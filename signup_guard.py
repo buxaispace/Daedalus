@@ -5,7 +5,10 @@ so the limits hold on more than one instance and survive restarts. An in-process
 cache only skips repeat writes after the database has already said no.
 
 Bot check: set both env vars to turn Cloudflare Turnstile on. If either is missing,
-Turnstile is skipped and these rate limits are what stop a flood.
+Turnstile is skipped and these rate limits are what stop a flood. Sign-in has its
+own per-IP windows (LOGIN_IP_PER_10MIN, LOGIN_IP_PER_HOUR). A browser that sends
+a device id is also capped (SIGNUP_DEVICE_ACCOUNT_CAP), and one IP can only open
+SIGNUP_IP_ACCOUNT_CAP accounts inside SIGNUP_IP_ACCOUNT_DAYS.
 
     TURNSTILE_SITE_KEY
     TURNSTILE_SECRET_KEY
@@ -76,6 +79,7 @@ class RateDecision:
 
 
 RATE_LIMIT_MESSAGE = "Too many new accounts are being created. Please wait a little while and try again."
+LOGIN_LIMIT_MESSAGE = "Too many sign-in attempts. Please wait a little while and try again."
 EMAIL_MESSAGE = "Please use a regular personal email address."
 NAME_MESSAGE = "Please choose a different name."
 TURNSTILE_MESSAGE = "Please complete the check and try again."
@@ -255,6 +259,21 @@ def limit_config() -> Dict[str, int]:
     }
 
 
+def login_limit_config() -> Dict[str, int]:
+    return {
+        "ip_10m": _env_int("LOGIN_IP_PER_10MIN", 20),
+        "ip_hour": _env_int("LOGIN_IP_PER_HOUR", 60),
+    }
+
+
+def account_cap_config() -> Dict[str, int]:
+    return {
+        "ip_accounts": _env_int("SIGNUP_IP_ACCOUNT_CAP", 12),
+        "ip_days": _env_int("SIGNUP_IP_ACCOUNT_DAYS", 7),
+        "device_accounts": _env_int("SIGNUP_DEVICE_ACCOUNT_CAP", 4),
+    }
+
+
 def turnstile_keys() -> tuple:
     site = os.getenv("TURNSTILE_SITE_KEY", "").strip()
     secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
@@ -400,6 +419,74 @@ def consume_signup(db, ip_hash: str, now: Optional[datetime] = None) -> RateDeci
         return RateDecision()
     scope = "global" if "global" in scopes else "ip"
     return RateDecision(RATE_LIMIT_MESSAGE, scope)
+
+
+def consume_login(db, ip_hash: str, now: Optional[datetime] = None) -> RateDecision:
+    """Count one sign-in attempt for this IP. The caller must commit."""
+    now = now or datetime.now(timezone.utc)
+    cfg = login_limit_config()
+    ip_hash = ip_hash or "unknown"
+    checks = (
+        (f"login:{ip_hash}:10:{_stamp(now, '10')}", cfg["ip_10m"], "10"),
+        (f"login:{ip_hash}:h:{_stamp(now, 'h')}", cfg["ip_hour"], "h"),
+    )
+    over = False
+    for bucket, cap, kind in checks:
+        if over:
+            continue
+        hits = _increment(db, bucket, _window_end(now, kind))
+        if hits > cap:
+            over = True
+    if over:
+        return RateDecision(LOGIN_LIMIT_MESSAGE, "ip")
+    return RateDecision()
+
+
+_DEVICE_ID = re.compile(r"^[A-Za-z0-9_\-]{8,80}$")
+
+
+def device_key(device_id: str, secret: str) -> str:
+    """Stable hash for a browser device id. Empty when the client did not send one."""
+    raw = (device_id or "").strip()
+    if not _DEVICE_ID.fullmatch(raw):
+        return ""
+    material = (secret or "signup") + "|device|" + raw
+    return hashlib.sha256(material.encode()).hexdigest()[:40]
+
+
+def account_cap_reached(db, ip_hash: str, device_hash: str = "", now: Optional[datetime] = None) -> bool:
+    """True when this IP or device already has too many accounts.
+
+    A database that does not have the hash columns yet is treated as under the
+    cap. The rolling IP windows still apply in that case.
+    """
+    cfg = account_cap_config()
+    now_naive = _naive(now or datetime.now(timezone.utc))
+    cutoff = (now_naive - timedelta(days=cfg["ip_days"])).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        if ip_hash:
+            row = db.execute(
+                text(
+                    "SELECT COUNT(*) FROM users WHERE signup_ip_hash = :h "
+                    "AND (created_at IS NULL OR created_at >= :cutoff)"
+                ),
+                {"h": ip_hash, "cutoff": cutoff},
+            ).first()
+            if row and int(row[0]) >= cfg["ip_accounts"]:
+                return True
+        if device_hash:
+            row = db.execute(
+                text("SELECT COUNT(*) FROM users WHERE signup_device_hash = :h"),
+                {"h": device_hash},
+            ).first()
+            if row and int(row[0]) >= cfg["device_accounts"]:
+                return True
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    return False
 
 
 def admission_cached(ip_hash: str) -> bool:

@@ -102,6 +102,16 @@ async def _friendly_validation_error(request: Request, exc: RequestValidationErr
     return JSONResponse({"error": "That request wasn't quite right. Please check it and try again."}, status_code=422)
 
 
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, exc: Exception):
+    if isinstance(exc, HTTPException):
+        raise exc
+    import traceback
+    traceback.print_exc()
+    log_user_facing_error(request.url.path, type(exc).__name__)
+    return JSONResponse({"error": "Something went wrong. Please try again."}, status_code=500)
+
+
 @app.middleware("http")
 async def _build_header(request, call_next):
     resp = await call_next(request)
@@ -346,16 +356,67 @@ def friendly_client_error(text: str, fallback: str) -> str:
     return raw
 
 
+_ALERT_LAST: Dict[str, float] = {}
+_ALERT_LOCK = threading.Lock()
+
+
 def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
     """One line the owner can grep. Route, error type, model, and time only — never the user's text."""
     rec = {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "level": "error",
         "route": (route or "")[:80],
         "error": (error_type or "error")[:80],
     }
     if model:
         rec["model"] = str(model)[:80]
     print("[user-error] " + json.dumps(rec, separators=(",", ":")), flush=True)
+    _maybe_alert_error(rec)
+
+
+def _maybe_alert_error(rec: Dict[str, Any]) -> None:
+    """Optional webhook or email. Does nothing when both env vars are unset.
+
+    ERROR_ALERT_WEBHOOK  POST the JSON record here
+    ERROR_ALERT_EMAIL    send the same record with Resend, when RESEND_API_KEY is set
+
+    The same route and error type alerts at most once every five minutes.
+    """
+    webhook = os.getenv("ERROR_ALERT_WEBHOOK", "").strip()
+    email_to = os.getenv("ERROR_ALERT_EMAIL", "").strip()
+    if not webhook and not email_to:
+        return
+    key = rec.get("route", "") + "|" + rec.get("error", "")
+    now = time.monotonic()
+    with _ALERT_LOCK:
+        if now - _ALERT_LAST.get(key, 0.0) < 300.0:
+            return
+        _ALERT_LAST[key] = now
+        if len(_ALERT_LAST) > 500:
+            for stale in [k for k, seen in _ALERT_LAST.items() if now - seen > 300.0]:
+                _ALERT_LAST.pop(stale, None)
+    threading.Thread(target=_send_error_alert, args=(dict(rec), webhook, email_to), daemon=True).start()
+
+
+def _send_error_alert(rec: Dict[str, Any], webhook: str, email_to: str) -> None:
+    body = json.dumps(rec, separators=(",", ":"))
+    if webhook:
+        try:
+            httpx.post(webhook, json={"text": "Daedalus error " + body, "event": rec}, timeout=4.0)
+        except Exception:
+            pass
+    if email_to and RESEND_API_KEY:
+        try:
+            httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+                json={"from": FROM_EMAIL, "to": [email_to], "subject": "Daedalus error", "text": body},
+                timeout=4.0,
+            )
+        except Exception:
+            pass
+
+
 _LLM_TL = threading.local()
 _PRIMARY_WAIT_MAX_S = float(os.getenv("PRIMARY_WAIT_MAX_S", "20"))
 
@@ -3619,6 +3680,8 @@ class User(Base):
     payment_code = Column(String(100), nullable=True)
     pending_plan = Column(String(50), nullable=True)
     welcome_seen = Column(Boolean, default=False)
+    signup_ip_hash = Column(String(64), nullable=True, index=True)
+    signup_device_hash = Column(String(64), nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3924,6 +3987,25 @@ class ContactMessage(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class AnalyticsDaily(Base):
+    """First-party totals only. No message text, no third-party tracker."""
+    __tablename__ = "analytics_daily"
+    __table_args__ = (UniqueConstraint("day", "kind", name="uq_analytics_day_kind"),)
+    id = Column(Integer, primary_key=True)
+    day = Column(String(10), nullable=False)
+    kind = Column(String(16), nullable=False)
+    hits = Column(Integer, nullable=False, default=0)
+
+
+class AnalyticsReturn(Base):
+    """One row per account per day, stored as a one-way code, so a return visit is counted once."""
+    __tablename__ = "analytics_returns"
+    __table_args__ = (UniqueConstraint("actor", "day", name="uq_analytics_return_actor_day"),)
+    id = Column(Integer, primary_key=True)
+    actor = Column(String(64), nullable=False)
+    day = Column(String(10), nullable=False)
+
+
 @app.on_event("startup")
 def on_startup():
     if not signup_guard.turnstile_configured():
@@ -3942,11 +4024,22 @@ def on_startup():
                 ("users", "plan_expires_at", "TIMESTAMP"),
                 ("users", "stripe_subscription_id", "VARCHAR(100)"),
                 ("users", "welcome_seen", "BOOLEAN"),
+                ("users", "signup_ip_hash", "VARCHAR(64)"),
+                ("users", "signup_device_hash", "VARCHAR(64)"),
                 ("conversations", "chat_memory", "TEXT"),
             ]
             for tbl, col, ctype in migrations:
                 try:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col} {ctype};"))
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+            for stmt in (
+                "CREATE INDEX IF NOT EXISTS ix_users_signup_ip_hash ON users (signup_ip_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_users_signup_device_hash ON users (signup_device_hash)",
+            ):
+                try:
+                    conn.execute(text(stmt))
                     conn.commit()
                 except Exception:
                     conn.rollback()
@@ -9320,7 +9413,15 @@ MCP_CATALOG: List[Dict[str, Any]] = [
      "desc": "Read, search, and draft mail. Daedalus never sends.",
      "coming_soon": True,
      "scopes": list(GMAIL_OAUTH_SCOPES),
-     "hidden_reason": "Gmail is coming soon. Google has to finish restricted-scope verification before anyone can connect it. When it is available, Daedalus will only read, search, and draft. It will not send mail."},
+     "hidden_reason": "Gmail is coming soon until Google sign-in is turned on. Google is in testing mode, so only test users can connect. Daedalus only reads, searches, and drafts. It does not send mail."},
+    {"slug": "calendar", "name": "Calendar", "url": "https://www.googleapis.com/calendar/v3", "auth": "oauth", "color": "#4285f4",
+     "desc": "Upcoming events on the connected Google calendar.",
+     "coming_soon": True,
+     "hidden_reason": "Calendar is coming soon until Google sign-in is turned on. Google is in testing mode, so only test users can connect."},
+    {"slug": "drive", "name": "Drive", "url": "https://www.googleapis.com/drive/v3", "auth": "oauth", "color": "#0f9d58",
+     "desc": "Search files in the connected Google Drive.",
+     "coming_soon": True,
+     "hidden_reason": "Drive is coming soon until Google sign-in is turned on. Google is in testing mode, so only test users can connect."},
 ]
 MCP_CATALOG_BY_SLUG = {c["slug"]: c for c in MCP_CATALOG}
 
@@ -9380,7 +9481,7 @@ def mcp_catalog_public() -> Dict[str, List[Dict[str, Any]]]:
             })
         else:
             hidden.append({"slug": cat["slug"], "name": cat["name"], "auth": plan["auth"], "reason": plan["hidden_reason"], "coming_soon": plan["coming_soon"]})
-    return {"catalog": listed, "unavailable": hidden}
+    return connect_catalog_with_oauth(listed, hidden)
 
 
 class McpConnection(Base):
@@ -9934,9 +10035,13 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
                     out = "Connection removed."
                 else:
                     try:
-                        res = await mcp_with_conn(conn, db, lambda cl: cl.call_tool(p["tool"], args))
-                        out = mcp_result_text(res)
-                        trace_log.append(f"MCP: {p['server']} · {p['tool']}")
+                        if conn.slug in CONNECT_OAUTH_SLUGS:
+                            out = await connect_call_tool(db, user, conn.slug, p["tool"], args or {})
+                            trace_log.append(f"Connect: {p['server']} · {p['tool']}")
+                        else:
+                            res = await mcp_with_conn(conn, db, lambda cl: cl.call_tool(p["tool"], args))
+                            out = mcp_result_text(res)
+                            trace_log.append(f"MCP: {p['server']} · {p['tool']}")
                     except Exception as e:
                         print(f"[mcp] {p['server']} {p['tool']} {type(e).__name__}: {_cap(e, 160)}", flush=True)
                         out = "That connected app couldn't complete the request. Please try again."
@@ -10128,6 +10233,10 @@ async def mcp_refresh_tools(conn_id: int, user: User = Depends(get_current_user)
     conn = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).first()
     if not conn:
         raise HTTPException(status_code=404, detail="Not found")
+    if conn.slug in CONNECT_OAUTH_SLUGS:
+        conn.tools_cache = json.dumps(CONNECT_TOOLS.get(conn.slug) or [])
+        db.commit()
+        return JSONResponse({"connection": mcp_connection_public(conn)})
     try:
         tools = await mcp_with_conn(conn, db, lambda cl: cl.list_tools())
     except Exception as e:
@@ -10140,19 +10249,472 @@ async def mcp_refresh_tools(conn_id: int, user: User = Depends(get_current_user)
     return JSONResponse({"connection": mcp_connection_public(conn)})
 
 
+# GitHub and Google Connect. Tokens live in connect_tokens, encrypted with CONNECT_TOKEN_KEY,
+# separate from MCP OAuth (which uses SECRET_KEY). Tiles stay Coming soon until both client env vars are set.
+CONNECT_STATE_TTL = 600
+CONNECT_OAUTH_SLUGS = {"github": "github", "gmail": "google", "calendar": "google", "drive": "google"}
+CONNECT_PROVIDER_SLUGS = {"github": ("github",), "google": ("gmail", "calendar", "drive")}
+GOOGLE_CONNECT_NOTE = "Google is in testing mode. Only test users added in the Google Cloud console can connect. One sign-in covers Gmail, Calendar, and Drive."
+GOOGLE_CONNECT_SCOPES = GMAIL_OAUTH_SCOPES + (
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+)
+# GitHub has no classic read-only private-repo scope. "repo" is requested so private repos can be listed.
+# Daedalus only calls read endpoints.
+GITHUB_CONNECT_SCOPE = "read:user repo"
+
+
+def github_oauth_ready() -> bool:
+    return bool(os.getenv("GITHUB_OAUTH_CLIENT_ID", "").strip() and os.getenv("GITHUB_OAUTH_CLIENT_SECRET", "").strip())
+
+
+def google_oauth_ready() -> bool:
+    return bool(os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip() and os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip())
+
+
+def connect_google_scope() -> str:
+    scope = " ".join(GOOGLE_CONNECT_SCOPES)
+    for banned in GMAIL_FORBIDDEN_SCOPES:
+        if banned in scope:
+            raise RuntimeError("Google connect scope must not include send")
+    return scope
+
+
+def connect_catalog_with_oauth(listed: List[Dict[str, Any]], hidden: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """Promote GitHub or Google tiles only when that provider's client id and secret are both set."""
+    show = set()
+    if github_oauth_ready():
+        show.add("github")
+    if google_oauth_ready():
+        show.update(("gmail", "calendar", "drive"))
+    if not show:
+        return {"catalog": listed, "unavailable": hidden}
+    have = {row["slug"] for row in listed}
+    kept = [row for row in hidden if row["slug"] not in show]
+    extra: List[Dict[str, Any]] = []
+    for slug in ("github", "gmail", "calendar", "drive"):
+        if slug not in show or slug in have:
+            continue
+        cat = MCP_CATALOG_BY_SLUG[slug]
+        provider = CONNECT_OAUTH_SLUGS[slug]
+        tile = {
+            "slug": slug, "name": cat["name"], "url": cat["url"], "auth": "oauth",
+            "color": cat.get("color") or "#27272a", "desc": cat.get("desc") or "",
+            "verified_tool": "", "oauth_start": f"/connect/{provider}/start",
+        }
+        if provider == "google":
+            tile["note"] = GOOGLE_CONNECT_NOTE
+        extra.append(tile)
+    return {"catalog": listed + extra, "unavailable": kept}
+
+
+class ConnectToken(Base):
+    """Per-user OAuth token, encrypted with CONNECT_TOKEN_KEY. One row per provider."""
+    __tablename__ = "connect_tokens"
+    __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_connect_token_user_provider"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    provider = Column(String(32), nullable=False)
+    secret_enc = Column(Text, nullable=False)
+    scope = Column(String(500), nullable=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def _connect_key_raw() -> str:
+    return os.getenv("CONNECT_TOKEN_KEY", "").strip()
+
+
+def connect_fernet():
+    from cryptography.fernet import Fernet
+    raw = _connect_key_raw()
+    if not raw:
+        raise RuntimeError("CONNECT_TOKEN_KEY is not set")
+    try:
+        return Fernet(raw.encode())
+    except Exception:
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(raw.encode()).digest()))
+
+
+def connect_encrypt(obj: Dict[str, Any]) -> str:
+    return connect_fernet().encrypt(json.dumps(obj).encode()).decode()
+
+
+def connect_decrypt(blob: Optional[str]) -> Dict[str, Any]:
+    if not blob:
+        return {}
+    try:
+        data = json.loads(connect_fernet().decrypt(blob.encode()).decode())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def connect_make_state(provider: str, user_id: int) -> str:
+    if not _connect_key_raw():
+        raise RuntimeError("CONNECT_TOKEN_KEY is not set")
+    exp = int(time.time()) + CONNECT_STATE_TTL
+    nonce = secrets.token_urlsafe(12)
+    payload = f"{provider}|{user_id}|{exp}|{nonce}"
+    sig = hmac.new(hashlib.sha256(("connect-state|" + _connect_key_raw()).encode()).digest(), payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode().rstrip("=")
+
+
+def connect_read_state(token: str, provider: str) -> Optional[int]:
+    if not token or not _connect_key_raw():
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
+        provider_s, user_s, exp_s, nonce, sig = raw.split("|")
+        payload = f"{provider_s}|{user_s}|{exp_s}|{nonce}"
+        expect = hmac.new(hashlib.sha256(("connect-state|" + _connect_key_raw()).encode()).digest(), payload.encode(), hashlib.sha256).hexdigest()
+        if provider_s != provider or not hmac.compare_digest(expect, sig):
+            return None
+        if int(exp_s) < int(time.time()) or not user_s.isdigit():
+            return None
+        return int(user_s)
+    except Exception:
+        return None
+
+
+def connect_redirect_uri(provider: str, request: Optional[Request] = None) -> str:
+    base = os.getenv("APP_URL", "").strip().rstrip("/")
+    if not base and request is not None:
+        base = str(request.base_url).rstrip("/")
+    return f"{base}/connect/{provider}/callback"
+
+
+def connect_authorize_url(provider: str, state: str, request: Request) -> str:
+    redirect = connect_redirect_uri(provider, request)
+    if provider == "github":
+        q = urllib.parse.urlencode({
+            "client_id": os.getenv("GITHUB_OAUTH_CLIENT_ID", "").strip(),
+            "redirect_uri": redirect,
+            "scope": GITHUB_CONNECT_SCOPE,
+            "state": state,
+        })
+        return "https://github.com/login/oauth/authorize?" + q
+    q = urllib.parse.urlencode({
+        "client_id": os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "scope": connect_google_scope(),
+        "state": state,
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+    })
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + q
+
+
+def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only: bool = True) -> Dict[str, Any]:
+    tool: Dict[str, Any] = {"name": name, "description": description, "inputSchema": {"type": "object", "properties": props}}
+    if read_only:
+        tool["annotations"] = {"readOnlyHint": True}
+    return tool
+
+
+CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
+    "github": [
+        _connect_tool("github_list_repos", "List the signed-in user's GitHub repositories.", {"per_page": {"type": "integer"}}),
+        _connect_tool("github_list_issues", "List GitHub issues. Pass owner and repo, or omit both to list the signed-in user's issues.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+    ],
+    "gmail": [
+        _connect_tool("gmail_search", "Search the signed-in user's Gmail. Read only.", {"q": {"type": "string"}}),
+        _connect_tool("gmail_save_draft", "Save a Gmail draft. This does not send mail.", {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, read_only=False),
+    ],
+    "calendar": [
+        _connect_tool("calendar_list_events", "List upcoming events on the primary Google calendar.", {"max_results": {"type": "integer"}}),
+    ],
+    "drive": [
+        _connect_tool("drive_search", "Search files in the signed-in user's Google Drive.", {"query": {"type": "string"}}),
+    ],
+}
+
+
+def connect_put_token(db: Session, user_id: int, provider: str, secret: Dict[str, Any], scope: str = "") -> ConnectToken:
+    row = db.query(ConnectToken).filter(ConnectToken.user_id == user_id, ConnectToken.provider == provider).first()
+    if row is None:
+        row = ConnectToken(user_id=user_id, provider=provider)
+        db.add(row)
+    row.secret_enc = connect_encrypt(secret)
+    row.scope = (scope or "")[:500]
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return row
+
+
+def connect_ensure_rows(db: Session, user: "User", provider: str) -> None:
+    for slug in CONNECT_PROVIDER_SLUGS[provider]:
+        cat = MCP_CATALOG_BY_SLUG[slug]
+        conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.slug == slug).first()
+        if conn is None:
+            conn = McpConnection(user_id=user.id, slug=slug, name=cat["name"], url=cat["url"])
+            db.add(conn)
+        conn.name = cat["name"]
+        conn.url = cat["url"]
+        conn.auth_type = "oauth"
+        conn.transport = "http"
+        conn.secret_enc = None
+        conn.tools_cache = json.dumps(CONNECT_TOOLS[slug])
+    db.commit()
+
+
+async def connect_http(method: str, url: str, headers: Optional[Dict[str, str]] = None, data: Optional[Dict[str, Any]] = None,
+                       json_body: Optional[Dict[str, Any]] = None, params: Optional[Dict[str, Any]] = None) -> Tuple[int, Any]:
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.request(method, url, headers=headers, data=data, json=json_body, params=params)
+    try:
+        body = response.json()
+    except Exception:
+        body = {"text": (response.text or "")[:2000]}
+    return response.status_code, body
+
+
+def _connect_clip(text: str) -> str:
+    text = (text or "").strip() or "(empty result)"
+    if len(text) <= MCP_RESULT_CAP:
+        return text
+    return text[:MCP_RESULT_CAP] + "\n[truncated]"
+
+
+def _gh_part(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", text) else ""
+
+
+async def connect_bearer(db: Session, user_id: int, provider: str) -> str:
+    row = db.query(ConnectToken).filter(ConnectToken.user_id == user_id, ConnectToken.provider == provider).first()
+    if row is None:
+        raise RuntimeError("not connected")
+    secret = connect_decrypt(row.secret_enc)
+    token = str(secret.get("access_token") or "")
+    refresh = str(secret.get("refresh_token") or "")
+    expires_at = float(secret.get("expires_at") or 0)
+    if refresh and expires_at and expires_at <= time.time() + 60:
+        if provider == "google":
+            status, body = await connect_http("POST", "https://oauth2.googleapis.com/token", data={
+                "client_id": os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+                "client_secret": os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip(),
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+            })
+        else:
+            status, body = await connect_http("POST", "https://github.com/login/oauth/access_token", headers={"Accept": "application/json"}, data={
+                "client_id": os.getenv("GITHUB_OAUTH_CLIENT_ID", "").strip(),
+                "client_secret": os.getenv("GITHUB_OAUTH_CLIENT_SECRET", "").strip(),
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+            })
+        if status == 200 and isinstance(body, dict) and body.get("access_token"):
+            secret["access_token"] = body["access_token"]
+            if body.get("refresh_token"):
+                secret["refresh_token"] = body["refresh_token"]
+            if body.get("expires_in"):
+                secret["expires_at"] = time.time() + int(body["expires_in"])
+            row.secret_enc = connect_encrypt(secret)
+            row.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            token = str(secret["access_token"])
+    if not token:
+        raise RuntimeError("missing access token")
+    return token
+
+
+async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, args: Optional[Dict[str, Any]]) -> str:
+    args = args or {}
+    provider = CONNECT_OAUTH_SLUGS.get(slug)
+    if not provider:
+        return "That app is not connected with sign-in."
+    if slug == "gmail" and mcp_gmail_would_send(tool, args):
+        return "Daedalus does not send email. It can read, search, and save drafts only."
+    token = await connect_bearer(db, user.id, provider)
+    if provider == "github":
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "User-Agent": "Daedalus", "X-GitHub-Api-Version": "2022-11-28"}
+        if tool == "github_list_repos":
+            status, body = await connect_http("GET", "https://api.github.com/user/repos", headers=headers, params={"per_page": 20, "sort": "updated"})
+            if status != 200 or not isinstance(body, list):
+                return "GitHub did not return repositories."
+            lines = [str(repo.get("full_name")) for repo in body[:20] if isinstance(repo, dict) and repo.get("full_name")]
+            return _connect_clip("\n".join(lines) or "No repositories.")
+        if tool == "github_list_issues":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            if bool(owner) != bool(repo):
+                return "Pass both owner and repo, or neither."
+            if owner and repo:
+                status, body = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/issues", headers=headers, params={"per_page": 10, "state": "open"})
+            else:
+                status, body = await connect_http("GET", "https://api.github.com/issues", headers=headers, params={"filter": "all", "per_page": 10})
+            if status != 200 or not isinstance(body, list):
+                return "GitHub did not return issues."
+            lines = [f"#{item.get('number')} {item.get('title')}" for item in body[:10] if isinstance(item, dict) and item.get("title")]
+            return _connect_clip("\n".join(lines) or "No issues.")
+        return "Unknown tool."
+    headers = {"Authorization": "Bearer " + token}
+    if tool == "gmail_search":
+        status, body = await connect_http("GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages", headers=headers, params={"q": str(args.get("q") or ""), "maxResults": 5})
+        if status != 200 or not isinstance(body, dict):
+            return "Gmail did not return messages."
+        lines = []
+        for item in (body.get("messages") or [])[:5]:
+            mid = item.get("id") if isinstance(item, dict) else None
+            if not mid:
+                continue
+            st, msg = await connect_http("GET", f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{mid}", headers=headers, params={"format": "metadata", "metadataHeaders": ["Subject", "From"]})
+            if st != 200 or not isinstance(msg, dict):
+                continue
+            headers_list = ((msg.get("payload") or {}).get("headers") or [])
+            subject = next((h.get("value") for h in headers_list if str(h.get("name") or "").lower() == "subject"), "")
+            sender = next((h.get("value") for h in headers_list if str(h.get("name") or "").lower() == "from"), "")
+            lines.append(" | ".join(part for part in (subject, sender, msg.get("snippet")) if part))
+        return _connect_clip("\n".join(lines) or "No messages.")
+    if tool == "gmail_save_draft":
+        raw_msg = "To: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s" % (str(args.get("to") or ""), str(args.get("subject") or ""), str(args.get("body") or ""))
+        raw = base64.urlsafe_b64encode(raw_msg.encode()).decode()
+        status, body = await connect_http("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", headers=dict(headers, **{"Content-Type": "application/json"}), json_body={"message": {"raw": raw}})
+        if status not in (200, 201):
+            return "Could not save the draft."
+        return "Draft saved."
+    if tool == "calendar_list_events":
+        status, body = await connect_http("GET", "https://www.googleapis.com/calendar/v3/calendars/primary/events", headers=headers, params={
+            "timeMin": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "singleEvents": "true", "orderBy": "startTime", "maxResults": 10,
+        })
+        if status != 200 or not isinstance(body, dict):
+            return "Calendar did not return events."
+        lines = []
+        for item in (body.get("items") or [])[:10]:
+            if not isinstance(item, dict):
+                continue
+            start = (item.get("start") or {}).get("dateTime") or (item.get("start") or {}).get("date") or ""
+            lines.append(" ".join(part for part in (str(item.get("summary") or "Event"), str(start)) if part))
+        return _connect_clip("\n".join(lines) or "No upcoming events.")
+    if tool == "drive_search":
+        query = re.sub(r"['\\]", " ", str(args.get("query") or args.get("q") or ""))[:80].strip()
+        params: Dict[str, Any] = {"pageSize": 10, "fields": "files(id,name,mimeType,modifiedTime)"}
+        if query:
+            params["q"] = f"name contains '{query}'"
+        status, body = await connect_http("GET", "https://www.googleapis.com/drive/v3/files", headers=headers, params=params)
+        if status != 200 or not isinstance(body, dict):
+            return "Drive did not return files."
+        lines = [str(item.get("name")) for item in (body.get("files") or [])[:10] if isinstance(item, dict) and item.get("name")]
+        return _connect_clip("\n".join(lines) or "No files.")
+    return "Unknown tool."
+
+
+def _connect_page(ok: bool, msg: str) -> HTMLResponse:
+    safe = html.escape(msg)
+    flag = "true" if ok else "false"
+    return HTMLResponse(
+        "<!doctype html><meta charset='utf-8'><title>Daedalus</title>"
+        "<body style='font-family:system-ui;background:#0b0b0f;color:#eee;padding:24px'>"
+        f"<p>{safe}</p><p><a href='/' style='color:#c7c7ff'>Back to Daedalus</a></p>"
+        "<script>try{if(window.opener){window.opener.postMessage({type:'daedalus-mcp',ok:"
+        + flag + ",message:" + json.dumps(msg) + "}, window.location.origin);}}catch(e){}</script>"
+    )
+
+
+def _connect_missing_key() -> JSONResponse:
+    return JSONResponse({"error": "CONNECT_TOKEN_KEY is not set, so tokens cannot be stored."}, status_code=400)
+
+
+@app.get("/connect/github/start")
+async def connect_github_start(request: Request, user: User = Depends(get_current_user)):
+    _mcp_require(user)
+    if not github_oauth_ready():
+        return JSONResponse({"error": "GitHub connect is coming soon."}, status_code=400)
+    if not _connect_key_raw():
+        return _connect_missing_key()
+    return JSONResponse({"authorize_url": connect_authorize_url("github", connect_make_state("github", user.id), request)})
+
+
+@app.get("/connect/google/start")
+async def connect_google_start(request: Request, user: User = Depends(get_current_user)):
+    _mcp_require(user)
+    if not google_oauth_ready():
+        return JSONResponse({"error": "Google connect is coming soon."}, status_code=400)
+    if not _connect_key_raw():
+        return _connect_missing_key()
+    return JSONResponse({"authorize_url": connect_authorize_url("google", connect_make_state("google", user.id), request)})
+
+
+async def connect_finish(provider: str, request: Request, code: str, state: str, error: str, db: Session) -> HTMLResponse:
+    if error or not code:
+        return _connect_page(False, "Sign-in was cancelled.")
+    user_id = connect_read_state(state, provider)
+    if user_id is None:
+        return _connect_page(False, "That sign-in link expired or did not match. Start again from Connect Apps.")
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None or not _connect_key_raw():
+        return _connect_page(False, "Could not finish connecting.")
+    redirect = connect_redirect_uri(provider, request)
+    if provider == "github":
+        status, body = await connect_http("POST", "https://github.com/login/oauth/access_token", headers={"Accept": "application/json"}, data={
+            "client_id": os.getenv("GITHUB_OAUTH_CLIENT_ID", "").strip(),
+            "client_secret": os.getenv("GITHUB_OAUTH_CLIENT_SECRET", "").strip(),
+            "code": code,
+            "redirect_uri": redirect,
+        })
+    else:
+        status, body = await connect_http("POST", "https://oauth2.googleapis.com/token", data={
+            "client_id": os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+            "client_secret": os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip(),
+            "code": code,
+            "redirect_uri": redirect,
+            "grant_type": "authorization_code",
+        })
+    if status != 200 or not isinstance(body, dict) or not body.get("access_token"):
+        return _connect_page(False, "Could not finish connecting.")
+    secret = {
+        "access_token": body["access_token"],
+        "refresh_token": body.get("refresh_token") or "",
+        "token_type": body.get("token_type") or "Bearer",
+        "scope": body.get("scope") or "",
+    }
+    if body.get("expires_in"):
+        secret["expires_at"] = time.time() + int(body["expires_in"])
+    old = db.query(ConnectToken).filter(ConnectToken.user_id == user.id, ConnectToken.provider == provider).first()
+    if old and not secret["refresh_token"]:
+        prev = connect_decrypt(old.secret_enc)
+        if prev.get("refresh_token"):
+            secret["refresh_token"] = prev["refresh_token"]
+    connect_put_token(db, user.id, provider, secret, str(secret.get("scope") or ""))
+    connect_ensure_rows(db, user, provider)
+    label = "GitHub" if provider == "github" else "Google"
+    return _connect_page(True, f"{label} is connected. You can close this window.")
+
+
+@app.get("/connect/github/callback", response_class=HTMLResponse)
+async def connect_github_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Session = Depends(get_db)):
+    return await connect_finish("github", request, code, state, error, db)
+
+
+@app.get("/connect/google/callback", response_class=HTMLResponse)
+async def connect_google_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Session = Depends(get_db)):
+    return await connect_finish("google", request, code, state, error, db)
+
+
 @app.delete("/mcp/connections/{conn_id}")
 async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _mcp_require(user)
-    n = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).delete()
+    conn = db.query(McpConnection).filter(McpConnection.id == conn_id, McpConnection.user_id == user.id).first()
+    if not conn:
+        return JSONResponse({"deleted": False})
+    provider = CONNECT_OAUTH_SLUGS.get(conn.slug)
+    db.delete(conn)
     db.commit()
-    return JSONResponse({"deleted": bool(n)})
+    if provider:
+        left = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.slug.in_(CONNECT_PROVIDER_SLUGS[provider])).count()
+        if left == 0:
+            db.query(ConnectToken).filter(ConnectToken.user_id == user.id, ConnectToken.provider == provider).delete()
+            db.commit()
+    return JSONResponse({"deleted": True})
 
 
 # ---------------------------------------------------------------------------
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "buxai@astrovect.online").strip()
-LEGAL_UPDATED = "October 28, 2026"
+LEGAL_UPDATED = "October 29, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10404,9 +10966,155 @@ async def dev_inject_render(conversation_id: int = Form(...), html_src: str = Fo
     return {"ok": True}
 
 
-@app.get("/health")
+def _database_ping() -> bool:
+    if engine is None:
+        return True
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return True
+
+
+def _analytics_add(db: Session, kind: str) -> None:
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    db.execute(
+        text(
+            "INSERT INTO analytics_daily (day, kind, hits) VALUES (:day, :kind, 1) "
+            "ON CONFLICT (day, kind) DO UPDATE SET hits = analytics_daily.hits + 1"
+        ),
+        {"day": day, "kind": kind},
+    )
+
+
+def note_signup(db: Session) -> None:
+    try:
+        _analytics_add(db, "signup")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def note_upgrade(db: Session) -> None:
+    try:
+        _analytics_add(db, "upgrade")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def note_return(db: Session, user: "User") -> None:
+    """Count an existing account once per UTC day. Same-day signups are not returns."""
+    try:
+        created = getattr(user, "created_at", None)
+        if isinstance(created, datetime):
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if created.astimezone(timezone.utc).date() >= datetime.now(timezone.utc).date():
+                return
+        actor = hashlib.sha256((SECRET_KEY + "|return|" + str(user.id)).encode()).hexdigest()[:32]
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        db.execute(text("INSERT INTO analytics_returns (actor, day) VALUES (:actor, :day)"), {"actor": actor, "day": day})
+        _analytics_add(db, "return")
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def analytics_snapshot(db: Session) -> Dict[str, Any]:
+    rows = db.execute(text("SELECT day, kind, hits FROM analytics_daily ORDER BY day DESC, kind")).mappings().all()
+    totals = {"signup": 0, "return": 0, "upgrade": 0}
+    days = []
+    for row in rows:
+        kind = str(row["kind"])
+        hits = int(row["hits"] or 0)
+        days.append({"day": row["day"], "kind": kind, "count": hits})
+        if kind in totals:
+            totals[kind] += hits
+    return {"totals": totals, "days": days}
+
+
+_ADMIN_ANALYTICS_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daedalus counts</title>
+<style>
+body{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:40px 20px}
+h1{font-size:1.4rem;font-weight:650;letter-spacing:-0.02em}
+p{color:#9a9aa6;line-height:1.5}
+table{width:100%;border-collapse:collapse;margin-top:18px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.92rem}
+th{color:#9a9aa6;font-weight:600}
+.cards{display:flex;gap:12px;margin-top:18px;flex-wrap:wrap}
+.card{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}
+.card b{display:block;font-size:1.4rem;margin-top:4px}
+</style></head><body><main>
+<h1>Daedalus counts</h1>
+<p id="msg">Loading…</p>
+<div class="cards" id="cards"></div>
+<table id="table" hidden><thead><tr><th>Day (UTC)</th><th>Event</th><th>Count</th></tr></thead><tbody></tbody></table>
+</main><script>
+(function () {
+  var msg = document.getElementById("msg"), cards = document.getElementById("cards"), table = document.getElementById("table");
+  var token = "";
+  try { token = localStorage.getItem("nebula_token") || ""; } catch (e) {}
+  if (!token) { msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }
+  fetch("/admin/analytics/data", { headers: { Authorization: "Bearer " + token, Accept: "application/json" } })
+    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) { msg.textContent = "This page is for the operator account."; return; }
+      var t = res.d.totals || {};
+      msg.textContent = "First-party totals only. No message text is stored here.";
+      [["Signups", t.signup || 0], ["Returning days", t.return || 0], ["Upgrades", t.upgrade || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card";
+        c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>";
+        cards.appendChild(c);
+      });
+      var body = table.querySelector("tbody");
+      (res.d.days || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.day, row.kind, row.count].forEach(function (val) {
+          var td = document.createElement("td"); td.textContent = val; tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      table.hidden = false;
+    })
+    .catch(function () { msg.textContent = "Could not load the counts."; });
+})();
+</script></body></html>"""
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
-    return {"status": "ok", "version": DAEDALUS_VERSION, "build": BUILD_ID}
+    """Public liveness check for an external uptime monitor. 200 when the process and database answer."""
+    database = "not_configured"
+    ok = True
+    if engine is not None:
+        try:
+            await asyncio.to_thread(_database_ping)
+            database = "ok"
+        except Exception:
+            ok = False
+            database = "error"
+            log_user_facing_error("/health", "database")
+    body = {"status": "ok" if ok else "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": database}
+    if not ok:
+        return JSONResponse(body, status_code=503)
+    return body
+
+
+@app.get("/admin/analytics", response_class=HTMLResponse)
+async def admin_analytics_page():
+    return HTMLResponse(_ADMIN_ANALYTICS_PAGE, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/admin/analytics/data")
+async def admin_analytics_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not is_owner(user):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        return JSONResponse(analytics_snapshot(db))
+    except Exception:
+        db.rollback()
+        return JSONResponse({"totals": {"signup": 0, "return": 0, "upgrade": 0}, "days": []})
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -10494,10 +11202,12 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
+        if (website or "").strip():
+            return JSONResponse({"error": "Invalid registration details"}, status_code=400)
         if not email_n or len(password) < 6 or not name or len(name) > 100:
             return JSONResponse({"error": "Invalid registration details"}, status_code=400)
         bday = parse_birthday(birthday)
@@ -10515,18 +11225,27 @@ async def register(request: Request, email: str = Form(...), password: str = For
             signup_guard.remember_admission_block(ip_hash, decision.scope)
             print(f"[signup] rate limited ({decision.scope})", flush=True)
             return _signup_limited(decision.message)
+        device_hash = signup_guard.device_key(device_id or "", SECRET_KEY)
+        if signup_guard.account_cap_reached(db, ip_hash, device_hash):
+            print("[signup] account cap", flush=True)
+            return _signup_limited(signup_guard.RATE_LIMIT_MESSAGE)
         reason = signup_guard.signup_block_reason(email_n, name)
         if reason:
             print(f"[signup] blocked {reason}", flush=True)
             return JSONResponse({"error": signup_guard.message_for(reason)}, status_code=400)
+        turnstile = await signup_guard.verify_turnstile(cf_turnstile_response or "", ip)
+        if not signup_guard.turnstile_allows(turnstile):
+            print("[signup] blocked turnstile", flush=True)
+            return JSONResponse({"error": signup_guard.TURNSTILE_MESSAGE}, status_code=400)
         if db.query(User).filter(User.email == email_n).first():
             return JSONResponse({"error": "Email already registered"}, status_code=400)
         auto_v = not (RESEND_API_KEY and APP_URL)
         tok = None if auto_v else secrets.token_urlsafe(32)
-        user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok)
+        user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok, signup_ip_hash=ip_hash or None, signup_device_hash=device_hash or None)
         db.add(user)
         db.commit()
         db.refresh(user)
+        note_signup(db)
         conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
         db.add(conv)
         db.commit()
@@ -10542,12 +11261,24 @@ async def register(request: Request, email: str = Form(...), password: str = For
 
 
 @app.post("/login")
-async def login(email: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+async def login(request: Request, email: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
     try:
+        ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
+        ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
+        login_key = "login:" + ip_hash
+        if signup_guard.admission_cached(login_key):
+            return _signup_limited(signup_guard.LOGIN_LIMIT_MESSAGE)
+        decision = signup_guard.consume_login(db, ip_hash)
+        db.commit()
+        if decision.blocked:
+            signup_guard.remember_admission_block(login_key, decision.scope)
+            print(f"[login] rate limited ({decision.scope})", flush=True)
+            return _signup_limited(decision.message)
         user = db.query(User).filter(User.email == email.strip().lower()).first()
         if not user or not verify_password(password, user.password_hash):
             return JSONResponse({"error": "Wrong email or password"}, status_code=401)
         check_and_enforce_plan_expiration(db, user)
+        note_return(db, user)
         conv = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
         if not conv:
             conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
@@ -10603,6 +11334,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         db.add(Conversation(user_id=created.id, title="New chat", chat_memory=None))
         signup_guard.delete_pending_email(db, email_n)
         db.commit()
+        note_signup(db)
     except Exception:
         db.rollback()
         try:
@@ -10627,6 +11359,7 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
 
 @app.get("/me")
 async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    note_return(db, user)
     data = user_public(user)
     data["usage"] = usage_status(db, user)
     return JSONResponse(data)
@@ -12093,6 +12826,7 @@ async def stripe_prorated_upgrade(db: Session, user: User, target: str) -> JSONR
     user.plan_expires_at = None
     user.pending_plan = None
     db.commit()
+    note_upgrade(db)
     return JSONResponse({"upgraded": True, "plan": target})
 
 
@@ -12171,6 +12905,8 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         return JSONResponse({"received": True, "duplicate": True})
+    if str(result).startswith("upgraded to "):
+        note_upgrade(db)
     print(f"[stripe] {event.get('type')} {eid}: {result}")
     return JSONResponse({"received": True, "result": result})
 
@@ -12247,6 +12983,7 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
         user.payment_code = None
         user.pending_plan = None
         db.commit()
+        note_upgrade(db)
         days = get_days_left_on_plan(user)
         if target_plan == "premium":
             message = f"Premium is unlocked for {days} days. There is no message cap."

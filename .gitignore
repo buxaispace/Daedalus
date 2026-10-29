@@ -1,1 +1,3 @@
 .daedalus_secret_key
+backups/
+*.daedalus-backup.json.gz
