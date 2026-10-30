@@ -147,7 +147,7 @@
     #status { font-size: 0.73rem; color: var(--green); font-weight: 500; }
     #edit-name-btn {
       background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.79rem;
-      cursor: pointer; display: flex; align-items: center; gap: 4px; max-width: 120px; padding: 4px 8px; border-radius: 8px;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px;
     }
     #edit-name-btn:hover { color: var(--text); background: var(--elevated); }
     #user-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -738,6 +738,16 @@
     .conv-more button:hover { background: rgba(255,255,255,0.06); }
     .sidebar-foot { padding: 14px 16px 16px; }
     .account-wrap { position: relative; }
+    .header-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: nowrap; }
+    .header-chip, #apps-btn.header-chip, #edit-name-btn.header-chip {
+      background: transparent; border: 1px solid var(--border-strong); color: var(--muted);
+      font-size: 0.74rem; font-weight: 550; cursor: pointer; display: inline-flex; align-items: center;
+      gap: 6px; padding: 6px 10px; border-radius: 9px; white-space: nowrap; max-width: none; height: auto; min-height: 0;
+    }
+    .header-chip svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    .header-chip:hover, #apps-btn.header-chip:hover, #edit-name-btn.header-chip:hover {
+      color: var(--text); background: rgba(255,255,255,0.05); border-color: rgba(255,255,255,0.22);
+    }
     #account-btn {
       background: transparent; border: 1px solid transparent; color: var(--muted);
       font-size: 0.79rem; cursor: pointer; display: flex; align-items: center; gap: 6px;
@@ -745,6 +755,13 @@
     }
     #account-btn::after { content: "▾"; font-size: 0.65rem; opacity: 0.7; }
     #account-btn:hover, #account-btn[aria-expanded="true"] { color: var(--text); background: var(--elevated); border-color: var(--border); }
+    @media (max-width: 720px) {
+      .header-chip-label { display: none; }
+      .header-chip, #apps-btn.header-chip, #edit-name-btn.header-chip {
+        width: 34px; height: 34px; padding: 0; justify-content: center; gap: 0;
+      }
+      #account-btn { max-width: 112px; }
+    }
     .account-menu {
       position: absolute; right: 0; top: calc(100% + 6px); z-index: 92; min-width: 200px;
       background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 6px;
@@ -757,9 +774,9 @@
       font-size: 0.82rem; text-decoration: none;
     }
     .account-menu button:hover, .account-menu a:hover { background: rgba(255,255,255,0.06); }
-    .account-menu #logout-btn, .account-menu #plans-btn, .account-menu #apps-btn, .account-menu #dev-btn,
+    .account-menu #logout-btn, .account-menu #plans-btn, .account-menu #dev-btn,
     .account-menu #routines-btn, .account-menu #admin-link, .account-menu #reset-btn, .account-menu #memory-btn,
-    .account-menu #invite-open, .account-menu #edit-name-btn, .account-menu #temp-chat-btn, .account-menu #share-chat-btn {
+    .account-menu #invite-open, .account-menu #temp-chat-btn, .account-menu #share-chat-btn {
       display: block; width: 100%; max-width: none; height: auto; min-height: 0; background: transparent;
       border: none; border-radius: 7px; padding: 8px 10px; color: #ececf1; font-size: 0.82rem; font-weight: 500;
     }
@@ -976,23 +993,31 @@
           </div>
           <div class="header-right">
             <span id="status">Ready</span>
-            <div class="account-wrap">
-              <button type="button" id="account-btn" aria-haspopup="menu" aria-expanded="false">
-                <span id="user-label"></span>
+            <div class="header-tools">
+              <button type="button" id="apps-btn" class="header-chip" title="Connect apps" aria-label="Connect apps">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.4"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.4"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.4"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.4"/></svg>
+                <span class="header-chip-label">Connect apps</span>
               </button>
-              <div id="account-menu" class="account-menu" hidden>
-                <button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary chat</button>
-                <button type="button" id="share-chat-btn" title="Copy a read-only share link">Share chat</button>
-                <button type="button" id="memory-btn">Memory</button>
-                <button type="button" id="routines-btn">Routines</button>
-                <button type="button" id="dev-btn" style="display:none">Dev</button>
-                <button type="button" id="apps-btn" style="display:none">Connect Apps</button>
-                <button type="button" id="plans-btn">Plans</button>
-                <button type="button" id="invite-open">Invite a friend</button>
-                <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
-                <button type="button" id="edit-name-btn">Edit name</button>
-                <button type="button" id="reset-btn">Reset chat</button>
-                <button type="button" id="logout-btn">Log out</button>
+              <button type="button" id="edit-name-btn" class="header-chip" title="Change name" aria-label="Change name">
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <span class="header-chip-label">Change name</span>
+              </button>
+              <div class="account-wrap">
+                <button type="button" id="account-btn" aria-haspopup="menu" aria-expanded="false">
+                  <span id="user-label"></span>
+                </button>
+                <div id="account-menu" class="account-menu" hidden>
+                  <button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary chat</button>
+                  <button type="button" id="share-chat-btn" title="Copy a read-only share link">Share chat</button>
+                  <button type="button" id="memory-btn">Memory</button>
+                  <button type="button" id="routines-btn">Routines</button>
+                  <button type="button" id="dev-btn" style="display:none">Dev</button>
+                  <button type="button" id="plans-btn">Plans</button>
+                  <button type="button" id="invite-open">Invite a friend</button>
+                  <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
+                  <button type="button" id="reset-btn">Reset chat</button>
+                  <button type="button" id="logout-btn">Log out</button>
+                </div>
               </div>
             </div>
           </div>
@@ -2189,11 +2214,24 @@ window.previewHtmlArtifact = function(btn) {
       return m;
     }
 
+    let emptyGreetingPick = null;
+    function emptyChatGreeting(name) {
+      const n = (name || localStorage.getItem("nebula_name") || "").trim() || "there";
+      const hour = new Date().getHours();
+      const tod = hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+      const opts = ["Hey, " + n, tod + ", " + n, "Hi, " + n, "Welcome back, " + n];
+      if (emptyGreetingPick == null) emptyGreetingPick = Math.abs(hour + n.length + new Date().getDate()) % opts.length;
+      return opts[emptyGreetingPick % opts.length];
+    }
+    function refreshEmptyGreeting() {
+      const h = document.querySelector("#empty-hero h1");
+      if (h) h.textContent = emptyChatGreeting();
+    }
     function renderStarterCards() {
       const wrap = document.createElement("div");
       wrap.className = "starter-grid"; wrap.id = "starter-grid";
       const hero = document.createElement("div"); hero.className = "empty-hero"; hero.id = "empty-hero";
-      const h = document.createElement("h1"); h.textContent = "Ask Daedalus";
+      const h = document.createElement("h1"); h.textContent = emptyChatGreeting();
       const sub = document.createElement("p"); sub.textContent = "Orbits, proofs, code, live prices. Numbers from a sandbox. Tests on the server.";
       hero.appendChild(h); hero.appendChild(sub); chatEl.appendChild(hero);
       const cards = [
@@ -2534,13 +2572,14 @@ window.previewHtmlArtifact = function(btn) {
     });
 
     editNameBtn.addEventListener("click", async () => {
-      const next = prompt("What should Daedalus call you?", localStorage.getItem("nebula_name") || "");
+      const next = prompt("Change the name Daedalus should call you", localStorage.getItem("nebula_name") || "");
       if (!next || !next.trim()) return;
       const form = new FormData(); form.append("display_name", next.trim());
       const res = await fetch("/update-profile", { method: "POST", headers: authHeaders(), body: form });
       const data = await res.json();
       if (!data.error) {
         localStorage.setItem("nebula_name", data.display_name); userLabel.textContent = data.display_name;
+        refreshEmptyGreeting();
       }
     });
 
@@ -3637,7 +3676,7 @@ window.previewHtmlArtifact = function(btn) {
       const msgEl = document.getElementById("apps-msg"), searchEl = document.getElementById("apps-search"), btn = document.getElementById("apps-btn");
       const sheet = document.getElementById("apps-sheet"), sheetBody = document.getElementById("apps-sheet-body"), sheetErr = document.getElementById("apps-sheet-err");
       let state = { catalog: [], connections: [], unavailable: [] }, loaded = false;
-      window.setMcpEnabled = function (on) { if (btn) btn.style.display = on ? "block" : "none"; };
+      window.setMcpEnabled = function () { if (btn) btn.style.display = ""; };
       function say(t, ok) { msgEl.textContent = t || ""; msgEl.className = "apps-banner" + (t ? " show" : "") + (ok ? " ok" : ""); if (t && msgEl.scrollIntoView) msgEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
       function busy(b, on, label) { b.disabled = on; b.classList.toggle("loading", on); if (label) b.textContent = label; }
