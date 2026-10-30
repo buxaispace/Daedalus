@@ -7836,7 +7836,6 @@ def conversation_public(c: "Conversation") -> dict:
         "id": c.id,
         "title": c.title,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
-        "pinned": bool(getattr(c, "pinned", False)),
         "folder": (getattr(c, "folder", None) or "") or None,
         "temporary": bool(getattr(c, "temporary", False)),
     }
@@ -12731,7 +12730,7 @@ async def list_conversations(q: str = "", folder: str = "", user: User = Depends
         like = "%" + qn.replace("%", "").replace("_", "") + "%"
         hit_ids = db.query(Message.conversation_id).filter(Message.content.ilike(like))
         rows = rows.filter((Conversation.title.ilike(like)) | Conversation.id.in_(hit_ids))
-    rows = rows.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc()).all()
+    rows = rows.order_by(Conversation.updated_at.desc()).all()
     changed = False
     for c in rows:
         if (c.title or "New chat") == "New chat" and not conversation_is_temporary(c):
@@ -12770,12 +12769,10 @@ async def create_conversation(temporary: Optional[str] = Form(None), folder: Opt
 
 
 @app.patch("/conversations/{conversation_id}")
-async def rename_conversation(conversation_id: int, title: Optional[str] = Form(None), pinned: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def rename_conversation(conversation_id: int, title: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conv = get_user_conversation(db, user, conversation_id)
     if title is not None:
         conv.title = (title or "").strip()[:120] or ("Temporary chat" if conversation_is_temporary(conv) else "New chat")
-    if pinned is not None:
-        conv.pinned = _form_flag(pinned)
     if folder is not None:
         conv.folder = (folder or "").strip()[:80] or None
     conv.updated_at = datetime.now(timezone.utc)
