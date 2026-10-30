@@ -27,7 +27,7 @@ import threading
 import contextvars
 import hashlib
 import hmac
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import urllib.parse
 import xml.etree.ElementTree as ET
 from html import unescape
@@ -37,7 +37,7 @@ from typing import List, Optional, Dict, Any, Tuple
 import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -50,6 +50,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 import signup_guard
+import run4
 
 app = FastAPI(title="Daedalus")
 
@@ -155,6 +156,24 @@ async def favicon_ico():
 async def landing_redirect():
     return Response(status_code=307, headers={"Location": "/"})
 
+
+@app.api_route("/manifest.webmanifest", methods=["GET", "HEAD"], include_in_schema=False)
+async def web_manifest():
+    path = os.path.join("static", "manifest.webmanifest")
+    with open(path, "rb") as fh:
+        return Response(content=fh.read(), media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+async def service_worker():
+    path = os.path.join("static", "sw.js")
+    with open(path, "rb") as fh:
+        return Response(
+            content=fh.read(),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
+
 API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
 API_KEY_3 = os.getenv("GROQ_API_KEY_3", "").strip()
@@ -203,6 +222,7 @@ EMAIL_IMAP_HOST = os.getenv("EMAIL_IMAP_HOST", "imap.gmail.com").strip()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 30
 SUBSCRIPTION_DAYS = 30
+REFERRAL_PLUS_DAYS = 7
 
 groq_clients: List[Groq] = []
 for k in [API_KEY, API_KEY_2, API_KEY_3, API_KEY_4, API_KEY_5]:
@@ -328,7 +348,9 @@ STILL_WORKING_STATUS = "still working…"
 EMPTY_REPLY_MESSAGE = "I couldn't complete that reply. Please try again."
 _TECHNICAL_ERROR = re.compile(r"traceback|exception|sqlalchemy|openai|openrouter|httpx|api[_ ]?key|stack|line \d|https?://|\{|\[", re.IGNORECASE)
 _CHAT_STATUS: Dict[int, str] = {}
+_CHAT_PARTIAL: Dict[int, str] = {}
 _CHAT_STATUS_LOCK = threading.Lock()
+STREAM_CONV: "contextvars.ContextVar[int]" = contextvars.ContextVar("stream_conv", default=0)
 
 
 class DaedalusBusy(RuntimeError):
@@ -348,6 +370,19 @@ def chat_status_get(conv_id: int) -> str:
         return _CHAT_STATUS.get(int(conv_id), "")
 
 
+def chat_partial_set(conv_id: int, text: str) -> None:
+    with _CHAT_STATUS_LOCK:
+        if text:
+            _CHAT_PARTIAL[int(conv_id)] = text[-12000:]
+        else:
+            _CHAT_PARTIAL.pop(int(conv_id), None)
+
+
+def chat_partial_get(conv_id: int) -> str:
+    with _CHAT_STATUS_LOCK:
+        return _CHAT_PARTIAL.get(int(conv_id), "")
+
+
 def friendly_client_error(text: str, fallback: str) -> str:
     """Short copy for the user. Technical detail stays in the log line the caller already printed."""
     raw = (text or "").strip()
@@ -358,6 +393,7 @@ def friendly_client_error(text: str, fallback: str) -> str:
 
 _ALERT_LAST: Dict[str, float] = {}
 _ALERT_LOCK = threading.Lock()
+_ERROR_RING: deque = deque(maxlen=200)
 
 
 def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
@@ -370,8 +406,30 @@ def log_user_facing_error(route: str, error_type: str, model: Optional[str] = No
     }
     if model:
         rec["model"] = str(model)[:80]
+    _ERROR_RING.append(rec)
     print("[user-error] " + json.dumps(rec, separators=(",", ":")), flush=True)
     _maybe_alert_error(rec)
+    _persist_error_event(rec)
+
+
+def _persist_error_event(rec: Dict[str, Any]) -> None:
+    try:
+        if SessionLocal is None:
+            return
+        db = SessionLocal()
+        try:
+            db.execute(
+                text("INSERT INTO error_events (ts, route, error, model) VALUES (:ts, :route, :error, :model)"),
+                {"ts": rec.get("ts") or "", "route": rec.get("route") or "", "error": rec.get("error") or "", "model": rec.get("model") or ""},
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
 
 def _maybe_alert_error(rec: Dict[str, Any]) -> None:
@@ -478,9 +536,13 @@ SUPPORTED_CODE_EXTENSIONS = {
     ".kt", ".swift", ".rb", ".php", ".luau", ".lua", ".sql", ".sh", ".bash",
     ".ps1", ".bat", ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".env",
     ".md", ".txt", ".csv", ".tsv", ".r", ".jl", ".m", ".pl", ".dart", ".zig",
-    ".wgsl", ".glsl", ".hlsl", ".dockerfile", ".makefile", ".gradle", ".vue", ".svelte"
+    ".wgsl", ".glsl", ".hlsl", ".dockerfile", ".makefile", ".gradle", ".vue", ".svelte",
+    ".tex", ".latex", ".rst", ".org", ".bib", ".ipynb", ".proto", ".graphql",
+    ".tf", ".nix", ".cmake", ".log", ".cfg", ".conf", ".properties", ".svg",
+    ".rtf", ".adoc", ".sass", ".less",
 }
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+OFFICE_TEXT_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".ico", ".heic"}
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
@@ -537,7 +599,9 @@ HIGHER_PAID_PLANS = ("pilot", "commander")
 
 def _plan_tier(plan: str) -> str:
     p = (plan or "free").lower()
-    return "premium" if p in HIGHER_PAID_PLANS else p
+    if p == "dev" or p in HIGHER_PAID_PLANS:
+        return "premium"
+    return p
 
 
 # Per-plan budgets for the OpenRouter agent models. Prices are USD per million tokens.
@@ -568,7 +632,7 @@ AGENT_PLAN_CONFIG = {
 }
 AGENT_SLUG_TO_PLAN = {cfg["slug"]: name for name, cfg in AGENT_PLAN_CONFIG.items()}
 AGENT_VERSION_BY_SLUG = {"daedalus-sol": "sol", "daedalus-astra": "astra"}
-_SUBSCRIPTION_PLANS = ("plus", "premium", "pilot", "commander")
+_SUBSCRIPTION_PLANS = ("plus", "premium", "dev", "pilot", "commander")
 
 
 def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
@@ -2513,6 +2577,40 @@ def _messages_include_image(messages: List[dict]) -> bool:
     return False
 
 
+def _groq_complete(g_client, **kwargs) -> Tuple[str, str]:
+    """One Groq completion. When STREAM_CONV is set, tokens are written to /chat/status as they arrive."""
+    conv_id = STREAM_CONV.get()
+    if not conv_id:
+        comp = g_client.chat.completions.create(**kwargs)
+        return (comp.choices[0].message.content or ""), getattr(comp.choices[0], "finish_reason", "") or ""
+    kwargs = dict(kwargs)
+    kwargs["stream"] = True
+    parts: List[str] = []
+    finish = ""
+    try:
+        stream = g_client.chat.completions.create(**kwargs)
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            ch = choices[0]
+            delta = getattr(ch, "delta", None)
+            piece = getattr(delta, "content", None) if delta is not None else None
+            if piece:
+                parts.append(piece)
+                chat_partial_set(conv_id, "".join(parts))
+            reason = getattr(ch, "finish_reason", None)
+            if reason:
+                finish = reason
+        return "".join(parts), finish
+    except Exception:
+        if parts:
+            return "".join(parts), finish or "stop"
+        kwargs.pop("stream", None)
+        comp = g_client.chat.completions.create(**kwargs)
+        return (comp.choices[0].message.content or ""), getattr(comp.choices[0], "finish_reason", "") or ""
+
+
 def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     vision_mode: bool = False, reasoning_effort: Optional[str] = None, strict: bool = False,
@@ -2577,19 +2675,12 @@ def _call_llm_cascade(
         for idx in _next_key_order(target_model):
             g_client = groq_clients[idx]
             try:
-                comp = g_client.chat.completions.create(
-                    model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
-                )
-                out = comp.choices[0].message.content or ""
+                out, finish = _groq_complete(g_client, model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
                 downgrade = {"high": "medium", "medium": "low"}
                 while not out.strip() and (extra.get("extra_body") or {}).get("reasoning_effort") in downgrade:
                     # Reasoning consumed the whole output budget; retry with less deliberation so the user gets an answer.
                     extra = {"extra_body": {"reasoning_effort": downgrade[extra["extra_body"]["reasoning_effort"]]}}
-                    comp = g_client.chat.completions.create(
-                        model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
-                    )
-                    out = comp.choices[0].message.content or ""
-                finish = getattr(comp.choices[0], "finish_reason", "")
+                    out, finish = _groq_complete(g_client, model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
                 t_cont = time.monotonic()
                 rounds = 0
                 while should_continue_cut_off(finish, time.monotonic() - t_cont, rounds):
@@ -2924,7 +3015,7 @@ def extract_math_portion(user_text: str) -> str:
 def route_math_sandbox(user_text: str, plan: str) -> bool:
     """Paid tiers run the math sandbox whenever a computable quantity remains after live-data phrases are removed.
     A simulator request does not veto that: the numeric half is still checked and the pill is shown only when the sandbox returns values."""
-    if (plan or "").lower() not in ("plus", "premium", "pilot", "commander"):
+    if (plan or "").lower() not in ("plus", "premium", "dev", "pilot", "commander"):
         return False
     portion = extract_math_portion(user_text or "")
     if not portion or not needs_deterministic_math_sandbox(portion):
@@ -3682,6 +3773,15 @@ class User(Base):
     welcome_seen = Column(Boolean, default=False)
     signup_ip_hash = Column(String(64), nullable=True, index=True)
     signup_device_hash = Column(String(64), nullable=True, index=True)
+    banned = Column(Boolean, default=False)
+    session_epoch = Column(Integer, default=0)
+    reset_token_hash = Column(String(64), nullable=True, index=True)
+    reset_token_expires_at = Column(DateTime, nullable=True)
+    memory_enabled = Column(Boolean, default=False)
+    referral_code = Column(String(16), unique=True, index=True, nullable=True)
+    referred_by_id = Column(Integer, nullable=True, index=True)
+    intro_deal_used = Column(Boolean, default=False)
+    cashapp_handle = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3692,6 +3792,9 @@ class Conversation(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     title = Column(String(200), nullable=False, default="New chat")
     chat_memory = Column(Text, nullable=True)
+    pinned = Column(Boolean, default=False)
+    folder = Column(String(80), nullable=True)
+    temporary = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     user = relationship("User", back_populates="conversations")
@@ -3706,6 +3809,30 @@ class Message(Base):
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversation = relationship("Conversation", back_populates="messages")
+
+
+class ChatShare(Base):
+    __tablename__ = "chat_shares"
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token = Column(String(64), unique=True, index=True, nullable=False)
+    revoked = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class MessageFeedback(Base):
+    __tablename__ = "message_feedback"
+    __table_args__ = (UniqueConstraint("message_id", "user_id", name="uq_feedback_message_user"),)
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(Integer, ForeignKey("messages.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    rating = Column(String(8), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+run4.register_models(Base)
+run4.bind_app(app, sys.modules[__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -3768,9 +3895,7 @@ def usage_window(plan: str, now: Optional[datetime] = None) -> Optional[Dict[str
     plan = (plan or "free").lower()
     local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    if plan == "premium":
-        return None
-    if plan in AGENT_PLAN_CONFIG:
+    if plan in ("premium", "dev") or plan in AGENT_PLAN_CONFIG:
         return None
     if plan == "plus":
         start = midnight - timedelta(days=local.weekday())
@@ -3948,7 +4073,7 @@ def usage_limit_response(db: Session, user: User) -> JSONResponse:
         msg = f"You've used this week's Plus pool of {st['limit']} messages. It refills {st['resets_label']}. Premium has no message limit."
     else:
         msg = f"You've used today's {st['limit']} free messages. They reset {st['resets_label']}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
-    return JSONResponse({"error": msg, "limit_reached": True, "usage": st}, status_code=429)
+    return JSONResponse({"error": msg, "limit_reached": True, "upgrade": True, "usage": st}, status_code=429)
 
 
 _BURST_LOG: Dict[str, List[float]] = {}
@@ -3987,6 +4112,25 @@ class ContactMessage(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ErrorEvent(Base):
+    """Owner-facing error log. Route, type, and model only — never prompt text."""
+    __tablename__ = "error_events"
+    id = Column(Integer, primary_key=True)
+    ts = Column(String(32), nullable=False)
+    route = Column(String(80), nullable=False)
+    error = Column(String(80), nullable=False)
+    model = Column(String(80), nullable=True)
+
+
+class SiteBanner(Base):
+    """Singleton site-wide announcement. Row id 1 is the live banner."""
+    __tablename__ = "site_banner"
+    id = Column(Integer, primary_key=True)
+    message = Column(Text, nullable=False, default="")
+    enabled = Column(Boolean, default=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class AnalyticsDaily(Base):
     """First-party totals only. No message text, no third-party tracker."""
     __tablename__ = "analytics_daily"
@@ -4011,6 +4155,7 @@ def on_startup():
     if not signup_guard.turnstile_configured():
         state = "one of TURNSTILE_SITE_KEY or TURNSTILE_SECRET_KEY is missing" if signup_guard.turnstile_partial() else "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are not set"
         print(f"[signup] {state}; bot check is off and database rate limits are the flood protection.", flush=True)
+    run4.start_background_jobs()
     if not engine:
         return
     try:
@@ -4026,7 +4171,19 @@ def on_startup():
                 ("users", "welcome_seen", "BOOLEAN"),
                 ("users", "signup_ip_hash", "VARCHAR(64)"),
                 ("users", "signup_device_hash", "VARCHAR(64)"),
+                ("users", "banned", "BOOLEAN"),
+                ("users", "session_epoch", "INTEGER"),
+                ("users", "reset_token_hash", "VARCHAR(64)"),
+                ("users", "reset_token_expires_at", "TIMESTAMP"),
+                ("users", "memory_enabled", "BOOLEAN"),
+                ("users", "referral_code", "VARCHAR(16)"),
+                ("users", "referred_by_id", "INTEGER"),
+                ("users", "intro_deal_used", "BOOLEAN"),
+                ("users", "cashapp_handle", "VARCHAR(80)"),
                 ("conversations", "chat_memory", "TEXT"),
+                ("conversations", "pinned", "BOOLEAN"),
+                ("conversations", "folder", "VARCHAR(80)"),
+                ("conversations", "temporary", "BOOLEAN"),
             ]
             for tbl, col, ctype in migrations:
                 try:
@@ -4037,6 +4194,10 @@ def on_startup():
             for stmt in (
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_ip_hash ON users (signup_ip_hash)",
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_device_hash ON users (signup_device_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_users_reset_token_hash ON users (reset_token_hash)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_referral_code ON users (referral_code)",
+                "CREATE INDEX IF NOT EXISTS ix_users_referred_by_id ON users (referred_by_id)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_shares_token ON chat_shares (token)",
             ):
                 try:
                     conn.execute(text(stmt))
@@ -4072,8 +4233,15 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(user_id: int) -> str:
-    return jwt.encode({"sub": str(user_id), "exp": datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)}, SECRET_KEY, algorithm=ALGORITHM)
+def user_session_epoch(user: Optional["User"]) -> int:
+    return int(getattr(user, "session_epoch", 0) or 0) if user is not None else 0
+
+
+def create_access_token(user_id: int, session_epoch: int = 0) -> str:
+    return jwt.encode(
+        {"sub": str(user_id), "sv": int(session_epoch or 0), "exp": datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)},
+        SECRET_KEY, algorithm=ALGORITHM,
+    )
 
 
 def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
@@ -4103,12 +4271,18 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
     if not credentials:
         raise HTTPException(status_code=401, detail="Not logged in")
     try:
-        uid = int(jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM]).get("sub", 0))
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        uid = int(payload.get("sub", 0))
+        token_sv = payload.get("sv", 0)
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid token")
     user = db.query(User).filter(User.id == uid).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    if getattr(user, "banned", False):
+        raise HTTPException(status_code=403, detail="This account is closed.")
+    if int(token_sv or 0) != user_session_epoch(user):
+        raise HTTPException(status_code=401, detail="Invalid token")
     if is_owner(user):
         if (user.plan or "").lower() != "premium" or user.plan_expires_at is not None:
             user.plan, user.plan_expires_at = "premium", None
@@ -4127,6 +4301,7 @@ PLAN_MODEL_ACCESS = {
     "free": ("daedalus-1.0",),
     "plus": ("daedalus-1.0", "daedalus-1.1"),
     "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
+    "dev": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
     "pilot": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
     "commander": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
 }
@@ -4154,13 +4329,12 @@ def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str
         label = AGENT_PLAN_CONFIG[need]["label"]
         return default_model_for_plan(plan), f"{label} is a {need.title()} model. Upgrade to {need.title()} to use it."
     need = MODEL_REQUIRED_PLAN[slug]
-    early = " early access" if slug == "daedalus-1.2" else ""
-    return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()}{early} model. Upgrade to {need.title()} to use it."
+    return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()} model. Upgrade to {need.title()} to use it."
 
 
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
     user_plan = (plan or "free").lower()
-    if user_plan not in ("plus", "premium", "pilot", "commander"):
+    if user_plan not in ("plus", "premium", "dev", "pilot", "commander"):
         return MODEL_FREE
     if normalize_model_slug(requested_model) == "daedalus-1.0":
         return MODEL_FREE
@@ -5365,12 +5539,22 @@ def extract_clean_display_name(raw_name: Optional[str]) -> Optional[str]:
     return name[:100] if name else None
 
 
+def memory_is_on(user: Optional["User"]) -> bool:
+    return bool(user and getattr(user, "memory_enabled", False))
+
+
+def conversation_is_temporary(conv: Optional["Conversation"]) -> bool:
+    return bool(conv and getattr(conv, "temporary", False))
+
+
 def user_and_chat_context_block(user: User, conv: Conversation) -> str:
     parts = []
     clean_name = extract_clean_display_name(user.display_name)
     if clean_name:
         parts.append(f"User display name: '{clean_name}' (mention only if asked).")
-    if user.memory and user.memory.strip():
+    if conversation_is_temporary(conv):
+        return " ".join(parts)
+    if memory_is_on(user) and user.memory and user.memory.strip():
         parts.append(f"User notes: {user.memory.strip()}")
     if conv.chat_memory and conv.chat_memory.strip():
         parts.append(f"Session state: {conv.chat_memory.strip()}")
@@ -7647,6 +7831,195 @@ def extract_memory_notes_fast(user_text: str) -> Tuple[Optional[str], Optional[s
     return u_note, c_note
 
 
+def conversation_public(c: "Conversation") -> dict:
+    return {
+        "id": c.id,
+        "title": c.title,
+        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        "pinned": bool(getattr(c, "pinned", False)),
+        "folder": (getattr(c, "folder", None) or "") or None,
+        "temporary": bool(getattr(c, "temporary", False)),
+    }
+
+
+def allocate_referral_code(db: Session, user: User) -> str:
+    existing = (getattr(user, "referral_code", None) or "").strip()
+    if existing:
+        return existing
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(24):
+        code = "DAED" + "".join(secrets.choice(alphabet) for _ in range(6))
+        taken = db.query(User.id).filter(User.referral_code == code).first()
+        if taken:
+            continue
+        user.referral_code = code
+        db.commit()
+        return code
+    user.referral_code = "DAED" + secrets.token_hex(3).upper()
+    db.commit()
+    return user.referral_code
+
+
+def grant_plus_days(db: Session, user: User, days: int) -> None:
+    """Add Plus time. Free accounts become Plus. Paid plans with an expiry get extra days."""
+    now = datetime.now(timezone.utc)
+    plan = (user.plan or "free").lower()
+    exp = user.plan_expires_at
+    if exp is not None and getattr(exp, "tzinfo", None) is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if plan not in _SUBSCRIPTION_PLANS:
+        user.plan = "plus"
+        user.plan_expires_at = now + timedelta(days=max(1, int(days)))
+    elif exp is not None:
+        base = exp if exp > now else now
+        user.plan_expires_at = base + timedelta(days=max(1, int(days)))
+    db.commit()
+
+
+def apply_referral(db: Session, user: User, code: Optional[str]) -> bool:
+    raw = (code or "").strip().upper()
+    if not raw or getattr(user, "referred_by_id", None):
+        return False
+    sponsor = db.query(User).filter(User.referral_code == raw).first()
+    if not sponsor or sponsor.id == user.id:
+        return False
+    user.referred_by_id = sponsor.id
+    db.commit()
+    grant_plus_days(db, user, REFERRAL_PLUS_DAYS)
+    grant_plus_days(db, sponsor, REFERRAL_PLUS_DAYS)
+    return True
+
+
+def _pdf_escape(text: str) -> str:
+    return (text or "").replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def conversation_markdown(title: str, messages: List["Message"]) -> str:
+    lines = ["# " + (title or "Chat"), ""]
+    for m in messages:
+        role = "You" if m.role == "user" else "Daedalus"
+        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else (m.content or ""))
+        lines.append("## " + role)
+        lines.append("")
+        lines.append((body or "").strip() or "(empty)")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def conversation_pdf_bytes(title: str, messages: List["Message"]) -> bytes:
+    """Minimal single-font PDF so chat export needs no extra package."""
+    raw = conversation_markdown(title, messages)
+    safe = raw.encode("latin-1", "replace").decode("latin-1")
+    width, height, margin, leading = 612, 792, 50, 14
+    max_chars = 92
+    wrapped: List[str] = []
+    for line in safe.splitlines() or [""]:
+        if not line:
+            wrapped.append("")
+            continue
+        while len(line) > max_chars:
+            cut = line.rfind(" ", 0, max_chars)
+            if cut < 20:
+                cut = max_chars
+            wrapped.append(line[:cut])
+            line = line[cut:].lstrip()
+        wrapped.append(line)
+    usable = max(1, int((height - 2 * margin) / leading))
+    pages = [wrapped[i:i + usable] for i in range(0, max(1, len(wrapped)), usable)] or [[""]]
+    bodies: List[bytes] = []
+    content_ids: List[int] = []
+    page_ids: List[int] = []
+    for page in pages:
+        cmds = ["BT", "/F1 11 Tf", f"{leading} TL", f"{margin} {height - margin} Td"]
+        for i, line in enumerate(page):
+            if i:
+                cmds.append("T*")
+            cmds.append(f"({_pdf_escape(line)}) Tj")
+        cmds.append("ET")
+        stream = "\n".join(cmds).encode("latin-1", "replace")
+        content_ids.append(len(bodies) + 1)
+        bodies.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+        page_ids.append(len(bodies) + 1)
+        bodies.append(b"")
+    font_id = len(bodies) + 1
+    bodies.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    pages_id = len(bodies) + 1
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    bodies.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode())
+    catalog_id = len(bodies) + 1
+    bodies.append(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode())
+    for i, pid in enumerate(page_ids):
+        bodies[pid - 1] = (
+            f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width} {height}] "
+            f"/Contents {content_ids[i]} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>"
+        ).encode()
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for i, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out.extend(f"{i} 0 obj\n".encode())
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref = len(out)
+    out.extend(f"xref\n0 {len(bodies) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(f"trailer << /Size {len(bodies) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    return bytes(out)
+
+
+def _office_plain_text(filename: str, content: bytes) -> Optional[str]:
+    ext = os.path.splitext((filename or "").lower())[1]
+    try:
+        if ext == ".ipynb":
+            data = json.loads(content.decode("utf-8", errors="replace"))
+            bits = []
+            for cell in (data.get("cells") or [])[:80]:
+                src = cell.get("source") or ""
+                if isinstance(src, list):
+                    src = "".join(src)
+                bits.append(str(src))
+            return "\n\n".join(bits)[:40000] if bits else None
+        if ext == ".rtf":
+            text = content.decode("utf-8", errors="replace")
+            text = re.sub(r"\\'[0-9a-fA-F]{2}", " ", text)
+            text = re.sub(r"\\[a-zA-Z]+-?\d* ?", " ", text)
+            text = re.sub(r"[{}]", " ", text)
+            return re.sub(r"\s+", " ", text).strip()[:40000] or None
+        if ext not in OFFICE_TEXT_EXTENSIONS:
+            return None
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            names = zf.namelist()
+            targets = []
+            if ext == ".docx":
+                targets = ["word/document.xml"]
+            elif ext == ".xlsx":
+                targets = [n for n in names if n.startswith("xl/sharedStrings") or n.startswith("xl/worksheets/")]
+            elif ext == ".pptx":
+                targets = [n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")]
+            else:
+                targets = [n for n in names if n.endswith("content.xml")]
+            chunks = []
+            for name in targets[:30]:
+                try:
+                    xml = zf.read(name)
+                except KeyError:
+                    continue
+                root = ET.fromstring(xml)
+                texts = []
+                for node in root.iter():
+                    if node.text and node.tag.split("}")[-1] in {"t", "a", "p"}:
+                        texts.append(node.text)
+                    elif node.text and node.tag.endswith("}t"):
+                        texts.append(node.text)
+                chunks.append(" ".join(t for t in texts if t))
+            blob = "\n".join(c for c in chunks if c).strip()
+            return blob[:40000] if blob else None
+    except Exception:
+        return None
+
+
 def parse_birthday(value: Optional[str]) -> Optional[date]:
     if not value or not str(value).strip():
         return None
@@ -7673,17 +8046,91 @@ async def send_verify_email(email_addr: str, token: str) -> bool:
         return False
 
 
-def user_public(user: User) -> dict:
+RESET_NOTICE = "If an account exists for that email, we sent a reset link."
+RESET_TOKEN_TTL = timedelta(hours=1)
+
+
+def hash_reset_token(token: str) -> str:
+    return hashlib.sha256(("reset|" + (token or "")).encode()).hexdigest()
+
+
+def current_site_banner_message() -> str:
+    if SessionLocal is None:
+        return ""
+    db = SessionLocal()
+    try:
+        row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+        if row and row.enabled:
+            return (row.message or "").strip()[:500]
+        return ""
+    except Exception:
+        db.rollback()
+        return ""
+    finally:
+        db.close()
+
+
+async def send_reset_email(email_addr: str, token: str) -> bool:
+    if not RESEND_API_KEY or not APP_URL:
+        return False
+    link = f"{APP_URL}/reset-password?token={token}"
+    try:
+        http = get_shared_http()
+        r = await http.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+            json={"from": FROM_EMAIL, "to": [email_addr], "subject": "Reset your Daedalus password",
+                  "html": f"<p>Use this link to choose a new password. It expires in one hour.</p><p><a href='{link}'>Reset password</a></p>"},
+            timeout=15.0,
+        )
+        return r.status_code in (200, 201)
+    except Exception:
+        return False
+
+
+def pending_checkout_public(user: "User") -> Optional[Dict[str, Any]]:
+    code = getattr(user, "payment_code", None) or ""
+    if not code:
+        return None
+    plan = (user.pending_plan or "").lower()
+    is_prorated = "UPG4-" in code
+    intro = "PREMI-" in code or "DEVI-" in code
+    if plan == "pilot":
+        amount = 29.0
+    elif plan == "commander":
+        amount = 99.0
+    elif plan == "plus" or is_prorated:
+        amount = 4.0
+    elif plan == "dev":
+        amount = run4.DEV_INTRO_PRICE if intro else run4.DEV_PRICE
+    else:
+        amount = run4.PREMIUM_INTRO_PRICE if intro else run4.PREMIUM_PRICE
+    clean_tag = CASHAPP_TAG.lstrip("$") if CASHAPP_TAG else ""
+    shown = run4.format_money(amount)
+    return {
+        "code": code,
+        "plan": plan,
+        "amount": amount,
+        "amount_label": shown,
+        "intro": intro,
+        "cashtag": f"${clean_tag}" if clean_tag else "",
+        "cashapp_url": run4.cashapp_url(clean_tag, amount, code),
+        "is_prorated_upgrade": is_prorated,
+    }
+
+
+def user_public(user: User, db: Optional[Session] = None) -> dict:
     plan = subscription_plan(user)
     days_left = get_days_left_on_plan(user)
     is_active_plus = plan == "plus" and (days_left is None or days_left > 0)
+    intro_on = not bool(getattr(user, "intro_deal_used", False))
     return {
         "email": user.email,
         "display_name": user.display_name,
         "birthday": user.birthday.isoformat() if user.birthday else None,
         "plan": plan,
         "days_left": days_left,
-        "upgrade_to_premium_price": 4 if is_active_plus else 8,
+        "upgrade_to_premium_price": 4 if is_active_plus else (4.5 if intro_on else 8),
         "email_verified": bool(user.email_verified),
         "can_images": can_use_uploads(plan),
         "mcp_enabled": mcp_allowed(user),
@@ -7692,7 +8139,10 @@ def user_public(user: User) -> dict:
         "models": list(PUBLIC_MODEL_SLUGS),
         "allowed_models": list(allowed_models_for_plan(plan)),
         "model_required_plan": MODEL_REQUIRED_PLAN,
-        "can_switch_models": plan in ("plus", "premium", "pilot", "commander"),
+        "can_switch_models": plan in ("plus", "premium", "dev", "pilot", "commander"),
+        "dev_enabled": run4.coding_allowed(user),
+        "intro_deal_used": bool(getattr(user, "intro_deal_used", False)),
+        "prices": run4.public_plan_prices(user, db),
         "agent_enabled": plan in AGENT_PLAN_CONFIG,
         "agent_model": (AGENT_PLAN_CONFIG.get(plan) or {}).get("model"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
@@ -7700,6 +8150,12 @@ def user_public(user: User) -> dict:
         "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "owner": is_owner(user),
         "welcome_seen": bool(getattr(user, "welcome_seen", False)),
+        "pending_checkout": pending_checkout_public(user),
+        "site_banner": current_site_banner_message(),
+        "memory_enabled": memory_is_on(user),
+        "memory": (user.memory or "") if memory_is_on(user) or (user.memory or "") else "",
+        "referral_code": getattr(user, "referral_code", None) or "",
+        "referral_plus_days": REFERRAL_PLUS_DAYS,
     }
 
 
@@ -7731,23 +8187,24 @@ def cashapp_paid_amount(text: str) -> Optional[float]:
     return None if best is None else best[1]
 
 
-def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
+def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, min_expected_dollars) -> Optional[str]:
     """The plan the user checked out, only when the receipt shows they paid at least that plan's amount."""
     code = (payment_code or "").lower().strip()
     expected = (expected_plan or "").lower().strip()
     if not code or not text or code not in text.lower():
         return None
-    if expected not in ("plus", "premium", "pilot", "commander"):
+    if expected not in ("plus", "premium", "dev", "pilot", "commander"):
         return None
     if not any(phrase in text.lower() for phrase in _CASHAPP_PHRASES):
         return None
     paid = cashapp_paid_amount(text)
     if paid is None or paid + 1e-9 < float(min_expected_dollars):
         return None
+    run4.set_last_cashapp_handle(run4.cashapp_sender_handle(text))
     return expected
 
 
-def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
+def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars) -> Optional[str]:
     if not EMAIL_USER or not EMAIL_APP_PASSWORD or not payment_code:
         return None
     mail = None
@@ -7792,6 +8249,7 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                         continue
                     plan = cashapp_plan_from_receipt(combined, payment_code, expected_plan, min_expected_dollars)
                     if plan:
+                        run4.set_last_cashapp_handle(run4.cashapp_sender_handle(combined))
                         return plan
     except Exception:
         pass
@@ -8787,6 +9245,11 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
         vec_out: List[Dict[str, Any]] = []
         q_enc = urllib.parse.quote_plus(q_clean)
         try:
+            primary = await run4.search_web(q_clean, limit=5)
+            vec_out.extend(primary)
+        except Exception:
+            pass
+        try:
             dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.0)
             if dr.status_code == 200:
                 links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', dr.text, re.I | re.S)
@@ -9172,6 +9635,11 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
     http = get_shared_http()
+    try:
+        primary = await run4.search_web(query, limit=min(8, max(4, int(max_sources or 4))))
+        sources.extend(primary)
+    except Exception:
+        pass
     newsish = _query_is_news(query)
     feed_n = 8 if newsish else 5
 
@@ -9501,7 +9969,8 @@ class McpConnection(Base):
 
 
 def mcp_allowed(user: "User") -> bool:
-    return MCP_ENABLED and (is_owner(user) or (user.plan or "free").lower() in MCP_TIERS)
+    plan = (user.plan or "free").lower()
+    return MCP_ENABLED and (is_owner(user) or plan in MCP_TIERS or _plan_tier(plan) in MCP_TIERS)
 
 
 def _mcp_require(user: "User") -> None:
@@ -10098,6 +10567,7 @@ async def mcp_save_connection(db: Session, user: "User", slug: str, name: str, u
 @app.get("/mcp/catalog")
 async def mcp_catalog(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _mcp_require(user)
+    connect_sync_tool_cache(db, user)
     conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).order_by(McpConnection.id).all()
     by_url = {c.url: c for c in conns}
     public = mcp_catalog_public()
@@ -10259,8 +10729,8 @@ GOOGLE_CONNECT_SCOPES = GMAIL_OAUTH_SCOPES + (
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/drive.readonly",
 )
-# GitHub has no classic read-only private-repo scope. "repo" is requested so private repos can be listed.
-# Daedalus only calls read endpoints.
+# GitHub has no classic read-only private-repo scope. "repo" is requested so private repos can be listed
+# and so confirmed write actions (commits, PRs, issues, new repos) can run with the user's token.
 GITHUB_CONNECT_SCOPE = "read:user repo"
 
 
@@ -10406,10 +10876,15 @@ def connect_authorize_url(provider: str, state: str, request: Request) -> str:
     return "https://accounts.google.com/o/oauth2/v2/auth?" + q
 
 
-def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only: bool = True) -> Dict[str, Any]:
+def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only: bool = True, destructive: bool = False) -> Dict[str, Any]:
     tool: Dict[str, Any] = {"name": name, "description": description, "inputSchema": {"type": "object", "properties": props}}
+    ann: Dict[str, Any] = {}
     if read_only:
-        tool["annotations"] = {"readOnlyHint": True}
+        ann["readOnlyHint"] = True
+    if destructive:
+        ann["destructiveHint"] = True
+    if ann:
+        tool["annotations"] = ann
     return tool
 
 
@@ -10417,6 +10892,18 @@ CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
     "github": [
         _connect_tool("github_list_repos", "List the signed-in user's GitHub repositories.", {"per_page": {"type": "integer"}}),
         _connect_tool("github_list_issues", "List GitHub issues. Pass owner and repo, or omit both to list the signed-in user's issues.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+        _connect_tool("github_create_repo", "Create a GitHub repository for the signed-in user. Needs confirmation.",
+                     {"name": {"type": "string"}, "description": {"type": "string"}, "private": {"type": "boolean"}}, read_only=False, destructive=True),
+        _connect_tool("github_commit_file", "Create or update a file in a GitHub repository and commit it. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"},
+                      "message": {"type": "string"}, "branch": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_create_pr", "Open a GitHub pull request. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "title": {"type": "string"}, "head": {"type": "string"},
+                      "base": {"type": "string"}, "body": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_create_issue", "Create a GitHub issue. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_comment_issue", "Comment on a GitHub issue or pull request. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "number": {"type": "integer"}, "body": {"type": "string"}}, read_only=False, destructive=True),
     ],
     "gmail": [
         _connect_tool("gmail_search", "Search the signed-in user's Gmail. Read only.", {"q": {"type": "string"}}),
@@ -10480,6 +10967,28 @@ def _connect_clip(text: str) -> str:
 def _gh_part(value: Any) -> str:
     text = str(value or "").strip()
     return text if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", text) else ""
+
+
+def _gh_path(value: Any) -> str:
+    text = str(value or "").strip().lstrip("/")
+    if not text or len(text) > 400 or ".." in text:
+        return ""
+    return text if re.fullmatch(r"[A-Za-z0-9_./-]{1,400}", text) else ""
+
+
+def connect_sync_tool_cache(db: Session, user: "User") -> None:
+    """Keep GitHub/Google tool lists current so already-connected tiles pick up new write actions."""
+    changed = False
+    for slug in CONNECT_OAUTH_SLUGS:
+        conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.slug == slug).first()
+        if conn is None or slug not in CONNECT_TOOLS:
+            continue
+        blob = json.dumps(CONNECT_TOOLS[slug])
+        if conn.tools_cache != blob:
+            conn.tools_cache = blob
+            changed = True
+    if changed:
+        db.commit()
 
 
 async def connect_bearer(db: Session, user_id: int, provider: str) -> str:
@@ -10548,6 +11057,72 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
                 return "GitHub did not return issues."
             lines = [f"#{item.get('number')} {item.get('title')}" for item in body[:10] if isinstance(item, dict) and item.get("title")]
             return _connect_clip("\n".join(lines) or "No issues.")
+        if tool == "github_create_repo":
+            name = _gh_part(args.get("name"))
+            if not name:
+                return "Pass a repository name."
+            payload = {"name": name, "private": bool(args.get("private")), "auto_init": True}
+            desc = str(args.get("description") or "").strip()[:200]
+            if desc:
+                payload["description"] = desc
+            status, body = await connect_http("POST", "https://api.github.com/user/repos", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("full_name"):
+                return "GitHub could not create that repository."
+            return _connect_clip("Created " + str(body.get("html_url") or body.get("full_name")))
+        if tool == "github_commit_file":
+            owner, repo, path = _gh_part(args.get("owner")), _gh_part(args.get("repo")), _gh_path(args.get("path"))
+            if not owner or not repo or not path:
+                return "Pass owner, repo, and path."
+            message = str(args.get("message") or ("Update " + path)).strip()[:200] or ("Update " + path)
+            content = str(args.get("content") or "")
+            branch = _gh_part(args.get("branch"))
+            encoded_path = urllib.parse.quote(path, safe="/")
+            params = {"ref": branch} if branch else None
+            st, existing = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}", headers=headers, params=params)
+            put_body: Dict[str, Any] = {"message": message, "content": base64.b64encode(content.encode()).decode()}
+            if st == 200 and isinstance(existing, dict) and existing.get("sha"):
+                put_body["sha"] = existing["sha"]
+            if branch:
+                put_body["branch"] = branch
+            status, body = await connect_http("PUT", f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}", headers=headers, json_body=put_body)
+            if status not in (200, 201) or not isinstance(body, dict):
+                return "GitHub could not save that file."
+            commit = (body.get("commit") or {}) if isinstance(body.get("commit"), dict) else {}
+            return _connect_clip("Committed " + path + ((" " + str(commit.get("html_url") or commit.get("sha") or "")).rstrip()))
+        if tool == "github_create_pr":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            head, base = _gh_part(args.get("head")), _gh_part(args.get("base")) or "main"
+            title = str(args.get("title") or "").strip()[:200]
+            if not owner or not repo or not head or not title:
+                return "Pass owner, repo, head branch, and title."
+            payload = {"title": title, "head": head, "base": base, "body": str(args.get("body") or "")[:4000]}
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/pulls", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not open that pull request."
+            return _connect_clip("Opened " + str(body.get("html_url")))
+        if tool == "github_create_issue":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            title = str(args.get("title") or "").strip()[:200]
+            if not owner or not repo or not title:
+                return "Pass owner, repo, and title."
+            payload = {"title": title, "body": str(args.get("body") or "")[:4000]}
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/issues", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not create that issue."
+            return _connect_clip("Opened " + str(body.get("html_url")))
+        if tool == "github_comment_issue":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            try:
+                number = int(args.get("number") or 0)
+            except (TypeError, ValueError):
+                number = 0
+            body_text = str(args.get("body") or "").strip()[:4000]
+            if not owner or not repo or number < 1 or not body_text:
+                return "Pass owner, repo, number, and a comment."
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments", headers=headers, json_body={"body": body_text})
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not add that comment."
+            return _connect_clip("Commented " + str(body.get("html_url")))
         return "Unknown tool."
     headers = {"Authorization": "Bearer " + token}
     if tool == "gmail_search":
@@ -10761,7 +11336,7 @@ th {{ color: var(--text); font-weight: 650; }}
 {script}
 </body></html>"""
 
-_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact")]
+_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
 
 
 def _mailto() -> str:
@@ -10874,7 +11449,7 @@ def _legal_refund() -> str:
     return f"""
 <p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
 <h2>Cash App passes</h2>
-<p>Plus ($4) and Premium ($8) are paid with Cash App. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
+<p>Plus ($4), Premium ($8, or $4.50 the first month), and Dev ($15, or $7.50 the first month) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
 <h2>Moving from Plus to Premium</h2>
 <p>If you already have Plus, you can move to Premium by paying the $4 difference. Premium then lasts until the same end date. There is nothing to refund on the Plus portion.</p>
 <h2>How to cancel or ask a billing question</h2>
@@ -10956,6 +11531,62 @@ async def contact_submit(request: Request, email: str = Form(""), body: str = Fo
     db.add(ContactMessage(name=(name or "").strip()[:120] or None, email=email, topic=(topic or "").strip()[:60] or None, body=body))
     db.commit()
     return JSONResponse({"ok": True})
+
+
+def _public_status_payload() -> Dict[str, Any]:
+    database = "not_configured"
+    ok = True
+    if engine is not None:
+        try:
+            _database_ping()
+            database = "ok"
+        except Exception:
+            ok = False
+            database = "error"
+    return {"status": "ok" if ok else "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": database}
+
+
+@app.get("/status", response_class=HTMLResponse)
+async def public_status_page():
+    try:
+        info = _public_status_payload()
+    except Exception:
+        info = {"status": "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "error"}
+    ok = info.get("status") == "ok"
+    label = "All systems operational" if ok else "Degraded"
+    color = "#34d399" if ok else "#f87171"
+    body = (
+        f'<p class="lead"><span style="color:{color};font-weight:700">{label}</span></p>'
+        '<div class="card"><table><tr><th>Component</th><th>Status</th></tr>'
+        f'<tr><td>App</td><td>{"Operational" if ok else "Down"}</td></tr>'
+        f'<tr><td>Database</td><td>{html.escape(str(info.get("database") or ""))}</td></tr>'
+        f'<tr><td>Version</td><td>{html.escape(str(info.get("version") or ""))}</td></tr>'
+        f'<tr><td>Build</td><td>{html.escape(str(info.get("build") or "—"))}</td></tr></table>'
+        '<p>Automated monitors use <a href="/health">/health</a>. This page is public and does not need an account.</p></div>'
+    )
+    return _render_legal("/status", "Status", body)
+
+
+@app.get("/s/{token}", response_class=HTMLResponse)
+async def public_shared_chat(token: str, db: Session = Depends(get_db)):
+    tok = (token or "").strip()
+    if not tok or len(tok) > 80:
+        raise HTTPException(status_code=404, detail="Not found")
+    share = db.query(ChatShare).filter(ChatShare.token == tok).first()
+    if not share or share.revoked:
+        raise HTTPException(status_code=404, detail="Not found")
+    conv = db.query(Conversation).filter(Conversation.id == share.conversation_id).first()
+    if not conv or conversation_is_temporary(conv):
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(200).all()
+    parts = []
+    for m in rows:
+        role = "You" if m.role == "user" else "Daedalus"
+        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else (m.content or ""))
+        parts.append(f'<div class="card"><h2>{html.escape(role)}</h2><p style="white-space:pre-wrap">{html.escape(body)}</p></div>')
+    inner = "".join(parts) or '<p class="lead">This chat is empty.</p>'
+    note = '<p class="lead">Read-only shared copy. The owner can revoke this link at any time.</p>'
+    return _render_legal("/s/" + tok, conv.title or "Shared chat", note + inner)
 
 
 @app.post("/dev/inject-render")
@@ -11045,7 +11676,16 @@ th{color:#9a9aa6;font-weight:600}
 .cards{display:flex;gap:12px;margin-top:18px;flex-wrap:wrap}
 .card{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}
 .card b{display:block;font-size:1.4rem;margin-top:4px}
-</style></head><body><main>
+</style></head><body>
+<nav style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116">
+<a href="/admin/users" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Users</a>
+<a href="/admin/payments" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Payments</a>
+<a href="/admin/errors" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Errors & health</a>
+<a href="/admin/usage" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Usage & cost</a>
+<a href="/admin/announcements" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Announcements</a>
+<a href="/admin/abuse" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Abuse watch</a>
+</nav>
+<main>
 <h1>Daedalus counts</h1>
 <p id="msg">Loading…</p>
 <div class="cards" id="cards"></div>
@@ -11117,10 +11757,502 @@ async def admin_analytics_data(user: User = Depends(get_current_user), db: Sessi
         return JSONResponse({"totals": {"signup": 0, "return": 0, "upgrade": 0}, "days": []})
 
 
+_ADMIN_NAV = (
+    ("/admin/users", "Users"),
+    ("/admin/payments", "Payments"),
+    ("/admin/errors", "Errors & health"),
+    ("/admin/usage", "Usage & cost"),
+    ("/admin/announcements", "Announcements"),
+    ("/admin/abuse", "Abuse watch"),
+    ("/admin/feedback", "Feedback"),
+    ("/admin/improve", "Self-improve"),
+)
+_ADMIN_PLANS = ("free", "plus", "premium", "dev", "pilot", "commander")
+_ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "dev": 15, "pilot": 29, "commander": 99}
+
+
+def _require_owner(user: User) -> None:
+    if not is_owner(user):
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+def _admin_user_row(user: User) -> Dict[str, Any]:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "display_name": user.display_name,
+        "plan": subscription_plan(user),
+        "email_verified": bool(user.email_verified),
+        "banned": bool(getattr(user, "banned", False)),
+        "payment_code": user.payment_code,
+        "pending_plan": user.pending_plan,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+        "owner": is_owner(user),
+    }
+
+
+def admin_grant_plan(db: Session, user: User, target_plan: str) -> None:
+    now_utc = datetime.now(timezone.utc)
+    user.plan = target_plan
+    user.plan_expires_at = None if target_plan == "free" else now_utc + timedelta(days=SUBSCRIPTION_DAYS)
+    user.payment_code = None
+    user.pending_plan = None
+    db.commit()
+
+
+def _admin_shell(title: str, markup: str, script: str) -> HTMLResponse:
+    nav = "".join(f'<a href="{href}">{html.escape(label)}</a>' for href, label in _ADMIN_NAV)
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>
+body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}}
+nav{{display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116}}
+nav a{{color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px}}
+main{{max-width:980px;margin:0 auto;padding:28px 20px 48px}}
+h1{{font-size:1.35rem;font-weight:650}} p,label{{color:#9a9aa6;line-height:1.5}}
+table{{width:100%;border-collapse:collapse;margin-top:16px}} th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.88rem;vertical-align:top}}
+.cards{{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}} .card{{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}}
+.card b{{display:block;font-size:1.3rem;margin-top:4px}}
+input,select,textarea{{background:#0c0c10;color:#ececf1;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:9px 11px;font:inherit}}
+button{{background:#fff;color:#0a0a0c;border:none;border-radius:999px;padding:7px 12px;font-weight:650;cursor:pointer;margin:2px}}
+.search{{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}}
+pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;border-radius:10px}}
+</style></head><body>
+<nav>{nav}<a href="/admin/analytics">Counts</a></nav>
+<main><h1>{html.escape(title)}</h1><p id="msg">Loading…</p>{markup}</main>
+<script>
+(function(){{
+  var msg = document.getElementById("msg");
+  var token = "";
+  try {{ token = localStorage.getItem("nebula_token") || ""; }} catch (e) {{}}
+  if (!token) {{ msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }}
+  function hdr() {{ return {{ Authorization: "Bearer " + token, Accept: "application/json" }}; }}
+  function fail() {{ msg.textContent = "This page is for the operator account."; }}
+  {script}
+}})();
+</script></body></html>"""
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/admin/users", response_class=HTMLResponse)
+async def admin_users_page():
+    markup = '<div class="search"><input id="q" placeholder="Search email or name"><button type="button" id="go">Search</button></div><table hidden id="table"><thead><tr><th>User</th><th>Plan</th><th>Status</th><th>Actions</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  function load(q) {
+    fetch("/admin/users/data?q=" + encodeURIComponent(q || ""), { headers: hdr() })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) return fail();
+        msg.textContent = (res.d.users || []).length + " accounts";
+        var body = document.querySelector("#table tbody"); body.innerHTML = "";
+        (res.d.users || []).forEach(function (u) {
+          var tr = document.createElement("tr");
+          tr.innerHTML = "<td>" + u.email + "<br><span style='color:#9a9aa6'>" + (u.display_name || "") + " · #" + u.id + "</span></td><td class='plan'></td><td>" + (u.banned ? "banned" : (u.email_verified ? "verified" : "unverified")) + "</td><td class='acts'></td>";
+          var sel = document.createElement("select");
+          ["free","plus","premium","dev","pilot","commander"].forEach(function (p) { var o = document.createElement("option"); o.value = p; o.textContent = p; if (p === u.plan) o.selected = true; sel.appendChild(o); });
+          tr.querySelector(".plan").appendChild(sel);
+          function act(label, path, extra) {
+            var b = document.createElement("button"); b.type = "button"; b.textContent = label;
+            b.onclick = function () {
+              var fd = new FormData(); if (extra) extra(fd);
+              fetch(path, { method: "POST", headers: hdr(), body: fd }).then(function () { load(document.getElementById("q").value); });
+            };
+            tr.querySelector(".acts").appendChild(b);
+          }
+          act("Save plan", "/admin/users/" + u.id + "/plan", function (fd) { fd.append("plan", sel.value); });
+          if (!u.email_verified) act("Verify", "/admin/users/" + u.id + "/verify");
+          if (!u.owner) act(u.banned ? "Unban" : "Ban", "/admin/users/" + u.id + "/ban", function (fd) { fd.append("banned", u.banned ? "0" : "1"); });
+          body.appendChild(tr);
+        });
+        document.getElementById("table").hidden = false;
+      }).catch(fail);
+  }
+  document.getElementById("go").onclick = function () { load(document.getElementById("q").value); };
+  document.getElementById("q").addEventListener("keydown", function (e) { if (e.key === "Enter") load(this.value); });
+  load("");
+"""
+    return _admin_shell("Users", markup, script)
+
+
+@app.get("/admin/users/data")
+async def admin_users_data(q: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    qn = (q or "").strip()[:120]
+    query = db.query(User)
+    if qn:
+        like = "%" + qn.replace("%", "") + "%"
+        query = query.filter((User.email.ilike(like)) | (User.display_name.ilike(like)))
+    rows = query.order_by(User.id.desc()).limit(50).all()
+    return JSONResponse({"users": [_admin_user_row(row) for row in rows]})
+
+
+@app.post("/admin/users/{user_id}/plan")
+async def admin_users_plan(user_id: int, plan: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    target = (plan or "").strip().lower()
+    if target not in _ADMIN_PLANS:
+        return JSONResponse({"error": "Invalid plan"}, status_code=400)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    admin_grant_plan(db, row, target)
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.post("/admin/users/{user_id}/verify")
+async def admin_users_verify(user_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    row.email_verified = True
+    row.verify_token = None
+    db.commit()
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.post("/admin/users/{user_id}/ban")
+async def admin_users_ban(user_id: int, banned: str = Form("1"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row or is_owner(row):
+        raise HTTPException(status_code=404, detail="Not found")
+    row.banned = str(banned).strip().lower() not in ("0", "false", "no")
+    if row.banned:
+        row.session_epoch = user_session_epoch(row) + 1
+    db.commit()
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.get("/admin/payments", response_class=HTMLResponse)
+async def admin_payments_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Email</th><th>Code</th><th>Plan</th><th></th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/payments/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Pending Cash App codes and booked plan revenue.";
+      [["Pending codes", res.d.pending_count || 0], ["Booked $/mo", res.d.booked_usd || 0], ["Upgrade events", res.d.upgrade_events || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      (res.d.pending || []).forEach(function (u) {
+        var tr = document.createElement("tr");
+        tr.innerHTML = "<td>" + u.email + "</td><td>" + (u.payment_code || "") + "</td><td>" + (u.pending_plan || "") + "</td><td></td>";
+        var b = document.createElement("button"); b.textContent = "Approve";
+        b.onclick = function () { fetch("/admin/payments/" + u.id + "/approve", { method: "POST", headers: hdr() }).then(function () { location.reload(); }); };
+        tr.lastChild.appendChild(b); body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Payments", markup, script)
+
+
+@app.get("/admin/payments/data")
+async def admin_payments_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    pending = db.query(User).filter(User.payment_code.isnot(None)).order_by(User.id.desc()).limit(100).all()
+    booked = 0
+    for row in db.query(User).all():
+        if getattr(row, "banned", False):
+            continue
+        booked += _ADMIN_PLAN_PRICE.get(subscription_plan(row), 0)
+    snap = analytics_snapshot(db)
+    return JSONResponse({
+        "pending": [_admin_user_row(row) for row in pending],
+        "pending_count": len(pending),
+        "booked_usd": booked,
+        "upgrade_events": (snap.get("totals") or {}).get("upgrade") or 0,
+    })
+
+
+@app.post("/admin/payments/{user_id}/approve")
+async def admin_payments_approve(user_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row or not row.pending_plan:
+        raise HTTPException(status_code=404, detail="Not found")
+    target = (row.pending_plan or "").lower()
+    if target not in _ADMIN_PLANS or target == "free":
+        return JSONResponse({"error": "Invalid pending plan"}, status_code=400)
+    admin_grant_plan(db, row, target)
+    note_upgrade(db)
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.get("/admin/errors", response_class=HTMLResponse)
+async def admin_errors_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Time</th><th>Route</th><th>Error</th><th>Model</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/errors/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      var h = res.d.health || {};
+      msg.textContent = "Health is " + (h.status || "unknown") + ".";
+      [["Status", h.status || ""], ["Database", h.database || ""], ["Version", h.version || ""], ["Daily self-check", h.self_check || "pending"]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      (res.d.errors || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.ts, row.route, row.error, row.model || ""].forEach(function (val) { var td = document.createElement("td"); td.textContent = val; tr.appendChild(td); });
+        body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Errors & health", markup, script)
+
+
+@app.get("/admin/errors/data")
+async def admin_errors_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    health_body = {"status": "ok", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "ok"}
+    if engine is not None:
+        try:
+            _database_ping()
+        except Exception:
+            health_body = {"status": "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "error"}
+    errors = list(_ERROR_RING)[::-1]
+    if not errors:
+        try:
+            rows = db.execute(text("SELECT ts, route, error, model FROM error_events ORDER BY id DESC LIMIT 100")).mappings().all()
+            errors = [{"ts": r["ts"], "route": r["route"], "error": r["error"], "model": r["model"]} for r in rows]
+        except Exception:
+            db.rollback()
+    suite = run4.latest_health(db)
+    if suite:
+        health_body["self_check"] = "pass" if suite.get("ok") else "fail"
+        health_body["self_check_passed"] = suite.get("passed")
+        health_body["self_check_failed"] = suite.get("failed")
+        health_body["self_check_at"] = suite.get("finished_at")
+    else:
+        health_body["self_check"] = "pending"
+    return JSONResponse({"health": health_body, "errors": errors[:100], "self_check": suite})
+
+
+@app.get("/admin/usage", response_class=HTMLResponse)
+async def admin_usage_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Plan</th><th>Accounts</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/usage/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Message units and plan mix. Cost is a usage proxy, not a provider invoice.";
+      [["Accounts", res.d.accounts || 0], ["Usage units", res.d.usage_units || 0], ["Est. cost", "$" + (res.d.est_cost_usd || 0)]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      Object.keys(res.d.by_plan || {}).forEach(function (plan) {
+        var tr = document.createElement("tr"); tr.innerHTML = "<td>" + plan + "</td><td>" + res.d.by_plan[plan] + "</td>"; body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Usage & cost", markup, script)
+
+
+@app.get("/admin/usage/data")
+async def admin_usage_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    by_plan: Dict[str, int] = {}
+    accounts = 0
+    for plan, n in db.execute(text("SELECT COALESCE(plan,'free'), COUNT(*) FROM users GROUP BY plan")).fetchall():
+        by_plan[str(plan or "free")] = int(n)
+        accounts += int(n)
+    units = db.execute(text("SELECT COALESCE(SUM(units),0) FROM usage_counters")).scalar() or 0
+    per_unit = float(os.getenv("USAGE_UNIT_USD", "0.002") or 0)
+    return JSONResponse({"accounts": accounts, "by_plan": by_plan, "usage_units": int(units), "est_cost_usd": round(int(units) * per_unit, 2)})
+
+
+@app.get("/admin/announcements", response_class=HTMLResponse)
+async def admin_announcements_page():
+    markup = '<p>This banner shows at the top of the site for every visitor while it is enabled.</p><div class="search"><textarea id="message" rows="4" style="width:100%" placeholder="Site-wide banner"></textarea></div><label><input type="checkbox" id="enabled"> Show banner</label> <button type="button" id="save">Save</button>'
+    script = r"""
+  fetch("/admin/announcements/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Saved banner is live when the box is checked.";
+      document.getElementById("message").value = res.d.message || "";
+      document.getElementById("enabled").checked = !!res.d.enabled;
+    }).catch(fail);
+  document.getElementById("save").onclick = function () {
+    var fd = new FormData(); fd.append("message", document.getElementById("message").value); fd.append("enabled", document.getElementById("enabled").checked ? "1" : "0");
+    fetch("/admin/announcements", { method: "POST", headers: hdr(), body: fd }).then(function (r) { return r.json(); }).then(function () { msg.textContent = "Saved."; });
+  };
+"""
+    return _admin_shell("Announcements", markup, script)
+
+
+@app.get("/admin/announcements/data")
+async def admin_announcements_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+    return JSONResponse({"message": (row.message if row else "") or "", "enabled": bool(row.enabled) if row else False})
+
+
+@app.post("/admin/announcements")
+async def admin_announcements_save(message: str = Form(""), enabled: str = Form("0"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+    if row is None:
+        row = SiteBanner(id=1, message="", enabled=False)
+        db.add(row)
+    row.message = (message or "").strip()[:500]
+    row.enabled = str(enabled).strip().lower() in ("1", "true", "on", "yes")
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"message": row.message, "enabled": bool(row.enabled)})
+
+
+@app.get("/admin/abuse", response_class=HTMLResponse)
+async def admin_abuse_page():
+    markup = '<div class="cards" id="cards"></div><h2 style="margin-top:22px;font-size:1.05rem">Banned</h2><table id="banned"><thead><tr><th>Email</th><th>Plan</th></tr></thead><tbody></tbody></table><h2 style="margin-top:22px;font-size:1.05rem">Hot rate buckets</h2><table id="buckets"><thead><tr><th>Bucket</th><th>Hits</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/abuse/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Signup pressure, bans, and unverified accounts.";
+      [["Banned", res.d.banned_count || 0], ["Unverified", res.d.unverified_count || 0], ["Recent signups (24h)", res.d.recent_signups || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var bannedBody = document.querySelector("#banned tbody");
+      (res.d.banned || []).forEach(function (u) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + u.email + "</td><td>" + u.plan + "</td>"; bannedBody.appendChild(tr); });
+      var buck = document.querySelector("#buckets tbody");
+      (res.d.buckets || []).forEach(function (row) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + row.bucket + "</td><td>" + row.hits + "</td>"; buck.appendChild(tr); });
+    }).catch(fail);
+"""
+    return _admin_shell("Abuse watch", markup, script)
+
+
+@app.get("/admin/abuse/data")
+async def admin_abuse_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    banned_rows = db.query(User).filter(User.banned.is_(True)).order_by(User.id.desc()).limit(50).all()
+    unverified = db.query(User).filter(User.email_verified.is_(False)).count()
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+    recent = db.query(User).filter(User.created_at >= cutoff).count()
+    buckets = []
+    try:
+        rows = db.execute(text("SELECT bucket, hits FROM signup_rate_buckets ORDER BY hits DESC LIMIT 30")).mappings().all()
+        buckets = [{"bucket": r["bucket"], "hits": int(r["hits"] or 0)} for r in rows]
+    except Exception:
+        db.rollback()
+    return JSONResponse({
+        "banned": [_admin_user_row(row) for row in banned_rows],
+        "banned_count": len(banned_rows),
+        "unverified_count": unverified,
+        "recent_signups": recent,
+        "buckets": buckets,
+    })
+
+
+@app.get("/admin/feedback", response_class=HTMLResponse)
+async def admin_feedback_page():
+    markup = '<table hidden id="table"><thead><tr><th>When</th><th>User</th><th>Vote</th><th>Reply</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/feedback/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = (res.d.feedback || []).length + " votes";
+      var body = document.querySelector("#table tbody");
+      (res.d.feedback || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.created_at || "", row.email || "", row.rating || "", row.snippet || ""].forEach(function (val) {
+          var td = document.createElement("td"); td.textContent = val; tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Feedback", markup, script)
+
+
+@app.get("/admin/feedback/data")
+async def admin_feedback_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    rows = db.query(MessageFeedback).order_by(MessageFeedback.id.desc()).limit(100).all()
+    out = []
+    for row in rows:
+        owner = db.query(User).filter(User.id == row.user_id).first()
+        msg = db.query(Message).filter(Message.id == row.message_id).first()
+        snippet = strip_computer_use_mark((msg.content or "") if msg else "")[:180]
+        out.append({
+            "id": row.id,
+            "rating": row.rating,
+            "email": owner.email if owner else "",
+            "message_id": row.message_id,
+            "snippet": snippet,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        })
+    return JSONResponse({"feedback": out})
+
+
+@app.get("/admin/improve", response_class=HTMLResponse)
+async def admin_improve_page():
+    markup = '<p>Suggested fixes from thumbs-down replies and recent errors. Confirming launches a Cursor cloud agent on the Daedalus repo. It opens a pull request and never merges.</p><table hidden id="table"><thead><tr><th>Kind</th><th>When</th><th>Note</th><th></th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/improve/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = (res.d.suggestions || []).length + " suggested fixes · repo " + (res.d.repo || "");
+      var body = document.querySelector("#table tbody");
+      (res.d.suggestions || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        ["kind","created_at","snippet"].forEach(function (k) { var td = document.createElement("td"); td.textContent = row[k] || ""; tr.appendChild(td); });
+        var td = document.createElement("td");
+        var b = document.createElement("button"); b.type = "button"; b.textContent = "Launch Cursor run";
+        b.onclick = function () {
+          if (!confirm("Launch a Cursor cloud agent on the Daedalus repo? It will open a pull request and will not merge.")) return;
+          var fd = new FormData(); fd.append("prompt", row.prompt || "");
+          fetch("/admin/improve/launch", { method: "POST", headers: hdr(), body: fd }).then(function (r) { return r.json(); }).then(function (d) {
+            msg.textContent = d.error || ("Launched " + (d.remote_id || "") + (d.pr_url ? " · " + d.pr_url : ""));
+          });
+        };
+        td.appendChild(b); tr.appendChild(td); body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Self-improve", markup, script)
+
+
+@app.get("/admin/improve/data")
+async def admin_improve_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse({"suggestions": run4.suggested_fixes(db), "repo": run4.DAEDALUS_GITHUB_REPO})
+
+
+@app.post("/admin/improve/launch")
+async def admin_improve_launch(prompt: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    try:
+        return JSONResponse(await run4.owner_self_improve_launch(db, user, prompt))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": friendly_client_error(str(e), "The Cursor run could not be started.")}, status_code=502)
+
+
+@app.get("/admin/health-suite/data")
+async def admin_health_suite_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse(run4.latest_health(db) or {"ok": None, "summary": "No run yet."})
+
+
+@app.post("/admin/health-suite/run")
+async def admin_health_suite_run(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse(run4.run_health_suite(db))
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {
         "request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION,
+        "site_banner": current_site_banner_message(),
         "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "plus_heavy_cost": PLUS_HEAVY_COST,
         "pilot_price": AGENT_PLAN_CONFIG["pilot"]["price_usd_month"],
@@ -11133,6 +12265,10 @@ async def home(request: Request):
         "commander_completion_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_completion_tokens']:,}",
         "turnstile_site_key": signup_guard.site_key_for_page(),
         "contact_email": CONTACT_EMAIL,
+        "referral_plus_days": REFERRAL_PLUS_DAYS,
+        "premium_intro_price": run4.PREMIUM_INTRO_PRICE,
+        "dev_price": run4.DEV_PRICE,
+        "dev_intro_price": run4.DEV_INTRO_PRICE,
     })
 
 
@@ -11202,7 +12338,7 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), referral_code: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
@@ -11250,8 +12386,11 @@ async def register(request: Request, email: str = Form(...), password: str = For
         db.add(conv)
         db.commit()
         db.refresh(conv)
+        allocate_referral_code(db, user)
+        apply_referral(db, user, referral_code)
+        db.refresh(user)
         email_sent = await send_verify_email(email_n, tok) if not auto_v and tok else False
-        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
+        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
     except Exception as e:
         db.rollback()
         if "unique" in str(e).lower() or "duplicate" in str(e).lower():
@@ -11277,21 +12416,25 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
         user = db.query(User).filter(User.email == email.strip().lower()).first()
         if not user or not verify_password(password, user.password_hash):
             return JSONResponse({"error": "Wrong email or password"}, status_code=401)
+        if getattr(user, "banned", False):
+            return JSONResponse({"error": "This account is closed."}, status_code=403)
         check_and_enforce_plan_expiration(db, user)
         note_return(db, user)
         conv = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
         if not conv:
             conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
             db.add(conv); db.commit(); db.refresh(conv)
-        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
+        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
     except Exception as e:
         print(f"Login error: {type(e).__name__}", flush=True)
         return JSONResponse({"error": "Could not sign in. Please try again."}, status_code=500)
 
 
 @app.get("/verify-email")
-async def verify_email(token: str, db: Session = Depends(get_db)):
+async def verify_email(token: str = "", done: str = "", db: Session = Depends(get_db)):
     token = (token or "").strip()
+    if (done or "").strip() == "1" and not token:
+        return _verify_html(True, "Your email is verified. You can sign in.")
     if not token or len(token) > 200:
         return _verify_html(False, "That link is invalid or has expired.")
     user = db.query(User).filter(User.verify_token == token).first()
@@ -11299,7 +12442,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         user.email_verified = True
         user.verify_token = None
         db.commit()
-        return _verify_html(True, "Your email is verified. You can sign in.")
+        return RedirectResponse("/verify-email?done=1", status_code=303)
     pending = signup_guard.get_pending_by_token(db, token)
     if not pending or not signup_guard.pending_is_fresh(pending):
         if pending:
@@ -11312,7 +12455,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         signup_guard.delete_pending_email(db, email_n)
         db.commit()
         if existing.email_verified:
-            return _verify_html(True, "This email is already verified. You can sign in.")
+            return RedirectResponse("/verify-email?done=1", status_code=303)
         return _verify_html(True, "An account for this email already exists. Sign in and resend the verification email.")
     created = User(
         email=email_n,
@@ -11342,7 +12485,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
             db.commit()
         except Exception:
             db.rollback()
-    return _verify_html(True, "Your email is verified. You can sign in.")
+    return RedirectResponse("/verify-email?done=1", status_code=303)
 
 
 @app.post("/resend-verification")
@@ -11357,10 +12500,80 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
     return JSONResponse({"status": "sent"} if ok else {"error": "Could not send email"}, status_code=200 if ok else 500)
 
 
+def _reset_page(ok: bool, message: str, token: str = "") -> HTMLResponse:
+    color = "#86efac" if ok else "#fca5a5"
+    title = "Reset password"
+    form = ""
+    if token:
+        form = (
+            "<form method='post' action='/reset-password' style='margin-top:18px;text-align:left'>"
+            f"<input type='hidden' name='token' value='{html.escape(token)}'>"
+            "<label style='display:block;font-size:0.82rem;color:#9a9aa6;margin-bottom:6px'>New password</label>"
+            "<input type='password' name='password' minlength='6' required style='width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:#0c0c10;color:#ececf1'>"
+            "<button type='submit' style='margin-top:14px;width:100%;padding:11px;border:none;border-radius:999px;background:#fff;color:#0a0a0c;font-weight:650;cursor:pointer'>Update password</button>"
+            "</form>"
+        )
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+.card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
+<body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p>{form}<p><a href="/">Back to Daedalus</a></p></div></body></html>"""
+    return HTMLResponse(page)
+
+
+@app.post("/forgot-password")
+async def forgot_password(request: Request, email: str = Form(...), db: Session = Depends(get_db)):
+    ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
+    ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
+    email_n = signup_guard.normalize_email(email)
+    email_hash = hashlib.sha256(("reset-mail|" + (email_n or "none")).encode()).hexdigest()[:40]
+    decision = signup_guard.consume_password_reset(db, ip_hash, email_hash)
+    db.commit()
+    if decision.blocked:
+        return JSONResponse({"error": decision.message, "rate_limited": True}, status_code=429)
+    user = db.query(User).filter(User.email == email_n).first() if email_n else None
+    if user and not getattr(user, "banned", False):
+        tok = secrets.token_urlsafe(32)
+        user.reset_token_hash = hash_reset_token(tok)
+        user.reset_token_expires_at = datetime.now(timezone.utc) + RESET_TOKEN_TTL
+        db.commit()
+        await send_reset_email(user.email, tok)
+    return JSONResponse({"status": "ok", "message": RESET_NOTICE})
+
+
+@app.get("/reset-password")
+async def reset_password_page(token: str = ""):
+    token = (token or "").strip()
+    if not token or len(token) > 200:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    return _reset_page(True, "Choose a new password.", token)
+
+
+@app.post("/reset-password")
+async def reset_password_submit(token: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    token = (token or "").strip()
+    if not token or len(token) > 200 or len(password or "") < 6:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    digest = hash_reset_token(token)
+    now = datetime.now(timezone.utc)
+    user = db.query(User).filter(User.reset_token_hash == digest).first()
+    exp = getattr(user, "reset_token_expires_at", None) if user else None
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if not user or not exp or exp < now:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    user.password_hash = hash_password(password)
+    user.reset_token_hash = None
+    user.reset_token_expires_at = None
+    user.session_epoch = user_session_epoch(user) + 1
+    db.commit()
+    return _reset_page(True, "Your password is updated. You can sign in. Other sessions were signed out.")
+
+
 @app.get("/me")
 async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     note_return(db, user)
-    data = user_public(user)
+    allocate_referral_code(db, user)
+    data = user_public(user, db)
     data["usage"] = usage_status(db, user)
     return JSONResponse(data)
 
@@ -11368,6 +12581,109 @@ async def me(user: User = Depends(get_current_user), db: Session = Depends(get_d
 @app.get("/usage")
 async def usage(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return JSONResponse(usage_status(db, user))
+
+
+def _require_dev(user: User) -> None:
+    if not run4.coding_allowed(user):
+        raise HTTPException(status_code=403, detail="Coding providers are included with the Dev plan.")
+
+
+@app.get("/dev/providers")
+async def dev_providers(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    return JSONResponse({"providers": run4.list_coding_providers(db, user), "plan": subscription_plan(user)})
+
+
+@app.post("/dev/providers/{provider}")
+async def dev_provider_save(provider: str, key: str = Form(""), label: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    try:
+        return JSONResponse(run4.save_coding_key(db, user, (provider or "").strip().lower(), key, label))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/dev/providers/{provider}/delete")
+async def dev_provider_delete(provider: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    run4.delete_coding_key(db, user, (provider or "").strip().lower())
+    return JSONResponse({"ok": True})
+
+
+@app.post("/dev/launch")
+async def dev_launch(provider: str = Form(...), repo: str = Form(...), prompt: str = Form(...), branch: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    try:
+        pending = run4.queue_launch(user, (provider or "").strip().lower(), repo, prompt, branch)
+        return JSONResponse({"confirm": pending, "message": pending["warning"]})
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/dev/confirm")
+async def dev_confirm(decision_id: str = Form(...), approve: str = Form("0"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    pending = run4.pop_launch(decision_id, user.id)
+    if not pending:
+        return JSONResponse({"error": "That confirmation expired. Start the launch again."}, status_code=400)
+    if str(approve).strip().lower() not in ("1", "true", "yes", "on"):
+        return JSONResponse({"ok": True, "cancelled": True})
+    try:
+        return JSONResponse(await run4.execute_launch(db, user, pending))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": friendly_client_error(str(e), "The coding agent could not be launched.")}, status_code=502)
+
+
+@app.get("/dev/launches")
+async def dev_launches(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    rows = db.query(run4.CodingLaunch).filter(run4.CodingLaunch.user_id == user.id).order_by(run4.CodingLaunch.id.desc()).limit(20).all()
+    return JSONResponse({"launches": [{"id": r.id, "provider": r.provider, "repo": r.repo, "status": r.status, "pr_url": r.pr_url, "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]})
+
+
+@app.get("/routines")
+async def routines_list(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    return JSONResponse({"routines": run4.list_routines(db, user), "cap": run4.routine_cap(subscription_plan(user)), "plan": subscription_plan(user)})
+
+
+@app.post("/routines")
+async def routines_create(title: str = Form(""), prompt: str = Form(...), interval_hours: str = Form("24"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    try:
+        hours = int(str(interval_hours or "24").strip() or "24")
+    except ValueError:
+        hours = 24
+    try:
+        return JSONResponse(run4.create_routine(db, user, title, prompt, hours))
+    except ValueError as e:
+        return JSONResponse({"error": str(e), "cap": run4.routine_cap(subscription_plan(user))}, status_code=400)
+
+
+@app.post("/routines/{routine_id}/pause")
+async def routines_pause(routine_id: int, paused: str = Form("1"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = run4.update_routine(db, user, routine_id, paused=str(paused).strip().lower() in ("1", "true", "yes", "on"))
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(row)
+
+
+@app.post("/routines/{routine_id}/delete")
+async def routines_delete(routine_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = run4.update_routine(db, user, routine_id, delete=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(row)
 
 
 @app.post("/update-profile")
@@ -11388,50 +12704,83 @@ async def mark_welcome_seen(user: User = Depends(get_current_user), db: Session 
 
 
 @app.post("/update-memory")
-async def update_memory(memory: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    user.memory = (memory or "").strip()[:4000] or None; db.commit()
-    return JSONResponse({"memory": user.memory or ""})
+async def update_memory(memory: Optional[str] = Form(None), enabled: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if enabled is not None:
+        user.memory_enabled = _form_flag(enabled)
+    if memory is not None:
+        user.memory = (memory or "").strip()[:4000] or None
+        if user.memory is None and enabled is None:
+            user.memory_enabled = False
+    db.commit()
+    return JSONResponse({"memory": user.memory or "", "memory_enabled": memory_is_on(user)})
+
+
+@app.get("/memory")
+async def get_memory(user: User = Depends(get_current_user)):
+    return JSONResponse({"memory": user.memory or "", "memory_enabled": memory_is_on(user)})
 
 
 @app.get("/conversations")
-async def list_conversations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).all()
+async def list_conversations(q: str = "", folder: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Conversation).filter(Conversation.user_id == user.id)
+    qn = (q or "").strip()[:80]
+    folder_n = (folder or "").strip()[:80]
+    if folder_n:
+        rows = rows.filter(Conversation.folder == folder_n)
+    if qn:
+        like = "%" + qn.replace("%", "").replace("_", "") + "%"
+        hit_ids = db.query(Message.conversation_id).filter(Message.content.ilike(like))
+        rows = rows.filter((Conversation.title.ilike(like)) | Conversation.id.in_(hit_ids))
+    rows = rows.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc()).all()
     changed = False
     for c in rows:
-        if (c.title or "New chat") == "New chat":
+        if (c.title or "New chat") == "New chat" and not conversation_is_temporary(c):
             first = db.query(Message).filter(Message.conversation_id == c.id, Message.role == "user").order_by(Message.id.asc()).first()
             if first:
                 c.title = make_conversation_title(strip_hidden_ctx_for_ui(first.content))
                 changed = True
     if changed:
         db.commit()
-    return JSONResponse({"conversations": [{"id": c.id, "title": c.title, "updated_at": c.updated_at.isoformat() if c.updated_at else None} for c in rows]})
+    folders = sorted({(c.folder or "").strip() for c in rows if (c.folder or "").strip()})
+    return JSONResponse({"conversations": [conversation_public(c) for c in rows], "folders": folders})
 
 
 @app.post("/conversations")
-async def create_conversation(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def create_conversation(temporary: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
-    empty = (
-        db.query(Conversation)
-        .filter(Conversation.user_id == user.id, Conversation.title == "New chat")
-        .filter(~db.query(Message).filter(Message.conversation_id == Conversation.id).exists())
-        .order_by(Conversation.id.desc()).first()
-    )
-    if empty:
-        empty.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"id": empty.id, "title": empty.title, "reused": True})
-    conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+    is_temp = _form_flag(temporary)
+    folder_n = (folder or "").strip()[:80] or None
+    if not is_temp:
+        empty = (
+            db.query(Conversation)
+            .filter(Conversation.user_id == user.id, Conversation.title == "New chat")
+            .filter(~db.query(Message).filter(Message.conversation_id == Conversation.id).exists())
+            .filter((Conversation.temporary.is_(False)) | (Conversation.temporary.is_(None)))
+            .order_by(Conversation.id.desc()).first()
+        )
+        if empty:
+            empty.updated_at = datetime.now(timezone.utc)
+            if folder_n:
+                empty.folder = folder_n
+            db.commit()
+            return JSONResponse({**conversation_public(empty), "reused": True})
+    conv = Conversation(user_id=user.id, title="Temporary chat" if is_temp else "New chat", chat_memory=None, temporary=is_temp, folder=folder_n)
     db.add(conv); db.commit(); db.refresh(conv)
-    return JSONResponse({"id": conv.id, "title": conv.title})
+    return JSONResponse(conversation_public(conv))
 
 
 @app.patch("/conversations/{conversation_id}")
-async def rename_conversation(conversation_id: int, title: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def rename_conversation(conversation_id: int, title: Optional[str] = Form(None), pinned: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conv = get_user_conversation(db, user, conversation_id)
-    conv.title = (title or "").strip()[:120] or "New chat"
+    if title is not None:
+        conv.title = (title or "").strip()[:120] or ("Temporary chat" if conversation_is_temporary(conv) else "New chat")
+    if pinned is not None:
+        conv.pinned = _form_flag(pinned)
+    if folder is not None:
+        conv.folder = (folder or "").strip()[:80] or None
     conv.updated_at = datetime.now(timezone.utc)
     db.commit()
-    return JSONResponse({"id": conv.id, "title": conv.title})
+    return JSONResponse(conversation_public(conv))
 
 
 @app.delete("/conversations/{conversation_id}")
@@ -11450,14 +12799,124 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
     if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
         return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
+    fb_map = {}
+    if rows:
+        fb_rows = db.query(MessageFeedback).filter(MessageFeedback.user_id == user.id, MessageFeedback.message_id.in_([m.id for m in rows])).all()
+        fb_map = {r.message_id: r.rating for r in fb_rows}
     clean_msgs = []
     for m in rows:
         thumb = extract_message_thumb(m.content) if m.role == "user" else ""
-        item = {"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)}
+        item = {"id": m.id, "role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content), "feedback": fb_map.get(m.id)}
         if thumb:
             item["image"] = thumb
         clean_msgs.append(item)
     return JSONResponse({"messages": clean_msgs})
+
+
+@app.post("/conversations/purge-temporary")
+async def purge_temporary_conversations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Conversation).filter(Conversation.user_id == user.id, Conversation.temporary.is_(True)).all()
+    for conv in rows:
+        db.delete(conv)
+    db.commit()
+    rem = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
+    if not rem:
+        rem = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+        db.add(rem); db.commit(); db.refresh(rem)
+    return JSONResponse({"status": "ok", "removed": len(rows), "conversation_id": rem.id})
+
+
+@app.post("/conversations/{conversation_id}/share")
+async def create_chat_share(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    if conversation_is_temporary(conv):
+        return JSONResponse({"error": "Temporary chats cannot be shared."}, status_code=400)
+    existing = db.query(ChatShare).filter(ChatShare.conversation_id == conv.id, ChatShare.user_id == user.id, ChatShare.revoked.is_(False)).order_by(ChatShare.id.desc()).first()
+    if existing:
+        token = existing.token
+    else:
+        token = secrets.token_urlsafe(24)
+        db.add(ChatShare(conversation_id=conv.id, user_id=user.id, token=token, revoked=False))
+        db.commit()
+    path = "/s/" + token
+    return JSONResponse({"token": token, "path": path, "url": path, "revoked": False})
+
+
+@app.delete("/conversations/{conversation_id}/share")
+async def revoke_chat_share(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(ChatShare).filter(ChatShare.conversation_id == conv.id, ChatShare.user_id == user.id, ChatShare.revoked.is_(False)).all()
+    for row in rows:
+        row.revoked = True
+    db.commit()
+    return JSONResponse({"revoked": True, "count": len(rows)})
+
+
+def _export_filename(title: str, ext: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", (title or "chat").strip())[:40].strip("._") or "chat"
+    return base + ext
+
+
+@app.get("/conversations/{conversation_id}/export.md")
+async def export_conversation_markdown(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(400).all()
+    body = conversation_markdown(conv.title, rows)
+    return Response(content=body, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{_export_filename(conv.title, ".md")}"'})
+
+
+@app.get("/conversations/{conversation_id}/export.pdf")
+async def export_conversation_pdf(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(400).all()
+    data = conversation_pdf_bytes(conv.title, rows)
+    return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_export_filename(conv.title, ".pdf")}"'})
+
+
+@app.patch("/messages/{message_id}")
+async def edit_message(message_id: int, content: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(Message).filter(Message.id == message_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    conv = get_user_conversation(db, user, row.conversation_id)
+    if row.role != "user":
+        return JSONResponse({"error": "Only your messages can be edited."}, status_code=400)
+    text = (content or "").strip()
+    if not text:
+        return JSONResponse({"error": "Empty message"}, status_code=400)
+    hidden = ""
+    raw = row.content or ""
+    if "<!--DAEDALUS_CTX_START-->" in raw:
+        hidden = raw[raw.index("<!--DAEDALUS_CTX_START-->"):]
+    row.content = text + (("\n" + hidden) if hidden else "")
+    later = db.query(Message).filter(Message.conversation_id == conv.id, Message.id > row.id).all()
+    later_ids = [m.id for m in later]
+    if later_ids:
+        db.query(MessageFeedback).filter(MessageFeedback.message_id.in_(later_ids)).delete(synchronize_session=False)
+        db.query(Message).filter(Message.id.in_(later_ids)).delete(synchronize_session=False)
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"id": row.id, "content": strip_hidden_ctx_for_ui(row.content)})
+
+
+@app.post("/messages/{message_id}/feedback")
+async def message_feedback(message_id: int, rating: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(Message).filter(Message.id == message_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    get_user_conversation(db, user, row.conversation_id)
+    if row.role != "assistant":
+        return JSONResponse({"error": "Feedback is for assistant replies."}, status_code=400)
+    mark = (rating or "").strip().lower()
+    if mark not in ("up", "down"):
+        return JSONResponse({"error": "rating must be up or down"}, status_code=400)
+    existing = db.query(MessageFeedback).filter(MessageFeedback.message_id == row.id, MessageFeedback.user_id == user.id).first()
+    if existing:
+        existing.rating = mark
+    else:
+        db.add(MessageFeedback(message_id=row.id, user_id=user.id, rating=mark))
+    db.commit()
+    return JSONResponse({"id": row.id, "feedback": mark})
 
 
 COMPUTER_USE_MARK = "<!--COMPUTER_USE-->"
@@ -11644,11 +13103,11 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
 @app.get("/chat/status")
 async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_user_conversation(db, user, conversation_id)
-    return {"status": chat_status_get(conversation_id)}
+    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id)}
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
@@ -11667,7 +13126,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         message = mcp_resume["user_text"]
     charged = 0
     if mcp_resume is None:
-        if not message.strip():
+        if not message.strip() and not _form_flag(regenerate):
             return JSONResponse({"error": "Empty message"}, status_code=400)
         if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
             return burst_response()
@@ -11677,6 +13136,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
+    STREAM_CONV.set(conversation_id)
+    run4.chat_steps_clear(conversation_id)
+    run4.chat_steps_add(conversation_id, "think", "Thinking…")
+    chat_status_set(conversation_id, "Thinking…")
     try:
         db.refresh(user)
         conv = get_user_conversation(db, user, conversation_id)
@@ -11689,14 +13152,45 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.title = make_conversation_title(user_text)
             title_task = asyncio.create_task(asyncio.to_thread(summarize_title, user_text))
 
+        skip_user_insert = False
         if mcp_resume is None:
-            db.add(Message(conversation_id=conv.id, role="user", content=user_text))
+            regen = _form_flag(regenerate)
+            edit_id = int(edit_message_id) if str(edit_message_id or "").strip().isdigit() else None
+            if regen:
+                last_ai = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "assistant").order_by(Message.id.desc()).first()
+                if last_ai:
+                    db.query(MessageFeedback).filter(MessageFeedback.message_id == last_ai.id).delete(synchronize_session=False)
+                    db.delete(last_ai)
+                    db.commit()
+                if not user_text:
+                    last_user = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).first()
+                    user_text = strip_hidden_ctx_for_ui(last_user.content) if last_user else ""
+                skip_user_insert = True
+            elif edit_id:
+                edited = db.query(Message).filter(Message.id == edit_id, Message.conversation_id == conv.id, Message.role == "user").first()
+                if not edited:
+                    return JSONResponse({"error": "That message could not be edited."}, status_code=404)
+                hidden = ""
+                raw = edited.content or ""
+                if "<!--DAEDALUS_CTX_START-->" in raw:
+                    hidden = raw[raw.index("<!--DAEDALUS_CTX_START-->"):]
+                edited.content = user_text + (("\n" + hidden) if hidden else "")
+                later = db.query(Message).filter(Message.conversation_id == conv.id, Message.id > edited.id).all()
+                later_ids = [m.id for m in later]
+                if later_ids:
+                    db.query(MessageFeedback).filter(MessageFeedback.message_id.in_(later_ids)).delete(synchronize_session=False)
+                    db.query(Message).filter(Message.id.in_(later_ids)).delete(synchronize_session=False)
+                skip_user_insert = True
+            if not skip_user_insert:
+                db.add(Message(conversation_id=conv.id, role="user", content=user_text))
             conv.updated_at = datetime.now(timezone.utc); db.commit()
 
-        u_note, c_note = extract_memory_notes_fast(user_text) if mcp_resume is None else (None, None)
+        u_note, c_note = (None, None)
+        if mcp_resume is None and memory_is_on(user) and not conversation_is_temporary(conv):
+            u_note, c_note = extract_memory_notes_fast(user_text)
         if u_note and u_note not in (user.memory or ""):
             user.memory = (((user.memory or "") + " | " + u_note).strip(" |"))[:3500]; db.commit()
-        if c_note and c_note not in (conv.chat_memory or ""):
+        if c_note and c_note not in (conv.chat_memory or "") and not conversation_is_temporary(conv):
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
         user_plan = access_plan(user)
@@ -11712,7 +13206,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
         active_model = route_model_for_task(user_plan, model, complexity)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
-        if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "pilot", "commander"):
+        if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             max_out = max(max_out, 16384)
         effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
         if served_version(user_plan, model) == "1.2":
@@ -11754,6 +13248,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         t_pre = time.monotonic()
         named_repos = named_hub_repo_ids(user_text)
         resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+        if should_run_rag or resource_q or (not everyday):
+            chat_status_set(conv.id, "Searching…")
+            run4.chat_steps_add(conv.id, "search", "Searching the web…")
+        elif route_math_sandbox(user_text, user_plan):
+            chat_status_set(conv.id, "Checking math…")
+            run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
@@ -11778,7 +13278,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if math_pill:
             trace_log.append("Verified Math Sandbox")
 
-        if stem_mode and user_plan in ("plus", "premium", "pilot", "commander"):
+        if stem_mode and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
 
         if live_telemetry:
@@ -11826,6 +13326,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     mcp_out = await mcp_run_tool_loop(db, user, mcp_resume, trace_log)
                 else:
                     mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
+                    if mcp_conns:
+                        connect_sync_tool_cache(db, user)
+                        mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
                     mcp_picked = mcp_select_tools(user_text, mcp_conns) if mcp_conns else []
                     if mcp_picked:
                         mcp_state = {"picked": mcp_picked, "model": MODEL_PAID, "round": 0, "results": [], "queued": [], "user_text": user_text, "conv_id": conv.id,
@@ -11904,13 +13407,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 focus = news_focus_query(user_text)
                 if focus:
                     queries = [focus] + [q for q in queries if q.lower() != focus.lower()]
-            max_src = 8 if user_plan in ("premium", "pilot", "commander") else (6 if user_plan == "plus" else 3)
-            if news_q and user_plan in ("plus", "premium", "pilot", "commander"):
+            max_src = 8 if user_plan in ("premium", "dev", "pilot", "commander") else (6 if user_plan == "plus" else 3)
+            if news_q and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
                 max_src = max(max_src, 8)
             per_query = 8 if news_q else 4
             crawl_n = 2 if news_q else 1
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=per_query, deep_niche=(user_plan in ("plus", "premium", "pilot", "commander")), crawl_count=crawl_n) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
-            batches = [batches[-1], batches[-2]] + list(batches[:-2])
+            run4.chat_steps_add(conv.id, "search", "Gathering sources")
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=per_query, deep_niche=(user_plan in ("plus", "premium", "dev", "pilot", "commander")), crawl_count=crawl_n) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), run4.agent_research(queries[0], conv.id, user_plan), return_exceptions=True)
+            agent_batch = batches[-1]
+            batches = [batches[-2], batches[-3]] + list(batches[:-3])
+            if isinstance(agent_batch, list):
+                batches.append(agent_batch)
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -11954,6 +13461,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
+        chat_status_set(conv.id, "Thinking…")
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         review_pol = review_policy(user_plan, is_owner(user))
         if version in ("sol", "astra"):
@@ -12138,7 +13646,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 print(f"[physics] mismatches={len(bad_facts)} fixed={raw is fixed_pf}", flush=True)
 
         server_ran = False
-        if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
+        if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
             if render_info.get("checked"):
                 audit_needed = False
@@ -12149,6 +13657,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append("Auto-Heal Compiler Pass")
             if stem_mode:
                 has_reply_code = bool(re.search(r"```(?:python|py|python3)\b", raw, flags=re.IGNORECASE))
+                chat_status_set(conv.id, "Running tests…")
                 test_run = user_code_run if (user_code_run is not None and not has_reply_code) else await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
                 timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
                 keep_failure = wants_run and (user_code_run is not None or "deliberate" in lowered_text or "on purpose" in lowered_text)
@@ -12299,9 +13808,25 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         charged = charge_preview_extra(db, user, user.plan, final, charged)
-        db.add(Message(conversation_id=conv.id, role="assistant", content=final))
-        conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
+        check_info = run4.self_check_answer(final, cited_sources, user_text)
+        if check_info.get("issues"):
+            trace_log.append("Self-check: " + ", ".join(check_info["issues"]))
+        else:
+            trace_log.append("Self-check passed")
+        run4.chat_steps_add(conv.id, "check", "Self-check passed" if check_info.get("ok") else "Self-check notes: " + ", ".join(check_info.get("issues") or []))
+        asst = Message(conversation_id=conv.id, role="assistant", content=final)
+        db.add(asst)
+        conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
+        usage_now = usage_status(db, user)
+        body = {"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_now, "message_id": asst.id, "steps": run4.chat_steps_get(conv.id), "self_check": check_info}
+        if not usage_now.get("unlimited") and int(usage_now.get("remaining") or 0) <= 0:
+            body["limit_reached_after"] = True
+            body["upgrade"] = True
+            if usage_now.get("plan") == "plus":
+                body["limit_notice"] = f"You've used this week's Plus pool of {usage_now.get('limit')} messages. It refills {usage_now.get('resets_label')}. Premium has no message limit."
+            else:
+                body["limit_notice"] = f"You've used today's {usage_now.get('limit')} free messages. They reset {usage_now.get('resets_label')}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
+        return JSONResponse(body)
     except AgentModelError as e:
         usage_refund(db, user, charged)
         print(f"[chat] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
@@ -12315,6 +13840,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         log_user_facing_error("/chat", type(e).__name__, normalize_model_slug(model) if model else None)
         usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered a temporary issue processing that request. Please try again."}, status_code=500)
+    finally:
+        STREAM_CONV.set(0)
+        chat_partial_set(conversation_id, "")
+        chat_status_set(conversation_id, "")
+        run4.chat_steps_clear(conversation_id)
 
 
 PDF_UPLOAD_ERRORS = {
@@ -12441,6 +13971,9 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
             return None
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
+    office = _office_plain_text(filename, content)
+    if office:
+        return f"### Uploaded File: `{filename}`\n```text\n{office}\n```"
     return None
 
 
@@ -12508,7 +14041,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
     require_verified(user)
     user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
-        return JSONResponse({"error": "File and image uploads require Plus ($4/mo) or Premium ($8/mo)."}, status_code=403)
+        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
         return burst_response()
     ok, charged = usage_charge(db, user, request_cost(user_plan, caption or ""))
@@ -12649,7 +14182,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "model": served_brand(version, served_models),
                                      "model_requested": normalize_model_slug(model), "trace": ["Busy: no full-size model available"], "busy": True})
 
-        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
+        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
@@ -12713,8 +14246,8 @@ STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 STRIPE_API_BASE = os.getenv("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/")
 STRIPE_WEBHOOK_TOLERANCE = 300
-STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800, "pilot": 2900, "commander": 9900}
-STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium", "pilot": "Daedalus Pilot", "commander": "Daedalus Commander"}
+STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800, "dev": 1500, "pilot": 2900, "commander": 9900}
+STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium", "dev": "Daedalus Dev", "pilot": "Daedalus Pilot", "commander": "Daedalus Commander"}
 
 
 class StripeEvent(Base):
@@ -12916,21 +14449,14 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     require_verified(user)
     check_and_enforce_plan_expiration(db, user)
     target_plan = plan.strip().lower()
-    if target_plan not in ("plus", "premium", "pilot", "commander") or not CASHAPP_TAG:
+    if target_plan not in ("plus", "premium", "dev", "pilot", "commander") or not CASHAPP_TAG:
         return JSONResponse({"error": "Invalid plan or missing CASHAPP_TAG"}, status_code=400)
 
     current_plan = (user.plan or "free").lower()
     days_left = get_days_left_on_plan(user)
     is_active_plus_upgrade = (current_plan == "plus" and target_plan == "premium" and (days_left is None or days_left > 0))
 
-    if target_plan == "pilot":
-        amount, prefix = 29, "PILOT"
-    elif target_plan == "commander":
-        amount, prefix = 99, "CMDR"
-    else:
-        amount = 4 if (target_plan == "plus" or is_active_plus_upgrade) else 8
-        prefix = "UPG4" if is_active_plus_upgrade else ("PLUS" if target_plan == "plus" else "PREM")
-
+    amount, prefix, intro = run4.checkout_amount(user, target_plan, is_active_plus_upgrade, db)
     user.payment_code = f"DAED-{prefix}-{user.id}-{secrets.token_hex(2).upper()}"
     user.pending_plan = target_plan
     db.commit()
@@ -12939,10 +14465,12 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     return JSONResponse({
         "cashtag": f"${clean_tag}",
         "amount": amount,
+        "amount_label": run4.format_money(amount),
         "plan": target_plan,
+        "intro": intro,
         "is_prorated_upgrade": is_active_plus_upgrade,
         "code": user.payment_code,
-        "cashapp_url": f"https://cash.app/${clean_tag}/{amount}?note={urllib.parse.quote(user.payment_code)}",
+        "cashapp_url": run4.cashapp_url(clean_tag, amount, user.payment_code),
     })
 
 
@@ -12957,15 +14485,27 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
 
     target_plan = (user.pending_plan or "plus").lower()
     is_prorated_upg = "UPG4-" in (user.payment_code or "")
+    intro_code = "PREMI-" in (user.payment_code or "") or "DEVI-" in (user.payment_code or "")
     if target_plan == "pilot":
         min_dollars = 29
     elif target_plan == "commander":
         min_dollars = 99
+    elif target_plan == "plus" or is_prorated_upg:
+        min_dollars = 4
+    elif target_plan == "dev":
+        min_dollars = run4.DEV_INTRO_PRICE if intro_code else run4.DEV_PRICE
     else:
-        min_dollars = 4 if (target_plan == "plus" or is_prorated_upg) else 8
+        min_dollars = run4.PREMIUM_INTRO_PRICE if intro_code else run4.PREMIUM_PRICE
 
     matched = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, min_dollars)
-    if matched == target_plan and matched in ("plus", "premium", "pilot", "commander"):
+    if matched == target_plan and matched in ("plus", "premium", "dev", "pilot", "commander"):
+        handle = run4.last_cashapp_handle()
+        if intro_code and not run4.intro_available(db, user, handle):
+            full_price = run4.DEV_PRICE if target_plan == "dev" else run4.PREMIUM_PRICE
+            full = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, full_price)
+            if full != target_plan:
+                return JSONResponse({"verified": False, "error": "That first-month price was already used on this account or Cash App handle. Send the regular price with a new checkout code."}, status_code=400)
+            intro_code = False
         now_utc = datetime.now(timezone.utc)
         keep_expiry = False
         if is_prorated_upg and target_plan == "premium" and user.plan_expires_at:
@@ -12982,13 +14522,18 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
 
         user.payment_code = None
         user.pending_plan = None
-        db.commit()
+        if intro_code:
+            run4.record_intro_deal(db, user, handle, target_plan)
+        else:
+            db.commit()
         note_upgrade(db)
         days = get_days_left_on_plan(user)
         if target_plan == "premium":
             message = f"Premium is unlocked for {days} days. There is no message cap."
         elif target_plan == "plus":
             message = f"Plus is unlocked for {days} days. Your weekly pool of {PLUS_WEEKLY_LIMIT} messages applies now."
+        elif target_plan == "dev":
+            message = f"Dev is unlocked for {days} days. Connect your coding providers to launch pull requests on your repos."
         else:
             message = f"Upgraded to {target_plan.upper()}!"
         return JSONResponse({

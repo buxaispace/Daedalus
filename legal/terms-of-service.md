@@ -35,7 +35,7 @@ Daedalus is an AI chatbot. Depending on your plan and what is available at the t
 - Chat with AI models offered as Daedalus 1.0, Daedalus 1.1, and Daedalus 1.2
 - Web search and live data, which fetch publicly available web content to help answer your questions
 - Simulations
-- File and image uploads, including PDFs, photos, and code, on Plus and Premium
+- File and image uploads, including PDFs, photos, and code, on Plus, Premium, and Dev
 - Code execution
 - "Connect Apps," which lets you connect third-party apps and services so Daedalus can work with them on your behalf
 - Daedalus Desktop, a Windows app that may include an optional "computer use" feature (see Section 6)
@@ -70,8 +70,10 @@ Daedalus offers these plans:
 |---|---|
 | Free | $0 |
 | Plus | $4 per month |
-| Premium | $8 per month |
+| Premium | $8 per month ($4.50 the first month) |
+| Dev | $15 per month ($7.50 the first month) |
 
+- First-month Premium and Dev prices are limited to one per account and one per Cash App handle.
 - Plan features and usage limits are described on the Service and may change. If we raise the price of a paid plan, we will tell you before the new price applies to you.
 - **Payments.** Paid plans are Cash App only. Follow the payment instructions shown in the app. Your paid plan is activated after the Cash App payment is confirmed.
 - Each Cash App payment buys a 30-day pass that does not renew by itself. You can stop using a paid plan at any time. Access continues through the end of the 30 days you already paid for. To keep the plan after that, you pay again. If you do not, your account returns to the Free plan.
@@ -85,7 +87,7 @@ There are no refunds. You can cancel a paid plan at any time, and access continu
 
 ## 9. Usage limits and fair use
 
-- Free includes 25 messages a day, resetting at midnight Eastern Time. Plus includes 400 messages a week, resetting Monday at 00:00 Eastern Time. A generated live preview or simulation counts as 2 Plus messages. Other messages count as 1. Premium has no message cap.
+- Free includes 25 messages a day, resetting at midnight Eastern Time. Plus includes 400 messages a week, resetting Monday at 00:00 Eastern Time. A generated live preview or simulation counts as 2 Plus messages. Other messages count as 1. Premium and Dev have no message cap. If you reach a limit while a reply is being written, that reply still finishes; new messages are blocked until the pool resets or you upgrade.
 - Each plan has usage limits, such as the number of messages, which models you can use, or access to certain features. We track usage to enforce these limits.
 - We may set or change limits to keep the Service fair and available for everyone and to manage costs.
 - "Unlimited" or high-limit features, if any, are still subject to fair use. We may slow down, limit, or pause use that is unusually heavy, automated, or harmful to the Service.

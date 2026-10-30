@@ -1,0 +1,207 @@
+"""Search provider, Dev coding providers, routines, pricing, usage grace, self-improve."""
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+fd, _DB_PATH = tempfile.mkstemp(suffix=".db")
+os.close(fd)
+os.environ["DATABASE_URL"] = "sqlite:///" + _DB_PATH
+os.environ["SECRET_KEY"] = "test-secret-key-for-run4"
+os.environ["OWNER_EMAILS"] = "owner@gmail.com"
+os.environ["SEARXNG_URL"] = "https://searx.example.invalid"
+os.environ.pop("RESEND_API_KEY", None)
+os.environ.pop("TURNSTILE_SITE_KEY", None)
+os.environ.pop("TURNSTILE_SECRET_KEY", None)
+os.environ["SIGNUP_GLOBAL_PER_10MIN"] = "100"
+os.environ["SIGNUP_GLOBAL_PER_HOUR"] = "100"
+os.environ["SIGNUP_IP_PER_10MIN"] = "20"
+os.environ["DAEDALUS_SKIP_SCHEDULER"] = "1"
+
+import main
+import run4
+from fastapi.testclient import TestClient
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        raise SystemExit("FAIL " + name + (": " + detail if detail else ""))
+    print("PASS " + name)
+
+
+def signup(client, email, name="Pat"):
+    created = client.post("/register", data={"email": email, "password": "secret12", "display_name": name, "agreed": "yes"}, headers={"X-Forwarded-For": "203.0.113.80"})
+    check("signup " + email, created.status_code == 200, str(created.json())[:240])
+    return created.json()
+
+
+def main_check():
+    if main.engine is None or main.engine.dialect.name != "sqlite":
+        raise SystemExit("Refusing to run against a non-sqlite database.")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    page = open(os.path.join(root, "templates", "index.html"), encoding="utf-8").read()
+    src = open(os.path.join(root, "main.py"), encoding="utf-8").read()
+
+    check("searxng env is wired", "SEARXNG_URL" in open(os.path.join(root, "run4.py"), encoding="utf-8").read())
+    check("search provider prefers searxng", run4.search_provider_name() == "searxng")
+    check("plus stays $4", run4.PLUS_PRICE == 4)
+    check("premium list $8 intro $4.50", run4.PREMIUM_PRICE == 8 and run4.PREMIUM_INTRO_PRICE == 4.5)
+    check("dev list $15 intro $7.50", run4.DEV_PRICE == 15 and run4.DEV_INTRO_PRICE == 7.5)
+    check("dev models match premium", main.allowed_models_for_plan("dev") == main.allowed_models_for_plan("premium"))
+    check("dev has no message cap", main.usage_window("dev") is None)
+    check("dev uploads work", main.can_use_uploads("dev"))
+    check("jules/codex/devin stay off", not any(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("jules", "codex", "devin")))
+    check("cursor and copilot are on", all(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("cursor", "copilot")))
+    check("landing shows Dev", "Get Dev" in page and "$7.50 first month" in page)
+    check("landing keeps Plus $4", "$4<span>/mo</span>" in page)
+    check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
+    check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
+    check("routines UI", 'id="routines-modal"' in page and 'id="routine-add"' in page)
+    check("live agent steps UI", 'id="agent-steps"' in page and "renderAgentSteps" in page)
+    check("self-improve admin", "/admin/improve" in src)
+    check("first-month uniqueness copy", "once per account and once per Cash App handle" in page)
+    check("self-check is recorded", "Self-check passed" in src or "self_check" in src)
+    checks = run4.cheap_self_checks()
+    failed = [n for n, ok, d in checks if not ok]
+    check("cheap self-check suite", not failed, str(failed))
+
+    with TestClient(main.app) as client:
+        home = client.get("/")
+        check("home still renders", home.status_code == 200 and "Daedalus" in home.text and "Dev" in home.text)
+        terms = client.get("/terms")
+        check("terms list Dev and first-month prices", terms.status_code == 200 and "$15 per month" in terms.text and "$4.50" in terms.text and "$7.50" in terms.text)
+
+        owner = signup(client, "owner@gmail.com", "Owner")
+        host = signup(client, "host@gmail.com", "Host")
+        owner_headers = {"Authorization": "Bearer " + owner["token"]}
+        host_headers = {"Authorization": "Bearer " + host["token"]}
+
+        blocked = client.get("/dev/providers", headers=host_headers)
+        check("free cannot use coding providers", blocked.status_code == 403)
+
+        db = main.SessionLocal()
+        try:
+            row = db.query(main.User).filter(main.User.email == "host@gmail.com").one()
+            row.plan = "dev"
+            row.plan_expires_at = datetime.now(timezone.utc) + timedelta(days=30)
+            db.commit()
+        finally:
+            db.close()
+
+        listed = client.get("/dev/providers", headers=host_headers)
+        slugs = [p["slug"] for p in (listed.json().get("providers") or [])]
+        check("dev can list providers", listed.status_code == 200 and slugs == ["cursor", "copilot", "jules", "codex", "devin"], str(listed.json())[:300])
+        jules = next(p for p in listed.json()["providers"] if p["slug"] == "jules")
+        check("jules is disabled", jules.get("enabled") is False)
+
+        saved = client.post("/dev/providers/cursor", data={"key": "crsr_test_key_123456"}, headers=host_headers)
+        check("cursor key stores encrypted", saved.status_code == 200 and saved.json().get("connected") is True, str(saved.json())[:240])
+        db = main.SessionLocal()
+        try:
+            user = db.query(main.User).filter(main.User.email == "host@gmail.com").one()
+            cred = db.query(run4.CodingCredential).filter(run4.CodingCredential.user_id == user.id).one()
+            secret = cred.secret_enc or ""
+            check("stored key is not plaintext", "crsr_test_key_123456" not in secret and len(secret) > 20)
+        finally:
+            db.close()
+
+        bad_repo = client.post("/dev/launch", data={"provider": "cursor", "repo": "https://example.com/not-github", "prompt": "fix the tests"}, headers=host_headers)
+        check("launch requires a github repo", bad_repo.status_code == 400)
+
+        queued = client.post("/dev/launch", data={"provider": "cursor", "repo": "https://github.com/host/demo", "prompt": "Add a README and open a PR"}, headers=host_headers)
+        check("launch returns a confirm card", queued.status_code == 200 and queued.json().get("confirm", {}).get("id") and "will not merge" in (queued.json().get("confirm") or {}).get("warning", "").lower(), str(queued.json())[:300])
+        deny = client.post("/dev/confirm", data={"decision_id": queued.json()["confirm"]["id"], "approve": "0"}, headers=host_headers)
+        check("deny does not launch", deny.status_code == 200 and deny.json().get("cancelled") is True)
+
+        jules_launch = client.post("/dev/launch", data={"provider": "jules", "repo": "https://github.com/host/demo", "prompt": "do a thing"}, headers=host_headers)
+        check("disabled providers cannot launch", jules_launch.status_code == 400)
+
+        cap = client.get("/routines", headers=host_headers).json()
+        check("dev routine cap is 15", cap.get("cap") == 15, str(cap)[:200])
+        made = client.post("/routines", data={"title": "Morning brief", "prompt": "Summarize overnight spaceflight news.", "interval_hours": "24"}, headers=host_headers)
+        check("routine can be created", made.status_code == 200 and made.json().get("title") == "Morning brief", str(made.json())[:240])
+        rid = made.json()["id"]
+        paused = client.post("/routines/%d/pause" % rid, data={"paused": "1"}, headers=host_headers)
+        check("routine can be paused", paused.status_code == 200 and paused.json().get("paused") is True)
+        deleted = client.post("/routines/%d/delete" % rid, headers=host_headers)
+        check("routine can be deleted", deleted.status_code == 200 and deleted.json().get("deleted") is True)
+
+        free_headers = host_headers
+        db = main.SessionLocal()
+        try:
+            row = db.query(main.User).filter(main.User.email == "host@gmail.com").one()
+            row.plan = "free"
+            row.plan_expires_at = None
+            db.commit()
+            uid = row.id
+        finally:
+            db.close()
+        one = client.post("/routines", data={"title": "Daily", "prompt": "Say hello", "interval_hours": "24"}, headers=free_headers)
+        two = client.post("/routines", data={"title": "Daily 2", "prompt": "Say hello again", "interval_hours": "24"}, headers=free_headers)
+        check("free cap is 1", one.status_code == 200 and two.status_code == 400, str(two.json())[:200])
+
+        conv = client.post("/conversations", headers=free_headers).json()
+        st = client.get("/chat/status", params={"conversation_id": conv["id"]}, headers=free_headers)
+        check("status includes steps", st.status_code == 200 and "steps" in st.json(), str(st.json())[:200])
+
+        db = main.SessionLocal()
+        try:
+            main.usage_charge(db, db.query(main.User).filter(main.User.id == uid).one(), main.FREE_DAILY_LIMIT)
+            left = main.usage_status(db, db.query(main.User).filter(main.User.id == uid).one())
+            check("limit can be exhausted", left.get("remaining") == 0, str(left)[:200])
+        finally:
+            db.close()
+        blocked_chat = client.post("/chat", data={"message": "hello again", "conversation_id": conv["id"]}, headers=free_headers)
+        check("new messages block after the pool is spent", blocked_chat.status_code == 429 and blocked_chat.json().get("limit_reached") is True and "upgrade" in blocked_chat.json(), str(blocked_chat.json())[:240])
+
+        improve = client.get("/admin/improve")
+        check("self-improve page renders", improve.status_code == 200 and "Self-improve" in improve.text and "Launch Cursor run" in improve.text)
+        hidden = client.get("/admin/improve/data", headers=free_headers)
+        check("non-owner cannot read suggestions", hidden.status_code == 404)
+        data = client.get("/admin/improve/data", headers=owner_headers)
+        check("owner can read suggestions", data.status_code == 200 and "suggestions" in data.json())
+        health = client.get("/admin/errors/data", headers=owner_headers)
+        check("admin health includes self-check", health.status_code == 200 and "self_check" in (health.json().get("health") or {}), str(health.json())[:240])
+        ran = client.post("/admin/health-suite/run", headers=owner_headers)
+        check("owner can run the daily suite", ran.status_code == 200 and ran.json().get("ok") is True, str(ran.json())[:240])
+
+        main.CASHAPP_TAG = "DaedalusTest"
+        main.EMAIL_USER = "receipts@example.com"
+        main.EMAIL_APP_PASSWORD = "test-password"
+        receipt = {"body": ""}
+
+        def fake_imap(payment_code, expected_plan, min_dollars):
+            return main.cashapp_plan_from_receipt(receipt["body"].replace("{code}", payment_code), payment_code, expected_plan, min_dollars)
+
+        main.check_imap_for_cashapp_receipt = fake_imap
+        prem = signup(client, "prem2@gmail.com", "Prem")
+        prem_headers = {"Authorization": "Bearer " + prem["token"]}
+        first = client.post("/create-checkout", data={"plan": "premium"}, headers=prem_headers)
+        check("new account gets premium intro", first.status_code == 200 and float(first.json().get("amount") or 0) == 4.5, str(first.json())[:240])
+        receipt["body"] = "Sam ($SamCash) sent you $4.50 for {code}. Balance $9.00"
+        unlocked = client.post("/verify-cashapp", headers=prem_headers)
+        check("intro payment unlocks premium", unlocked.status_code == 200 and unlocked.json().get("plan") == "premium", str(unlocked.json())[:240])
+
+        friend = signup(client, "friend2@gmail.com", "Friend")
+        friend_headers = {"Authorization": "Bearer " + friend["token"]}
+        again = client.post("/create-checkout", data={"plan": "premium"}, headers=friend_headers)
+        check("second account still offered intro at checkout", again.status_code == 200 and float(again.json().get("amount") or 0) == 4.5, str(again.json())[:240])
+        receipt["body"] = "Sam ($SamCash) sent you $4.50 for {code}. Balance $9.00"
+        reused = client.post("/verify-cashapp", headers=friend_headers)
+        check("same cash app handle cannot reuse intro", reused.status_code == 400, str(reused.json())[:240])
+
+        handle = run4.cashapp_sender_handle("Alex ($AlexPay) sent you $4.50 for DAED-PREMI-1-AA")
+        check("cashtag is parsed", "alexpay" in handle.lower().replace("$", ""), handle)
+
+
+if __name__ == "__main__":
+    try:
+        main_check()
+        print("ALL PASS")
+    finally:
+        try:
+            os.remove(_DB_PATH)
+        except OSError:
+            pass

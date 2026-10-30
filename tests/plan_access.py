@@ -36,6 +36,8 @@ def main_check():
                 continue
             got, err = main.enforce_model_access(plan, slug)
             check(plan + " blocks " + slug, err is not None and got == models[-1])
+            if slug == "daedalus-1.2":
+                check(plan + " 1.2 copy has no early access", "early access" not in (err or "").lower())
 
     for plan in ("premium", "pilot", "commander"):
         for slug, version in PREMIUM_VERSIONS.items():

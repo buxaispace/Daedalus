@@ -49,8 +49,20 @@ async def fake_http(method, url, headers=None, data=None, json_body=None, params
             return 200, {"access_token": "ya29_new", "expires_in": 3600}
         return 200, {"access_token": "ya29_test", "refresh_token": "1//refresh", "expires_in": 3600, "scope": "gmail.readonly"}
     if url.startswith("https://api.github.com/user/repos"):
+        if method == "POST":
+            return 201, {"full_name": "ada/new-repo", "html_url": "https://github.com/ada/new-repo"}
         return 200, [{"full_name": "ada/demo", "private": False}]
+    if "api.github.com" in url and "/contents/" in url:
+        if method == "PUT":
+            return 201, {"commit": {"html_url": "https://github.com/ada/demo/commit/abc", "sha": "abc"}}
+        return 404, {"message": "Not Found"}
+    if "api.github.com" in url and url.rstrip("/").endswith("/pulls") and method == "POST":
+        return 201, {"html_url": "https://github.com/ada/demo/pull/1"}
+    if "api.github.com" in url and "/issues/" in url and url.rstrip("/").endswith("/comments") and method == "POST":
+        return 201, {"html_url": "https://github.com/ada/demo/issues/3#issuecomment-1"}
     if "api.github.com" in url and url.rstrip("/").endswith("/issues"):
+        if method == "POST":
+            return 201, {"html_url": "https://github.com/ada/demo/issues/4", "number": 4}
         return 200, [{"number": 3, "title": "Fix the door"}]
     if url.endswith("/users/me/messages"):
         return 200, {"messages": [{"id": "m1"}]}
@@ -125,6 +137,10 @@ def main_check():
         db.rollback()
         conn = db.query(main.McpConnection).filter(main.McpConnection.user_id == user.id, main.McpConnection.slug == "github").one()
         check("github connection lists read tools", "github_list_repos" in (conn.tools_cache or "") and conn.secret_enc is None)
+        write_names = ("github_create_repo", "github_commit_file", "github_create_pr", "github_create_issue", "github_comment_issue")
+        check("github connection lists write tools", all(name in (conn.tools_cache or "") for name in write_names))
+        write_tools = {t["name"]: t for t in main.CONNECT_TOOLS["github"]}
+        check("github write tools need confirmation", all(main.mcp_tool_is_destructive(write_tools[name]) for name in write_names))
 
         async def boom(*_a, **_k):
             raise RuntimeError("mcp should not run")
@@ -153,6 +169,21 @@ def main_check():
         check("tool loop uses the github token", result["done"] and "ada/demo" in result["results"][0]["out"])
         repos = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_issues", {"owner": "ada", "repo": "demo"}))
         check("issues call is read only and sends the bearer", "Fix the door" in repos and CALLS[-1]["headers"].get("Authorization") == "Bearer gho_test")
+        created = asyncio.run(main.connect_call_tool(db, user, "github", "github_create_repo", {"name": "new-repo", "private": True}))
+        committed = asyncio.run(main.connect_call_tool(db, user, "github", "github_commit_file", {"owner": "ada", "repo": "demo", "path": "README.md", "content": "hi", "message": "add readme"}))
+        opened = asyncio.run(main.connect_call_tool(db, user, "github", "github_create_pr", {"owner": "ada", "repo": "demo", "title": "Fix", "head": "work", "base": "main"}))
+        issue = asyncio.run(main.connect_call_tool(db, user, "github", "github_create_issue", {"owner": "ada", "repo": "demo", "title": "Bug"}))
+        comment = asyncio.run(main.connect_call_tool(db, user, "github", "github_comment_issue", {"owner": "ada", "repo": "demo", "number": 3, "body": "ship it"}))
+        check("github write calls use the user token", "Created " in created and "Committed " in committed and "Opened " in opened and "Opened " in issue and "Commented " in comment and CALLS[-1]["headers"].get("Authorization") == "Bearer gho_test")
+        write_state = {
+            "picked": [{"fname": "fn", "conn_id": conn.id, "server": "GitHub", "slug": "github", "tool": "github_create_issue", "destructive": True,
+                        "spec": {"type": "function", "function": {"name": "fn", "description": "create", "parameters": {"type": "object", "properties": {}}}}}],
+            "convo": [{"role": "user", "content": "open a github issue"}],
+            "round": 0, "queued": [], "results": [], "model": "test",
+        }
+        steps["n"] = 0
+        pending = asyncio.run(main.mcp_run_tool_loop(db, user, write_state, []))
+        check("github write waits for a confirm card", pending.get("done") is False and pending.get("pending", {}).get("tool") == "github_create_issue")
 
         removed = client.delete("/mcp/connections/" + str(conn.id), headers=headers)
         db.rollback()
