@@ -35,7 +35,7 @@ Daedalus is an AI chatbot. Depending on your plan and what is available at the t
 - Chat with AI models offered as Daedalus 1.0, Daedalus 1.1, and Daedalus 1.2
 - Web search and live data, which fetch publicly available web content to help answer your questions
 - Simulations
-- File and image uploads, including PDFs, photos, and code, on Plus and Premium
+- File and image uploads, including PDFs, photos, and code, on Plus, Premium, and Dev
 - Code execution
 - "Connect Apps," which lets you connect third-party apps and services so Daedalus can work with them on your behalf
 - Daedalus Desktop, a Windows app that may include an optional "computer use" feature (see Section 6)

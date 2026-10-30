@@ -2108,12 +2108,12 @@ window.previewHtmlArtifact = function(btn) {
       const allowed = modelsForPlan(userPlan);
       if (!allowed.includes(slug)) {
         const upsell = {
-          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).",
-          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo). Upgrade to Premium to use it.",
+          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).",
+          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo) and Dev ($15/mo).",
           "daedalus-sol": "This model is not on the public plans.",
           "daedalus-astra": "This model is not on the public plans."
         };
-        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo) or Premium ($8/mo).");
+        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       selectedModel = slug;
@@ -2183,7 +2183,7 @@ window.previewHtmlArtifact = function(btn) {
         card.innerHTML = '<div class="starter-card-head">' + c.svg + '<span>' + escapeHtml(c.title) + '</span></div><p>' + escapeHtml(c.desc) + '</p>';
         card.addEventListener("click", () => {
           if (c.action === "upload") {
-            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4) or Premium ($8).");
+            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4), Premium ($8), or Dev ($15).");
             else fileInput.click();
           } else {
             msgInput.value = c.prompt;
@@ -2222,7 +2222,7 @@ window.previewHtmlArtifact = function(btn) {
           });
         }
         if (userPlan === "free") {
-          pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) for Daedalus 1.1, or Premium ($8) for Daedalus 1.2.\')">▸ Unlock Daedalus 1.1 and 1.2</span>');
+          pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) for Daedalus 1.1, or Premium ($8) / Dev ($15) for Daedalus 1.2.\')">▸ Unlock Daedalus 1.1 and 1.2</span>');
         }
         if (pills.length) traceHtml = '<div class="trace-hud">' + pills.join("") + '</div>';
       }
@@ -2711,7 +2711,7 @@ window.previewHtmlArtifact = function(btn) {
     function attachSelectedFile(file) {
       if (!file) return;
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo) or Premium ($8/mo).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       selectedFile = file;
@@ -2938,7 +2938,7 @@ window.previewHtmlArtifact = function(btn) {
 
     async function sendUploadedFile(caption) {
       if (!canUploads) {
-        openPlansWithUpsell("File and image uploads require Plus ($4/mo) or Premium ($8/mo).");
+        openPlansWithUpsell("File and image uploads require Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         clearPreview(); return;
       }
       if (!currentConvId) await createConversation();
@@ -3215,7 +3215,7 @@ window.previewHtmlArtifact = function(btn) {
 
     camBtn.addEventListener("click", () => {
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo) or Premium ($8/mo).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       fileInput.click();
