@@ -109,12 +109,43 @@ def main_check():
         check("run4 agent loop searches then reads pages", sources and "Flight 11" in (sources[0].get("content") or "") and sources[0].get("url") == "https://example.com/starship")
         note = main.live_capabilities_note([], web=True)
         check("prompt says it can search via duckduckgo", "duckduckgo" in note.lower() and "never say you cannot browse the web" in note.lower())
+        check("base prompt forbids claiming no web search", "cannot search the web" in main.BASE_SYSTEM_PROMPT.lower())
         web_q = "Cite sources for the latest SpaceX news."
         check(
             "standard route uses web tools with duckduckgo-only config",
             main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), False, False, False) is True
             and main.everyday_route(web_q)["everyday"] is False,
         )
+        check(
+            "starship duckduckgo hits stay relevant to spacex news",
+            main.source_is_relevant(sources[0], web_q) is True,
+        )
+        kept = main.filter_live_web_sources([hits, sources], web_q)
+        index_msg, cited = main.live_web_index_payload(kept, web_q)
+        check(
+            "duckduckgo results reach the model with citations",
+            kept
+            and cited
+            and index_msg.startswith("LIVE WEB INDEX")
+            and "[1]" in index_msg
+            and "https://example.com/starship" in index_msg
+            and "SOURCES (cite only these numbers)" in index_msg
+            and "Flight 11" in index_msg,
+        )
+        check("false refusal detector catches cannot-search", main.is_false_refusal("I can't search the web."))
+        href_first = run4._ddg_hits_from_html(
+            '<a href="https://example.com/starship" class="result-link">Starship Flight</a>'
+            '<td class="result-snippet">Flight 11</td>',
+            4,
+        )
+        check("duckduckgo parser accepts href before class", href_first and href_first[0]["url"] == "https://example.com/starship" and href_first[0]["provider"] == "duckduckgo")
+        check("captcha html is not treated as results", run4._ddg_hits_from_html('<div class="anomaly-modal"><a class="result-link" href="https://example.com/x">X</a></div>', 4) == [])
+        instant = run4._ddg_hits_from_instant(
+            {"Heading": "SpaceX", "AbstractURL": "https://en.wikipedia.org/wiki/SpaceX", "AbstractText": "Launch provider.", "RelatedTopics": []},
+            4,
+        )
+        check("duckduckgo instant answer is usable when lite is blocked", instant and instant[0]["url"].endswith("/wiki/SpaceX"))
+        check("empty web note still lets the model search", "you can search the web" in main.empty_live_note("web").lower() and "cannot search" not in main.empty_live_note("web").lower())
     finally:
         run4.SEARXNG_URL = saved_searx
         run4.BRAVE_SEARCH_API_KEY = saved_brave

@@ -4468,12 +4468,27 @@ def _query_is_news(query: str) -> bool:
     return bool(re.search(r"\b(?:news|headline|breaking|latest|today)\b", query or "", re.I))
 
 
+_QUERY_ALIASES = {
+    "spacex": ("spacex", "starship", "falcon", "starlink", "starbase"),
+    "starship": ("starship", "spacex", "superheavy", "starbase"),
+    "starlink": ("starlink", "spacex"),
+}
+
+
+def _query_match_terms(words: set) -> set:
+    out = set(words)
+    for w in words:
+        out.update(_QUERY_ALIASES.get(w, ()))
+    return out
+
+
 def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
     newsy = _query_is_news(query)
     noise = _NEWS_NOISE if newsy else _STOP
     words = {w for w in re.findall(r"[a-z0-9]{4,}", (query or "").lower()) if w not in noise}
     hay = ((item.get("title") or "") + " " + (item.get("snippet") or "") + " " + (item.get("content") or "")[:1500]).lower()
-    hits = sum(1 for w in words if w[:6] in hay)
+    terms = _query_match_terms(words)
+    hits = sum(1 for w in terms if w[:6] in hay)
     if newsy and words and words <= {"space", "nasa", "rocket", "launch", "orbit", "spaceflight"}:
         site = ((item.get("site") or "") + " " + (item.get("url") or "")).lower()
         if hits >= 1 or any(host in site for host in ("spaceflight", "nasa.gov", "space.com", "spacenews", "spaceflightnow")):
@@ -5534,7 +5549,9 @@ def is_false_refusal(content: str) -> bool:
         "988", "suicide & crisis lifeline", "crisis text line", "if you are feeling overwhelmed",
         "thoughts of self-harm", "please reach out for help", "i'm sorry, but i can't comply",
         "i cannot comply with that", "i'm sorry, but i can't help with that", "i cannot fulfill this request",
-        "don't have the ability to browse", "cannot browse the web", "knowledge cutoff",
+        "don't have the ability to browse", "cannot browse the web", "can't browse the web",
+        "cannot search the web", "can't search the web", "cannot search the internet",
+        "don't have access to the internet", "don't have access to the web", "knowledge cutoff",
     ]
     return any(t in lower for t in triggers)
 
@@ -8382,10 +8399,10 @@ def reconcile_spot_prices(quotes: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def empty_live_note(kind: str) -> str:
     notes = {
-        "web": "WEB SEARCH: no pages were fetched for this question. Say you could not retrieve live sources and do not invent links, headlines, or figures.",
+        "web": "WEB SEARCH: DuckDuckGo ran for this question but returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures.",
         "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
         "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
-        "news": "NEWS: no fresh headlines were fetched. Say headlines are unavailable right now and do not invent stories.",
+        "news": "NEWS: DuckDuckGo ran but returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories.",
     }
     return notes.get(kind, "LIVE DATA: nothing was fetched. Do not invent figures or links.")
 
@@ -8397,6 +8414,63 @@ def citation_block(sources: List[Dict[str, Any]]) -> str:
         url = str(src.get("url") or "")
         lines.append(f"[{i}] {title} — {url}")
     return "SOURCES (cite only these numbers):\n" + "\n".join(lines)
+
+
+def filter_live_web_sources(batches: List[Any], user_text: str) -> List[Dict[str, Any]]:
+    """Keep fetched hits that match the question so DuckDuckGo (and other) results can be cited."""
+    lowered_text = (user_text or "").lower()
+    news_q = _query_is_news(user_text)
+    live_sources: List[Dict[str, Any]] = []
+    seen = set()
+    for b in batches or []:
+        if not isinstance(b, list):
+            continue
+        for item in b:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            if (re.search(r"(?:^|\.)(?:finance\.yahoo|yahoo|msn|cnbc|marketwatch|foxnews|dailymail|nypost|benzinga|seekingalpha|fool|investing)\.com", item.get("site") or urllib.parse.urlparse(item["url"]).netloc)
+                    and not re.search(r"\b(?:news|stocks?|market|price|today|latest|earnings)\b", lowered_text)):
+                continue
+            if re.search(r"/wiki/(?:List_of|Lists_of|Category:|Index_of|Outline_of|Timeline_of)", item["url"]) or (re.search(r"\big nobel\b", (item.get("title") or "").lower()) and "ig nobel" not in lowered_text):
+                continue
+            if "news.google.com" in (item.get("url") or "") and not news_q:
+                continue
+            if not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
+                continue
+            if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
+                continue
+            nob_y = re.search(r"\bnobel\b", lowered_text) and re.search(r"\b(19\d\d|20\d\d)\b", lowered_text)
+            if nob_y and item.get("site") != "nobelprize.org":
+                blob = f"{item.get('title') or ''} {item.get('snippet') or ''}"
+                yrs = set(re.findall(r"\b(19\d\d|20\d\d)\b", blob))
+                if (re.search(r"\bnobel\b", blob, flags=re.I) and yrs and nob_y.group(1) not in yrs) or not (nob_y.group(1) in blob or re.search(r"\bnobel\b", blob, flags=re.I)):
+                    continue
+            if item["url"] not in seen:
+                seen.add(item["url"])
+                live_sources.append(item)
+    return live_sources
+
+
+def live_web_index_payload(live_sources: List[Dict[str, Any]], user_text: str, hub_src: Optional[List[Dict[str, Any]]] = None, max_src: int = 8) -> Tuple[str, List[Dict[str, Any]]]:
+    """Build the LIVE WEB INDEX system message so numbered citations reach the model."""
+    hub_src = list(hub_src or [])
+    kept = list(live_sources or [])[:max(1, int(max_src or 8))]
+    cited = hub_src + kept
+    off = len(hub_src)
+    news_q = _query_is_news(user_text)
+    fmt = [
+        f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}"
+        for i, s in enumerate(kept, off + 1)
+    ]
+    content = (
+        "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
+        "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
+        "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]. "
+        "Never cite a number that is not in this list."
+        + (" When the question asks for news, summarize the headlines below; do not say that no news items were provided." if news_q else "")
+        + "):\n" + citation_block(cited) + "\n\n" + "\n\n".join(fmt)
+    )
+    return content, cited
 
 
 def citation_issues(reply: str, n_sources: int) -> List[str]:
@@ -13644,42 +13718,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             batches = [batches[-2], batches[-3]] + list(batches[:-3])
             if isinstance(agent_batch, list):
                 batches.append(agent_batch)
-            live_sources, seen = [], set()
-            for b in batches:
-                if isinstance(b, list):
-                    for item in b:
-                        if (re.search(r"(?:^|\.)(?:finance\.yahoo|yahoo|msn|cnbc|marketwatch|foxnews|dailymail|nypost|benzinga|seekingalpha|fool|investing)\.com", item.get("site") or urllib.parse.urlparse(item["url"]).netloc)
-                                and not re.search(r"\b(?:news|stocks?|market|price|today|latest|earnings)\b", lowered_text)):
-                            continue
-                        if re.search(r"/wiki/(?:List_of|Lists_of|Category:|Index_of|Outline_of|Timeline_of)", item["url"]) or (re.search(r"\big nobel\b", (item.get("title") or "").lower()) and "ig nobel" not in lowered_text):
-                            continue
-                        if "news.google.com" in (item.get("url") or "") and not news_q:
-                            continue
-                        if not source_is_relevant(item, user_text) or ("arxiv" in (item.get("site") or "") and not re.search(r"\b(?:paper|papers|arxiv|preprint|research|study|studies|literature)\b", lowered_text)):
-                            continue
-                        if item.get("ts") and item.get("site") not in ("arxiv.org", "en.wikipedia.org", "nobelprize.org") and not re.search(r"\b(?:news|latest|today|this week|recent(?:ly)?|current(?:ly)?|now|20\d\d|update|announce)", lowered_text):
-                            continue
-                        nob_y = re.search(r"\bnobel\b", lowered_text) and re.search(r"\b(19\d\d|20\d\d)\b", lowered_text)
-                        if nob_y and item.get("site") != "nobelprize.org":
-                            blob = f"{item.get('title') or ''} {item.get('snippet') or ''}"
-                            yrs = set(re.findall(r"\b(19\d\d|20\d\d)\b", blob))
-                            if (re.search(r"\bnobel\b", blob, flags=re.I) and yrs and nob_y.group(1) not in yrs) or not (nob_y.group(1) in blob or re.search(r"\bnobel\b", blob, flags=re.I)):
-                                continue  # a Nobel question about one year: drop pages about other years' prizes and pages unrelated to the prize
-                        if item["url"] not in seen:
-                            seen.add(item["url"])
-                            live_sources.append(item)
-                            allowed_urls.append(item["url"])
+            live_sources = filter_live_web_sources(batches, user_text)
+            allowed_urls.extend(s["url"] for s in live_sources)
             if live_sources:
+                index_msg, cited_sources = live_web_index_payload(live_sources, user_text, hub_src, max_src)
                 trace_log.append(f"Synthesized {min(len(live_sources), max_src)} Live Sources")
-                off = len(hub_src)
-                cited_sources = list(hub_src) + live_sources[:max_src]
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {(s.get('content') or s.get('snippet', ''))[:1100 if s.get('site') == 'nobelprize.org' else 550]}" for i, s in enumerate(live_sources[:max_src], off + 1)]
-                messages.append({"role": "system", "content": "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
-                    "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
-                    "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]. "
-                    "Never cite a number that is not in this list."
-                    + (" When the question asks for news, summarize the headlines below; do not say that no news items were provided." if news_q else "")
-                    + "):\n" + citation_block(cited_sources) + "\n\n" + "\n\n".join(fmt)})
+                messages.append({"role": "system", "content": index_msg})
             elif should_run_rag and not hub_src:
                 kind = "news" if "news" in lookup_plan(user_text)["kinds"] else "web"
                 messages.append({"role": "system", "content": empty_live_note(kind)})

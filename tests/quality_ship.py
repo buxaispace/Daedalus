@@ -459,6 +459,7 @@ def test_hemisphere_and_news():
 
     q = "Cite sources for the latest SpaceX news today"
     check("a real SpaceX headline stays relevant", main.source_is_relevant({"title": "SpaceX to attempt Starship catch", "snippet": ""}, q))
+    check("a starship headline counts for spacex news", main.source_is_relevant({"title": "Starship update", "snippet": "Flight 11"}, q))
     check("a headline without the topic is dropped", not main.source_is_relevant({"title": "NASA announces a budget hearing", "snippet": "committee"}, q))
     check("news focus keeps the proper noun", main.news_focus_query(q) == "SpaceX")
 
