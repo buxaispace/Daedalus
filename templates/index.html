@@ -145,11 +145,16 @@
     }
     #edit-name-btn:hover { color: var(--text); background: var(--elevated); }
     #user-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #logout-btn, #plans-btn, #apps-btn {
+    #logout-btn, #plans-btn, #apps-btn, #admin-link {
       background: var(--elevated); border: 1px solid var(--border); color: var(--text);
       font-size: 0.74rem; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 500;
+      text-decoration: none; display: inline-flex; align-items: center;
     }
-    #logout-btn:hover, #plans-btn:hover, #apps-btn:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
+    #logout-btn:hover, #plans-btn:hover, #apps-btn:hover, #admin-link:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
+    #site-banner {
+      display: none; background: #1e1b4b; color: #c7d2fe; padding: 10px 16px; font-size: 0.84rem;
+      border-bottom: 1px solid #312e81; text-align: center;
+    }
     #verify-banner {
       display: none; background: #2e1605; color: #fde68a; padding: 10px 16px; font-size: 0.84rem;
       border-bottom: 1px solid #78350f; align-items: center; justify-content: space-between; gap: 12px;
@@ -650,10 +655,11 @@
   </style>
 </head>
 <body>
+  <div id="site-banner"></div>
   <div id="landing">
     <div class="ld-updates-bar" id="ld-updates-bar">
       <button type="button" class="ld-upd-open" id="ld-upd-open"><span class="ld-upd-dot" id="ld-upd-dot"></span>New Updates</button>
-      <span class="ld-upd-teaser">Daedalus now offers 3 models. 1.2 is in Premium early access.</span>
+      <span class="ld-upd-teaser">Daedalus now offers 3 models. 1.2 is included with Premium.</span>
       <button type="button" class="ld-upd-x" id="ld-upd-dismiss" aria-label="Dismiss updates bar">&times;</button>
     </div>
     <nav class="ld-nav">
@@ -695,7 +701,7 @@
         <h2>What Daedalus actually does</h2>
         <p class="ld-sub">Every capability below is part of the live product today.</p>
         <div class="ld-grid">
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg></span><h3>Three models</h3><p>Daedalus 1.0 is the fast everyday model on every plan. Daedalus 1.1 is the reasoning model for math, proofs and coding on Plus. Daedalus 1.2, in early access on Premium, plans hard problems first, checks its draft against everything you asked, verifies math and code, and repairs what it gets wrong. Simple messages stay fast.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
+          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg></span><h3>Three models</h3><p>Daedalus 1.0 is the fast everyday model on every plan. Daedalus 1.1 is the reasoning model for math, proofs and coding on Plus. Daedalus 1.2, included with Premium, plans hard problems first, checks its draft against everything you asked, verifies math and code, and repairs what it gets wrong. Simple messages stay fast.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
           <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h8"/></svg></span><h3>Verified math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a small calculation script and runs it in a locked-down Python sandbox. The final numbers come from that run, not from mental arithmetic.</p><span class="ld-tag">Plus and Premium</span></div>
           <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><h3>Live data</h3><p>Live crypto prices, stock quotes, current weather, launch and space news, and web search with cited sources. Links in answers come only from sources Daedalus actually fetched.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg></span><h3>Code with server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
@@ -777,7 +783,7 @@
         </div>
         <label for="auth-email">Email</label>
         <input type="email" id="auth-email" required placeholder="you@email.com" />
-        <label for="auth-password">Password</label>
+        <label for="auth-password" id="auth-password-label">Password</label>
         <input type="password" id="auth-password" required minlength="6" placeholder="••••••••" />
         <div class="reg-only" id="bday-field">
           <label for="auth-birthday">Birthday <span class="optional">(optional)</span></label>
@@ -791,6 +797,7 @@
         <button type="button" class="btn-primary" id="auth-submit">Continue</button>
       </form>
       <div class="auth-toggle"><span id="toggle-text">No account?</span><a id="toggle-link">Create one</a></div>
+      <div class="auth-toggle" id="forgot-wrap"><a id="forgot-link">Forgot password?</a></div>
       <button type="button" id="auth-back">Back to overview</button>
     </div>
   </div>
@@ -829,6 +836,7 @@
             <button type="button" id="edit-name-btn"><span id="user-label"></span> <span>✎</span></button>
             <button type="button" id="apps-btn" style="display:none">Connect Apps</button>
             <button type="button" id="plans-btn">Plans</button>
+            <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
             <button type="button" id="logout-btn">Log out</button>
           </div>
         </header>
@@ -911,7 +919,7 @@
             <div class="price" id="premium-price-label">$8/mo</div>
             <ul>
               <li>• Unlimited messages</li>
-              <li>• Daedalus 1.2 early access (Max Deep-Thinking Mode)</li>
+              <li>• Daedalus 1.2 (Max Deep-Thinking Mode)</li>
               <li>• Checks its code and math, and repairs what the checks catch</li>
               <li>• Deep research across the live web & science</li>
               <li>• Run Python & preview websites live in chat</li>
@@ -1649,6 +1657,9 @@ window.previewHtmlArtifact = function(btn) {
     const authBirthday = document.getElementById("auth-birthday"), authSubmit = document.getElementById("auth-submit");
     const authError = document.getElementById("auth-error"), authNote = document.getElementById("auth-note"), authSub = document.getElementById("auth-sub");
     const toggleText = document.getElementById("toggle-text"), toggleLink = document.getElementById("toggle-link");
+    const forgotWrap = document.getElementById("forgot-wrap"), forgotLink = document.getElementById("forgot-link");
+    const authPasswordLabel = document.getElementById("auth-password-label");
+    const adminLink = document.getElementById("admin-link");
     const nameField = document.getElementById("name-field"), bdayField = document.getElementById("bday-field");
     const agreeField = document.getElementById("agree-field"), authAgree = document.getElementById("auth-agree");
     const logoutBtn = document.getElementById("logout-btn"), userLabel = document.getElementById("user-label");
@@ -1675,7 +1686,7 @@ window.previewHtmlArtifact = function(btn) {
     const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1"), tab11v = document.getElementById("tab-1-1v");
     const tabSol = document.getElementById("tab-sol"), tabAstra = document.getElementById("tab-astra");
 
-    let isRegister = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
+    let isRegister = false, isForgot = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
     let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0"), currentPaymentCode = "", cashappPollTimer = null;
     let activeAbortCtrl = null;
 
@@ -1772,9 +1783,10 @@ window.previewHtmlArtifact = function(btn) {
       verifyBanner.style.display = emailVerified ? "none" : "flex";
 
       const allowed = modelsForPlan(userPlan);
-      const manual = localStorage.getItem("daedalus_manual_choice");
-      const manualSlug = manual ? "daedalus-" + manual : "";
-      selectedModel = allowed.includes(manualSlug) ? manualSlug : allowed[allowed.length - 1];
+      const manual = localStorage.getItem("daedalus_manual_choice") || "";
+      const manualSlug = manual ? (manual.indexOf("daedalus-") === 0 ? manual : "daedalus-" + manual) : "";
+      const stored = manualSlug || localStorage.getItem("daedalus_selected_model") || selectedModel;
+      selectedModel = allowed.includes(stored) ? stored : allowed[allowed.length - 1];
       [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"], [tabSol, "daedalus-sol", "Pilot"], [tabAstra, "daedalus-astra", "Commander"]].forEach(([btn, slug, label]) => {
         if (!btn) return;
         const locked = !allowed.includes(slug);
@@ -1865,7 +1877,8 @@ window.previewHtmlArtifact = function(btn) {
     window.__daedalusSetPlan = function (plan, allowed) {
       userPlan = plan || "free";
       serverAllowed = Array.isArray(allowed) ? allowed.slice() : null;
-      try { localStorage.removeItem("daedalus_manual_choice"); } catch (e) {}
+      try { localStorage.removeItem("daedalus_manual_choice"); localStorage.removeItem("daedalus_selected_model"); } catch (e) {}
+      selectedModel = "";
       applyPlanUI();
     };
     function chosenModel() {
@@ -1957,7 +1970,7 @@ window.previewHtmlArtifact = function(btn) {
           });
         }
         if (userPlan === "free") {
-          pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) for Daedalus 1.1, or Premium ($8) for Daedalus 1.2 early access.\')">▸ Unlock Daedalus 1.1 and 1.2</span>');
+          pills.push('<span class="trace-pill upsell" onclick="openPlansWithUpsell(\'Upgrade to Plus ($4) for Daedalus 1.1, or Premium ($8) for Daedalus 1.2.\')">▸ Unlock Daedalus 1.1 and 1.2</span>');
         }
         if (pills.length) traceHtml = '<div class="trace-hud">' + pills.join("") + '</div>';
       }
@@ -1995,17 +2008,23 @@ window.previewHtmlArtifact = function(btn) {
     function closeSidebar() { sidebar.classList.remove("open"); sidebarOverlay.classList.remove("open"); }
     function openSidebar() { sidebar.classList.add("open"); sidebarOverlay.classList.add("open"); }
 
-    toggleLink.addEventListener("click", () => {
-      isRegister = !isRegister; hideError();
+    function setAuthMode(mode) {
+      isRegister = mode === "register"; isForgot = mode === "forgot"; hideError();
       nameField.style.display = isRegister ? "block" : "none";
       bdayField.style.display = isRegister ? "block" : "none";
       agreeField.style.display = isRegister ? "flex" : "none";
-      authSub.textContent = isRegister ? "Create your account" : "Sign in to continue";
-      authSubmit.textContent = isRegister ? "Create account" : "Continue";
+      authPassword.style.display = isForgot ? "none" : "block";
+      if (authPasswordLabel) authPasswordLabel.style.display = isForgot ? "none" : "block";
+      if (forgotWrap) forgotWrap.style.display = isRegister ? "none" : "block";
+      authSub.textContent = isForgot ? "Reset your password" : (isRegister ? "Create your account" : "Sign in to continue");
+      authSubmit.textContent = isForgot ? "Send reset link" : (isRegister ? "Create account" : "Continue");
       toggleText.textContent = isRegister ? "Already have an account?" : "No account?";
       toggleLink.textContent = isRegister ? "Sign in" : "Create one";
+      if (forgotLink) forgotLink.textContent = isForgot ? "Back to sign in" : "Forgot password?";
       mountTurnstile();
-    });
+    }
+    toggleLink.addEventListener("click", () => { setAuthMode(isRegister || isForgot ? "login" : "register"); });
+    if (forgotLink) forgotLink.addEventListener("click", () => { setAuthMode(isForgot ? "login" : "forgot"); });
     menuBtn.addEventListener("click", openSidebar);
     sidebarOverlay.addEventListener("click", closeSidebar);
     plansBtn.addEventListener("click", () => openPlansWithUpsell(""));
@@ -2024,9 +2043,45 @@ window.previewHtmlArtifact = function(btn) {
         return id;
       } catch (e) { return ""; }
     }
+    function applyOwnerAdmin(data) {
+      if (adminLink) adminLink.style.display = data && data.owner ? "inline-flex" : "none";
+    }
+    function showSiteBanner(text) {
+      const el = document.getElementById("site-banner");
+      if (!el) return;
+      const msg = (text || "").trim();
+      el.textContent = msg;
+      el.style.display = msg ? "block" : "none";
+    }
+    function restorePendingCheckout(data) {
+      const pend = data && data.pending_checkout;
+      if (!pend || !pend.code) return;
+      currentPaymentCode = pend.code;
+      cashappTitle.textContent = "Send $" + pend.amount + " to " + (pend.cashtag || "") + " (" + String(pend.plan || "").toUpperCase() + ")";
+      cashappTagLabel.textContent = pend.cashtag || "";
+      renderCodePill(currentPaymentCode, false);
+      cashappPayLink.href = pend.cashapp_url || "#";
+      cashappPayLink.textContent = "Pay $" + pend.amount + " on Cash App ↗";
+      cashappStatusMsg.style.color = "var(--amber)";
+      cashappStatusMsg.textContent = "Waiting for the Cash App payment. We check for the receipt automatically.";
+      cashappBox.style.display = "block";
+      stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
+    }
     async function doAuth() {
       hideError();
       const email = authEmail.value.trim(), password = authPassword.value;
+      if (isForgot) {
+        if (!email) { showError("Email required"); return; }
+        authSubmit.disabled = true;
+        try {
+          const form = new FormData(); form.append("email", email);
+          const res = await fetch("/forgot-password", { method: "POST", body: form });
+          const data = await res.json();
+          if (data.rate_limited) { showError(data.error || "Please wait a little while and try again."); return; }
+          showNote(data.message || "If an account exists for that email, we sent a reset link.");
+        } catch (err) { showError("Network error: " + err.message); } finally { authSubmit.disabled = false; }
+        return;
+      }
       if (!email || !password) { showError("Email and password required"); return; }
       if (isRegister && !authName.value.trim()) { showError("Please enter a name"); return; }
       if (isRegister && !authAgree.checked) { showError("Confirm you are 13 or older and agree to the Terms of Service and Privacy Policy."); return; }
@@ -2059,7 +2114,7 @@ window.previewHtmlArtifact = function(btn) {
         }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
         welcomeSeen = !!data.welcome_seen;
-        userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); currentConvId = data.conversation_id || null;
+        userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); showSiteBanner(data.site_banner); restorePendingCheckout(data); currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
         showChatUI(data.display_name); applyPlanUI();
         await refreshConversations(); await loadHistory();
@@ -2067,7 +2122,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     authSubmit.addEventListener("click", (e) => { e.preventDefault(); doAuth(); });
     authForm.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAuth(); } });
-    logoutBtn.addEventListener("click", () => { try { sessionStorage.removeItem("daed_in_app"); } catch (e) {} stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; showAuth(); });
+    logoutBtn.addEventListener("click", () => { try { sessionStorage.removeItem("daed_in_app"); } catch (e) {} stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; if (adminLink) adminLink.style.display = "none"; showAuth(); });
 
     resendVerify.addEventListener("click", async () => {
       const res = await fetch("/resend-verification", { method: "POST", headers: authHeaders() });
@@ -2107,7 +2162,7 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/verify-cashapp", { method: "POST", headers: authHeaders() });
         const data = await res.json();
         if (data.verified && data.plan) {
-          stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; localStorage.removeItem("daedalus_manual_choice"); if (data.usage) renderUsage(data.usage); applyPlanUI();
+          stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; try { localStorage.removeItem("daedalus_manual_choice"); localStorage.removeItem("daedalus_selected_model"); } catch (e) {} if (data.usage) renderUsage(data.usage); applyPlanUI();
           cashappStatusMsg.style.color = "var(--green)";
           cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
           setTimeout(() => window.location.reload(), 900);
@@ -2585,7 +2640,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     function openAuthFromLanding(mode) {
       landingEl.classList.remove("open");
-      if ((mode === "register") !== isRegister) toggleLink.click();
+      setAuthMode(mode === "register" ? "register" : "login");
       mountTurnstile();
       authScreen.style.display = "flex"; chatScreen.style.display = "none";
       (isRegister ? authName : authEmail).focus();
@@ -2626,13 +2681,14 @@ window.previewHtmlArtifact = function(btn) {
     }
 
     (async function init() {
+      showSiteBanner({{ site_banner|default('', true)|tojson }});
       if (getToken()) {
         try {
           const res = await fetch("/me", { headers: authHeaders() });
           if (res.ok) {
             const data = await res.json();
             welcomeSeen = !!data.welcome_seen;
-            userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI();
+            userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); showSiteBanner(data.site_banner); restorePendingCheckout(data);
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             if (data.display_name) localStorage.setItem("nebula_name", data.display_name);
             setLandingSignedIn(data.display_name); if (sessionStorage.getItem("daed_in_app")) showChatUI(data.display_name); else showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;

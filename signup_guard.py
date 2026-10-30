@@ -80,6 +80,7 @@ class RateDecision:
 
 RATE_LIMIT_MESSAGE = "Too many new accounts are being created. Please wait a little while and try again."
 LOGIN_LIMIT_MESSAGE = "Too many sign-in attempts. Please wait a little while and try again."
+RESET_LIMIT_MESSAGE = "Too many reset attempts. Please wait a little while and try again."
 EMAIL_MESSAGE = "Please use a regular personal email address."
 NAME_MESSAGE = "Please choose a different name."
 TURNSTILE_MESSAGE = "Please complete the check and try again."
@@ -266,6 +267,14 @@ def login_limit_config() -> Dict[str, int]:
     }
 
 
+def reset_limit_config() -> Dict[str, int]:
+    return {
+        "ip_10m": _env_int("RESET_IP_PER_10MIN", 5),
+        "ip_hour": _env_int("RESET_IP_PER_HOUR", 10),
+        "email_hour": _env_int("RESET_EMAIL_PER_HOUR", 3),
+    }
+
+
 def account_cap_config() -> Dict[str, int]:
     return {
         "ip_accounts": _env_int("SIGNUP_IP_ACCOUNT_CAP", 12),
@@ -439,6 +448,29 @@ def consume_login(db, ip_hash: str, now: Optional[datetime] = None) -> RateDecis
             over = True
     if over:
         return RateDecision(LOGIN_LIMIT_MESSAGE, "ip")
+    return RateDecision()
+
+
+def consume_password_reset(db, ip_hash: str, email_hash: str, now: Optional[datetime] = None) -> RateDecision:
+    """Count one password-reset request for this IP and email hash. The caller must commit."""
+    now = now or datetime.now(timezone.utc)
+    cfg = reset_limit_config()
+    ip_hash = ip_hash or "unknown"
+    email_hash = email_hash or "unknown"
+    checks = (
+        (f"reset:{ip_hash}:10:{_stamp(now, '10')}", cfg["ip_10m"], "10"),
+        (f"reset:{ip_hash}:h:{_stamp(now, 'h')}", cfg["ip_hour"], "h"),
+        (f"reset-mail:{email_hash}:h:{_stamp(now, 'h')}", cfg["email_hour"], "h"),
+    )
+    over = False
+    for bucket, cap, kind in checks:
+        if over:
+            continue
+        hits = _increment(db, bucket, _window_end(now, kind))
+        if hits > cap:
+            over = True
+    if over:
+        return RateDecision(RESET_LIMIT_MESSAGE, "ip")
     return RateDecision()
 
 

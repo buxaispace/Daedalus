@@ -27,7 +27,7 @@ import threading
 import contextvars
 import hashlib
 import hmac
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import urllib.parse
 import xml.etree.ElementTree as ET
 from html import unescape
@@ -37,7 +37,7 @@ from typing import List, Optional, Dict, Any, Tuple
 import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -358,6 +358,7 @@ def friendly_client_error(text: str, fallback: str) -> str:
 
 _ALERT_LAST: Dict[str, float] = {}
 _ALERT_LOCK = threading.Lock()
+_ERROR_RING: deque = deque(maxlen=200)
 
 
 def log_user_facing_error(route: str, error_type: str, model: Optional[str] = None) -> None:
@@ -370,8 +371,30 @@ def log_user_facing_error(route: str, error_type: str, model: Optional[str] = No
     }
     if model:
         rec["model"] = str(model)[:80]
+    _ERROR_RING.append(rec)
     print("[user-error] " + json.dumps(rec, separators=(",", ":")), flush=True)
     _maybe_alert_error(rec)
+    _persist_error_event(rec)
+
+
+def _persist_error_event(rec: Dict[str, Any]) -> None:
+    try:
+        if SessionLocal is None:
+            return
+        db = SessionLocal()
+        try:
+            db.execute(
+                text("INSERT INTO error_events (ts, route, error, model) VALUES (:ts, :route, :error, :model)"),
+                {"ts": rec.get("ts") or "", "route": rec.get("route") or "", "error": rec.get("error") or "", "model": rec.get("model") or ""},
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
 
 
 def _maybe_alert_error(rec: Dict[str, Any]) -> None:
@@ -3682,6 +3705,10 @@ class User(Base):
     welcome_seen = Column(Boolean, default=False)
     signup_ip_hash = Column(String(64), nullable=True, index=True)
     signup_device_hash = Column(String(64), nullable=True, index=True)
+    banned = Column(Boolean, default=False)
+    session_epoch = Column(Integer, default=0)
+    reset_token_hash = Column(String(64), nullable=True, index=True)
+    reset_token_expires_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3987,6 +4014,25 @@ class ContactMessage(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ErrorEvent(Base):
+    """Owner-facing error log. Route, type, and model only — never prompt text."""
+    __tablename__ = "error_events"
+    id = Column(Integer, primary_key=True)
+    ts = Column(String(32), nullable=False)
+    route = Column(String(80), nullable=False)
+    error = Column(String(80), nullable=False)
+    model = Column(String(80), nullable=True)
+
+
+class SiteBanner(Base):
+    """Singleton site-wide announcement. Row id 1 is the live banner."""
+    __tablename__ = "site_banner"
+    id = Column(Integer, primary_key=True)
+    message = Column(Text, nullable=False, default="")
+    enabled = Column(Boolean, default=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class AnalyticsDaily(Base):
     """First-party totals only. No message text, no third-party tracker."""
     __tablename__ = "analytics_daily"
@@ -4026,6 +4072,10 @@ def on_startup():
                 ("users", "welcome_seen", "BOOLEAN"),
                 ("users", "signup_ip_hash", "VARCHAR(64)"),
                 ("users", "signup_device_hash", "VARCHAR(64)"),
+                ("users", "banned", "BOOLEAN"),
+                ("users", "session_epoch", "INTEGER"),
+                ("users", "reset_token_hash", "VARCHAR(64)"),
+                ("users", "reset_token_expires_at", "TIMESTAMP"),
                 ("conversations", "chat_memory", "TEXT"),
             ]
             for tbl, col, ctype in migrations:
@@ -4037,6 +4087,7 @@ def on_startup():
             for stmt in (
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_ip_hash ON users (signup_ip_hash)",
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_device_hash ON users (signup_device_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_users_reset_token_hash ON users (reset_token_hash)",
             ):
                 try:
                     conn.execute(text(stmt))
@@ -4072,8 +4123,15 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(user_id: int) -> str:
-    return jwt.encode({"sub": str(user_id), "exp": datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)}, SECRET_KEY, algorithm=ALGORITHM)
+def user_session_epoch(user: Optional["User"]) -> int:
+    return int(getattr(user, "session_epoch", 0) or 0) if user is not None else 0
+
+
+def create_access_token(user_id: int, session_epoch: int = 0) -> str:
+    return jwt.encode(
+        {"sub": str(user_id), "sv": int(session_epoch or 0), "exp": datetime.now(timezone.utc) + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)},
+        SECRET_KEY, algorithm=ALGORITHM,
+    )
 
 
 def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
@@ -4103,12 +4161,18 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
     if not credentials:
         raise HTTPException(status_code=401, detail="Not logged in")
     try:
-        uid = int(jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM]).get("sub", 0))
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        uid = int(payload.get("sub", 0))
+        token_sv = payload.get("sv", 0)
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid token")
     user = db.query(User).filter(User.id == uid).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    if getattr(user, "banned", False):
+        raise HTTPException(status_code=403, detail="This account is closed.")
+    if int(token_sv or 0) != user_session_epoch(user):
+        raise HTTPException(status_code=401, detail="Invalid token")
     if is_owner(user):
         if (user.plan or "").lower() != "premium" or user.plan_expires_at is not None:
             user.plan, user.plan_expires_at = "premium", None
@@ -4154,8 +4218,7 @@ def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str
         label = AGENT_PLAN_CONFIG[need]["label"]
         return default_model_for_plan(plan), f"{label} is a {need.title()} model. Upgrade to {need.title()} to use it."
     need = MODEL_REQUIRED_PLAN[slug]
-    early = " early access" if slug == "daedalus-1.2" else ""
-    return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()}{early} model. Upgrade to {need.title()} to use it."
+    return default_model_for_plan(plan), f"Daedalus {slug.split('-')[1]} is a {need.title()} model. Upgrade to {need.title()} to use it."
 
 
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
@@ -7673,6 +7736,71 @@ async def send_verify_email(email_addr: str, token: str) -> bool:
         return False
 
 
+RESET_NOTICE = "If an account exists for that email, we sent a reset link."
+RESET_TOKEN_TTL = timedelta(hours=1)
+
+
+def hash_reset_token(token: str) -> str:
+    return hashlib.sha256(("reset|" + (token or "")).encode()).hexdigest()
+
+
+def current_site_banner_message() -> str:
+    if SessionLocal is None:
+        return ""
+    db = SessionLocal()
+    try:
+        row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+        if row and row.enabled:
+            return (row.message or "").strip()[:500]
+        return ""
+    except Exception:
+        db.rollback()
+        return ""
+    finally:
+        db.close()
+
+
+async def send_reset_email(email_addr: str, token: str) -> bool:
+    if not RESEND_API_KEY or not APP_URL:
+        return False
+    link = f"{APP_URL}/reset-password?token={token}"
+    try:
+        http = get_shared_http()
+        r = await http.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+            json={"from": FROM_EMAIL, "to": [email_addr], "subject": "Reset your Daedalus password",
+                  "html": f"<p>Use this link to choose a new password. It expires in one hour.</p><p><a href='{link}'>Reset password</a></p>"},
+            timeout=15.0,
+        )
+        return r.status_code in (200, 201)
+    except Exception:
+        return False
+
+
+def pending_checkout_public(user: "User") -> Optional[Dict[str, Any]]:
+    code = getattr(user, "payment_code", None) or ""
+    if not code:
+        return None
+    plan = (user.pending_plan or "").lower()
+    is_prorated = "UPG4-" in code
+    if plan == "pilot":
+        amount = 29
+    elif plan == "commander":
+        amount = 99
+    else:
+        amount = 4 if (plan == "plus" or is_prorated) else 8
+    clean_tag = CASHAPP_TAG.lstrip("$") if CASHAPP_TAG else ""
+    return {
+        "code": code,
+        "plan": plan,
+        "amount": amount,
+        "cashtag": f"${clean_tag}" if clean_tag else "",
+        "cashapp_url": f"https://cash.app/${clean_tag}/{amount}?note={urllib.parse.quote(code)}" if clean_tag else "",
+        "is_prorated_upgrade": is_prorated,
+    }
+
+
 def user_public(user: User) -> dict:
     plan = subscription_plan(user)
     days_left = get_days_left_on_plan(user)
@@ -7700,6 +7828,8 @@ def user_public(user: User) -> dict:
         "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "owner": is_owner(user),
         "welcome_seen": bool(getattr(user, "welcome_seen", False)),
+        "pending_checkout": pending_checkout_public(user),
+        "site_banner": current_site_banner_message(),
     }
 
 
@@ -10098,6 +10228,7 @@ async def mcp_save_connection(db: Session, user: "User", slug: str, name: str, u
 @app.get("/mcp/catalog")
 async def mcp_catalog(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _mcp_require(user)
+    connect_sync_tool_cache(db, user)
     conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).order_by(McpConnection.id).all()
     by_url = {c.url: c for c in conns}
     public = mcp_catalog_public()
@@ -10259,8 +10390,8 @@ GOOGLE_CONNECT_SCOPES = GMAIL_OAUTH_SCOPES + (
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/drive.readonly",
 )
-# GitHub has no classic read-only private-repo scope. "repo" is requested so private repos can be listed.
-# Daedalus only calls read endpoints.
+# GitHub has no classic read-only private-repo scope. "repo" is requested so private repos can be listed
+# and so confirmed write actions (commits, PRs, issues, new repos) can run with the user's token.
 GITHUB_CONNECT_SCOPE = "read:user repo"
 
 
@@ -10406,10 +10537,15 @@ def connect_authorize_url(provider: str, state: str, request: Request) -> str:
     return "https://accounts.google.com/o/oauth2/v2/auth?" + q
 
 
-def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only: bool = True) -> Dict[str, Any]:
+def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only: bool = True, destructive: bool = False) -> Dict[str, Any]:
     tool: Dict[str, Any] = {"name": name, "description": description, "inputSchema": {"type": "object", "properties": props}}
+    ann: Dict[str, Any] = {}
     if read_only:
-        tool["annotations"] = {"readOnlyHint": True}
+        ann["readOnlyHint"] = True
+    if destructive:
+        ann["destructiveHint"] = True
+    if ann:
+        tool["annotations"] = ann
     return tool
 
 
@@ -10417,6 +10553,18 @@ CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
     "github": [
         _connect_tool("github_list_repos", "List the signed-in user's GitHub repositories.", {"per_page": {"type": "integer"}}),
         _connect_tool("github_list_issues", "List GitHub issues. Pass owner and repo, or omit both to list the signed-in user's issues.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+        _connect_tool("github_create_repo", "Create a GitHub repository for the signed-in user. Needs confirmation.",
+                     {"name": {"type": "string"}, "description": {"type": "string"}, "private": {"type": "boolean"}}, read_only=False, destructive=True),
+        _connect_tool("github_commit_file", "Create or update a file in a GitHub repository and commit it. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"},
+                      "message": {"type": "string"}, "branch": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_create_pr", "Open a GitHub pull request. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "title": {"type": "string"}, "head": {"type": "string"},
+                      "base": {"type": "string"}, "body": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_create_issue", "Create a GitHub issue. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}, read_only=False, destructive=True),
+        _connect_tool("github_comment_issue", "Comment on a GitHub issue or pull request. Needs confirmation.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "number": {"type": "integer"}, "body": {"type": "string"}}, read_only=False, destructive=True),
     ],
     "gmail": [
         _connect_tool("gmail_search", "Search the signed-in user's Gmail. Read only.", {"q": {"type": "string"}}),
@@ -10480,6 +10628,28 @@ def _connect_clip(text: str) -> str:
 def _gh_part(value: Any) -> str:
     text = str(value or "").strip()
     return text if re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", text) else ""
+
+
+def _gh_path(value: Any) -> str:
+    text = str(value or "").strip().lstrip("/")
+    if not text or len(text) > 400 or ".." in text:
+        return ""
+    return text if re.fullmatch(r"[A-Za-z0-9_./-]{1,400}", text) else ""
+
+
+def connect_sync_tool_cache(db: Session, user: "User") -> None:
+    """Keep GitHub/Google tool lists current so already-connected tiles pick up new write actions."""
+    changed = False
+    for slug in CONNECT_OAUTH_SLUGS:
+        conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.slug == slug).first()
+        if conn is None or slug not in CONNECT_TOOLS:
+            continue
+        blob = json.dumps(CONNECT_TOOLS[slug])
+        if conn.tools_cache != blob:
+            conn.tools_cache = blob
+            changed = True
+    if changed:
+        db.commit()
 
 
 async def connect_bearer(db: Session, user_id: int, provider: str) -> str:
@@ -10548,6 +10718,72 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
                 return "GitHub did not return issues."
             lines = [f"#{item.get('number')} {item.get('title')}" for item in body[:10] if isinstance(item, dict) and item.get("title")]
             return _connect_clip("\n".join(lines) or "No issues.")
+        if tool == "github_create_repo":
+            name = _gh_part(args.get("name"))
+            if not name:
+                return "Pass a repository name."
+            payload = {"name": name, "private": bool(args.get("private")), "auto_init": True}
+            desc = str(args.get("description") or "").strip()[:200]
+            if desc:
+                payload["description"] = desc
+            status, body = await connect_http("POST", "https://api.github.com/user/repos", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("full_name"):
+                return "GitHub could not create that repository."
+            return _connect_clip("Created " + str(body.get("html_url") or body.get("full_name")))
+        if tool == "github_commit_file":
+            owner, repo, path = _gh_part(args.get("owner")), _gh_part(args.get("repo")), _gh_path(args.get("path"))
+            if not owner or not repo or not path:
+                return "Pass owner, repo, and path."
+            message = str(args.get("message") or ("Update " + path)).strip()[:200] or ("Update " + path)
+            content = str(args.get("content") or "")
+            branch = _gh_part(args.get("branch"))
+            encoded_path = urllib.parse.quote(path, safe="/")
+            params = {"ref": branch} if branch else None
+            st, existing = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}", headers=headers, params=params)
+            put_body: Dict[str, Any] = {"message": message, "content": base64.b64encode(content.encode()).decode()}
+            if st == 200 and isinstance(existing, dict) and existing.get("sha"):
+                put_body["sha"] = existing["sha"]
+            if branch:
+                put_body["branch"] = branch
+            status, body = await connect_http("PUT", f"https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}", headers=headers, json_body=put_body)
+            if status not in (200, 201) or not isinstance(body, dict):
+                return "GitHub could not save that file."
+            commit = (body.get("commit") or {}) if isinstance(body.get("commit"), dict) else {}
+            return _connect_clip("Committed " + path + ((" " + str(commit.get("html_url") or commit.get("sha") or "")).rstrip()))
+        if tool == "github_create_pr":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            head, base = _gh_part(args.get("head")), _gh_part(args.get("base")) or "main"
+            title = str(args.get("title") or "").strip()[:200]
+            if not owner or not repo or not head or not title:
+                return "Pass owner, repo, head branch, and title."
+            payload = {"title": title, "head": head, "base": base, "body": str(args.get("body") or "")[:4000]}
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/pulls", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not open that pull request."
+            return _connect_clip("Opened " + str(body.get("html_url")))
+        if tool == "github_create_issue":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            title = str(args.get("title") or "").strip()[:200]
+            if not owner or not repo or not title:
+                return "Pass owner, repo, and title."
+            payload = {"title": title, "body": str(args.get("body") or "")[:4000]}
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/issues", headers=headers, json_body=payload)
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not create that issue."
+            return _connect_clip("Opened " + str(body.get("html_url")))
+        if tool == "github_comment_issue":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            try:
+                number = int(args.get("number") or 0)
+            except (TypeError, ValueError):
+                number = 0
+            body_text = str(args.get("body") or "").strip()[:4000]
+            if not owner or not repo or number < 1 or not body_text:
+                return "Pass owner, repo, number, and a comment."
+            status, body = await connect_http("POST", f"https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments", headers=headers, json_body={"body": body_text})
+            if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
+                return "GitHub could not add that comment."
+            return _connect_clip("Commented " + str(body.get("html_url")))
         return "Unknown tool."
     headers = {"Authorization": "Bearer " + token}
     if tool == "gmail_search":
@@ -11045,7 +11281,16 @@ th{color:#9a9aa6;font-weight:600}
 .cards{display:flex;gap:12px;margin-top:18px;flex-wrap:wrap}
 .card{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}
 .card b{display:block;font-size:1.4rem;margin-top:4px}
-</style></head><body><main>
+</style></head><body>
+<nav style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116">
+<a href="/admin/users" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Users</a>
+<a href="/admin/payments" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Payments</a>
+<a href="/admin/errors" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Errors & health</a>
+<a href="/admin/usage" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Usage & cost</a>
+<a href="/admin/announcements" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Announcements</a>
+<a href="/admin/abuse" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Abuse watch</a>
+</nav>
+<main>
 <h1>Daedalus counts</h1>
 <p id="msg">Loading…</p>
 <div class="cards" id="cards"></div>
@@ -11117,10 +11362,392 @@ async def admin_analytics_data(user: User = Depends(get_current_user), db: Sessi
         return JSONResponse({"totals": {"signup": 0, "return": 0, "upgrade": 0}, "days": []})
 
 
+_ADMIN_NAV = (
+    ("/admin/users", "Users"),
+    ("/admin/payments", "Payments"),
+    ("/admin/errors", "Errors & health"),
+    ("/admin/usage", "Usage & cost"),
+    ("/admin/announcements", "Announcements"),
+    ("/admin/abuse", "Abuse watch"),
+)
+_ADMIN_PLANS = ("free", "plus", "premium", "pilot", "commander")
+_ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "pilot": 29, "commander": 99}
+
+
+def _require_owner(user: User) -> None:
+    if not is_owner(user):
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+def _admin_user_row(user: User) -> Dict[str, Any]:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "display_name": user.display_name,
+        "plan": subscription_plan(user),
+        "email_verified": bool(user.email_verified),
+        "banned": bool(getattr(user, "banned", False)),
+        "payment_code": user.payment_code,
+        "pending_plan": user.pending_plan,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+        "owner": is_owner(user),
+    }
+
+
+def admin_grant_plan(db: Session, user: User, target_plan: str) -> None:
+    now_utc = datetime.now(timezone.utc)
+    user.plan = target_plan
+    user.plan_expires_at = None if target_plan == "free" else now_utc + timedelta(days=SUBSCRIPTION_DAYS)
+    user.payment_code = None
+    user.pending_plan = None
+    db.commit()
+
+
+def _admin_shell(title: str, markup: str, script: str) -> HTMLResponse:
+    nav = "".join(f'<a href="{href}">{html.escape(label)}</a>' for href, label in _ADMIN_NAV)
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>
+body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}}
+nav{{display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116}}
+nav a{{color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px}}
+main{{max-width:980px;margin:0 auto;padding:28px 20px 48px}}
+h1{{font-size:1.35rem;font-weight:650}} p,label{{color:#9a9aa6;line-height:1.5}}
+table{{width:100%;border-collapse:collapse;margin-top:16px}} th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.88rem;vertical-align:top}}
+.cards{{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}} .card{{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}}
+.card b{{display:block;font-size:1.3rem;margin-top:4px}}
+input,select,textarea{{background:#0c0c10;color:#ececf1;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:9px 11px;font:inherit}}
+button{{background:#fff;color:#0a0a0c;border:none;border-radius:999px;padding:7px 12px;font-weight:650;cursor:pointer;margin:2px}}
+.search{{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}}
+pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;border-radius:10px}}
+</style></head><body>
+<nav>{nav}<a href="/admin/analytics">Counts</a></nav>
+<main><h1>{html.escape(title)}</h1><p id="msg">Loading…</p>{markup}</main>
+<script>
+(function(){{
+  var msg = document.getElementById("msg");
+  var token = "";
+  try {{ token = localStorage.getItem("nebula_token") || ""; }} catch (e) {{}}
+  if (!token) {{ msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }}
+  function hdr() {{ return {{ Authorization: "Bearer " + token, Accept: "application/json" }}; }}
+  function fail() {{ msg.textContent = "This page is for the operator account."; }}
+  {script}
+}})();
+</script></body></html>"""
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/admin/users", response_class=HTMLResponse)
+async def admin_users_page():
+    markup = '<div class="search"><input id="q" placeholder="Search email or name"><button type="button" id="go">Search</button></div><table hidden id="table"><thead><tr><th>User</th><th>Plan</th><th>Status</th><th>Actions</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  function load(q) {
+    fetch("/admin/users/data?q=" + encodeURIComponent(q || ""), { headers: hdr() })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok) return fail();
+        msg.textContent = (res.d.users || []).length + " accounts";
+        var body = document.querySelector("#table tbody"); body.innerHTML = "";
+        (res.d.users || []).forEach(function (u) {
+          var tr = document.createElement("tr");
+          tr.innerHTML = "<td>" + u.email + "<br><span style='color:#9a9aa6'>" + (u.display_name || "") + " · #" + u.id + "</span></td><td class='plan'></td><td>" + (u.banned ? "banned" : (u.email_verified ? "verified" : "unverified")) + "</td><td class='acts'></td>";
+          var sel = document.createElement("select");
+          ["free","plus","premium","pilot","commander"].forEach(function (p) { var o = document.createElement("option"); o.value = p; o.textContent = p; if (p === u.plan) o.selected = true; sel.appendChild(o); });
+          tr.querySelector(".plan").appendChild(sel);
+          function act(label, path, extra) {
+            var b = document.createElement("button"); b.type = "button"; b.textContent = label;
+            b.onclick = function () {
+              var fd = new FormData(); if (extra) extra(fd);
+              fetch(path, { method: "POST", headers: hdr(), body: fd }).then(function () { load(document.getElementById("q").value); });
+            };
+            tr.querySelector(".acts").appendChild(b);
+          }
+          act("Save plan", "/admin/users/" + u.id + "/plan", function (fd) { fd.append("plan", sel.value); });
+          if (!u.email_verified) act("Verify", "/admin/users/" + u.id + "/verify");
+          if (!u.owner) act(u.banned ? "Unban" : "Ban", "/admin/users/" + u.id + "/ban", function (fd) { fd.append("banned", u.banned ? "0" : "1"); });
+          body.appendChild(tr);
+        });
+        document.getElementById("table").hidden = false;
+      }).catch(fail);
+  }
+  document.getElementById("go").onclick = function () { load(document.getElementById("q").value); };
+  document.getElementById("q").addEventListener("keydown", function (e) { if (e.key === "Enter") load(this.value); });
+  load("");
+"""
+    return _admin_shell("Users", markup, script)
+
+
+@app.get("/admin/users/data")
+async def admin_users_data(q: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    qn = (q or "").strip()[:120]
+    query = db.query(User)
+    if qn:
+        like = "%" + qn.replace("%", "") + "%"
+        query = query.filter((User.email.ilike(like)) | (User.display_name.ilike(like)))
+    rows = query.order_by(User.id.desc()).limit(50).all()
+    return JSONResponse({"users": [_admin_user_row(row) for row in rows]})
+
+
+@app.post("/admin/users/{user_id}/plan")
+async def admin_users_plan(user_id: int, plan: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    target = (plan or "").strip().lower()
+    if target not in _ADMIN_PLANS:
+        return JSONResponse({"error": "Invalid plan"}, status_code=400)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    admin_grant_plan(db, row, target)
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.post("/admin/users/{user_id}/verify")
+async def admin_users_verify(user_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    row.email_verified = True
+    row.verify_token = None
+    db.commit()
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.post("/admin/users/{user_id}/ban")
+async def admin_users_ban(user_id: int, banned: str = Form("1"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row or is_owner(row):
+        raise HTTPException(status_code=404, detail="Not found")
+    row.banned = str(banned).strip().lower() not in ("0", "false", "no")
+    if row.banned:
+        row.session_epoch = user_session_epoch(row) + 1
+    db.commit()
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.get("/admin/payments", response_class=HTMLResponse)
+async def admin_payments_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Email</th><th>Code</th><th>Plan</th><th></th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/payments/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Pending Cash App codes and booked plan revenue.";
+      [["Pending codes", res.d.pending_count || 0], ["Booked $/mo", res.d.booked_usd || 0], ["Upgrade events", res.d.upgrade_events || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      (res.d.pending || []).forEach(function (u) {
+        var tr = document.createElement("tr");
+        tr.innerHTML = "<td>" + u.email + "</td><td>" + (u.payment_code || "") + "</td><td>" + (u.pending_plan || "") + "</td><td></td>";
+        var b = document.createElement("button"); b.textContent = "Approve";
+        b.onclick = function () { fetch("/admin/payments/" + u.id + "/approve", { method: "POST", headers: hdr() }).then(function () { location.reload(); }); };
+        tr.lastChild.appendChild(b); body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Payments", markup, script)
+
+
+@app.get("/admin/payments/data")
+async def admin_payments_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    pending = db.query(User).filter(User.payment_code.isnot(None)).order_by(User.id.desc()).limit(100).all()
+    booked = 0
+    for row in db.query(User).all():
+        if getattr(row, "banned", False):
+            continue
+        booked += _ADMIN_PLAN_PRICE.get(subscription_plan(row), 0)
+    snap = analytics_snapshot(db)
+    return JSONResponse({
+        "pending": [_admin_user_row(row) for row in pending],
+        "pending_count": len(pending),
+        "booked_usd": booked,
+        "upgrade_events": (snap.get("totals") or {}).get("upgrade") or 0,
+    })
+
+
+@app.post("/admin/payments/{user_id}/approve")
+async def admin_payments_approve(user_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(User).filter(User.id == user_id).first()
+    if not row or not row.pending_plan:
+        raise HTTPException(status_code=404, detail="Not found")
+    target = (row.pending_plan or "").lower()
+    if target not in _ADMIN_PLANS or target == "free":
+        return JSONResponse({"error": "Invalid pending plan"}, status_code=400)
+    admin_grant_plan(db, row, target)
+    note_upgrade(db)
+    return JSONResponse(_admin_user_row(row))
+
+
+@app.get("/admin/errors", response_class=HTMLResponse)
+async def admin_errors_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Time</th><th>Route</th><th>Error</th><th>Model</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/errors/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      var h = res.d.health || {};
+      msg.textContent = "Health is " + (h.status || "unknown") + ".";
+      [["Status", h.status || ""], ["Database", h.database || ""], ["Version", h.version || ""]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      (res.d.errors || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.ts, row.route, row.error, row.model || ""].forEach(function (val) { var td = document.createElement("td"); td.textContent = val; tr.appendChild(td); });
+        body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Errors & health", markup, script)
+
+
+@app.get("/admin/errors/data")
+async def admin_errors_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    health_body = {"status": "ok", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "ok"}
+    if engine is not None:
+        try:
+            _database_ping()
+        except Exception:
+            health_body = {"status": "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "error"}
+    errors = list(_ERROR_RING)[::-1]
+    if not errors:
+        try:
+            rows = db.execute(text("SELECT ts, route, error, model FROM error_events ORDER BY id DESC LIMIT 100")).mappings().all()
+            errors = [{"ts": r["ts"], "route": r["route"], "error": r["error"], "model": r["model"]} for r in rows]
+        except Exception:
+            db.rollback()
+    return JSONResponse({"health": health_body, "errors": errors[:100]})
+
+
+@app.get("/admin/usage", response_class=HTMLResponse)
+async def admin_usage_page():
+    markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Plan</th><th>Accounts</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/usage/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Message units and plan mix. Cost is a usage proxy, not a provider invoice.";
+      [["Accounts", res.d.accounts || 0], ["Usage units", res.d.usage_units || 0], ["Est. cost", "$" + (res.d.est_cost_usd || 0)]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var body = document.querySelector("#table tbody");
+      Object.keys(res.d.by_plan || {}).forEach(function (plan) {
+        var tr = document.createElement("tr"); tr.innerHTML = "<td>" + plan + "</td><td>" + res.d.by_plan[plan] + "</td>"; body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Usage & cost", markup, script)
+
+
+@app.get("/admin/usage/data")
+async def admin_usage_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    by_plan: Dict[str, int] = {}
+    accounts = 0
+    for plan, n in db.execute(text("SELECT COALESCE(plan,'free'), COUNT(*) FROM users GROUP BY plan")).fetchall():
+        by_plan[str(plan or "free")] = int(n)
+        accounts += int(n)
+    units = db.execute(text("SELECT COALESCE(SUM(units),0) FROM usage_counters")).scalar() or 0
+    per_unit = float(os.getenv("USAGE_UNIT_USD", "0.002") or 0)
+    return JSONResponse({"accounts": accounts, "by_plan": by_plan, "usage_units": int(units), "est_cost_usd": round(int(units) * per_unit, 2)})
+
+
+@app.get("/admin/announcements", response_class=HTMLResponse)
+async def admin_announcements_page():
+    markup = '<p>This banner shows at the top of the site for every visitor while it is enabled.</p><div class="search"><textarea id="message" rows="4" style="width:100%" placeholder="Site-wide banner"></textarea></div><label><input type="checkbox" id="enabled"> Show banner</label> <button type="button" id="save">Save</button>'
+    script = r"""
+  fetch("/admin/announcements/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Saved banner is live when the box is checked.";
+      document.getElementById("message").value = res.d.message || "";
+      document.getElementById("enabled").checked = !!res.d.enabled;
+    }).catch(fail);
+  document.getElementById("save").onclick = function () {
+    var fd = new FormData(); fd.append("message", document.getElementById("message").value); fd.append("enabled", document.getElementById("enabled").checked ? "1" : "0");
+    fetch("/admin/announcements", { method: "POST", headers: hdr(), body: fd }).then(function (r) { return r.json(); }).then(function () { msg.textContent = "Saved."; });
+  };
+"""
+    return _admin_shell("Announcements", markup, script)
+
+
+@app.get("/admin/announcements/data")
+async def admin_announcements_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+    return JSONResponse({"message": (row.message if row else "") or "", "enabled": bool(row.enabled) if row else False})
+
+
+@app.post("/admin/announcements")
+async def admin_announcements_save(message: str = Form(""), enabled: str = Form("0"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    row = db.query(SiteBanner).filter(SiteBanner.id == 1).first()
+    if row is None:
+        row = SiteBanner(id=1, message="", enabled=False)
+        db.add(row)
+    row.message = (message or "").strip()[:500]
+    row.enabled = str(enabled).strip().lower() in ("1", "true", "on", "yes")
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"message": row.message, "enabled": bool(row.enabled)})
+
+
+@app.get("/admin/abuse", response_class=HTMLResponse)
+async def admin_abuse_page():
+    markup = '<div class="cards" id="cards"></div><h2 style="margin-top:22px;font-size:1.05rem">Banned</h2><table id="banned"><thead><tr><th>Email</th><th>Plan</th></tr></thead><tbody></tbody></table><h2 style="margin-top:22px;font-size:1.05rem">Hot rate buckets</h2><table id="buckets"><thead><tr><th>Bucket</th><th>Hits</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/abuse/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = "Signup pressure, bans, and unverified accounts.";
+      [["Banned", res.d.banned_count || 0], ["Unverified", res.d.unverified_count || 0], ["Recent signups (24h)", res.d.recent_signups || 0]].forEach(function (pair) {
+        var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
+      });
+      var bannedBody = document.querySelector("#banned tbody");
+      (res.d.banned || []).forEach(function (u) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + u.email + "</td><td>" + u.plan + "</td>"; bannedBody.appendChild(tr); });
+      var buck = document.querySelector("#buckets tbody");
+      (res.d.buckets || []).forEach(function (row) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + row.bucket + "</td><td>" + row.hits + "</td>"; buck.appendChild(tr); });
+    }).catch(fail);
+"""
+    return _admin_shell("Abuse watch", markup, script)
+
+
+@app.get("/admin/abuse/data")
+async def admin_abuse_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    banned_rows = db.query(User).filter(User.banned.is_(True)).order_by(User.id.desc()).limit(50).all()
+    unverified = db.query(User).filter(User.email_verified.is_(False)).count()
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+    recent = db.query(User).filter(User.created_at >= cutoff).count()
+    buckets = []
+    try:
+        rows = db.execute(text("SELECT bucket, hits FROM signup_rate_buckets ORDER BY hits DESC LIMIT 30")).mappings().all()
+        buckets = [{"bucket": r["bucket"], "hits": int(r["hits"] or 0)} for r in rows]
+    except Exception:
+        db.rollback()
+    return JSONResponse({
+        "banned": [_admin_user_row(row) for row in banned_rows],
+        "banned_count": len(banned_rows),
+        "unverified_count": unverified,
+        "recent_signups": recent,
+        "buckets": buckets,
+    })
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {
         "request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION,
+        "site_banner": current_site_banner_message(),
         "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "plus_heavy_cost": PLUS_HEAVY_COST,
         "pilot_price": AGENT_PLAN_CONFIG["pilot"]["price_usd_month"],
@@ -11251,7 +11878,7 @@ async def register(request: Request, email: str = Form(...), password: str = For
         db.commit()
         db.refresh(conv)
         email_sent = await send_verify_email(email_n, tok) if not auto_v and tok else False
-        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
+        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
     except Exception as e:
         db.rollback()
         if "unique" in str(e).lower() or "duplicate" in str(e).lower():
@@ -11277,21 +11904,25 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
         user = db.query(User).filter(User.email == email.strip().lower()).first()
         if not user or not verify_password(password, user.password_hash):
             return JSONResponse({"error": "Wrong email or password"}, status_code=401)
+        if getattr(user, "banned", False):
+            return JSONResponse({"error": "This account is closed."}, status_code=403)
         check_and_enforce_plan_expiration(db, user)
         note_return(db, user)
         conv = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
         if not conv:
             conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
             db.add(conv); db.commit(); db.refresh(conv)
-        return JSONResponse({"token": create_access_token(user.id), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
+        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
     except Exception as e:
         print(f"Login error: {type(e).__name__}", flush=True)
         return JSONResponse({"error": "Could not sign in. Please try again."}, status_code=500)
 
 
 @app.get("/verify-email")
-async def verify_email(token: str, db: Session = Depends(get_db)):
+async def verify_email(token: str = "", done: str = "", db: Session = Depends(get_db)):
     token = (token or "").strip()
+    if (done or "").strip() == "1" and not token:
+        return _verify_html(True, "Your email is verified. You can sign in.")
     if not token or len(token) > 200:
         return _verify_html(False, "That link is invalid or has expired.")
     user = db.query(User).filter(User.verify_token == token).first()
@@ -11299,7 +11930,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         user.email_verified = True
         user.verify_token = None
         db.commit()
-        return _verify_html(True, "Your email is verified. You can sign in.")
+        return RedirectResponse("/verify-email?done=1", status_code=303)
     pending = signup_guard.get_pending_by_token(db, token)
     if not pending or not signup_guard.pending_is_fresh(pending):
         if pending:
@@ -11312,7 +11943,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
         signup_guard.delete_pending_email(db, email_n)
         db.commit()
         if existing.email_verified:
-            return _verify_html(True, "This email is already verified. You can sign in.")
+            return RedirectResponse("/verify-email?done=1", status_code=303)
         return _verify_html(True, "An account for this email already exists. Sign in and resend the verification email.")
     created = User(
         email=email_n,
@@ -11342,7 +11973,7 @@ async def verify_email(token: str, db: Session = Depends(get_db)):
             db.commit()
         except Exception:
             db.rollback()
-    return _verify_html(True, "Your email is verified. You can sign in.")
+    return RedirectResponse("/verify-email?done=1", status_code=303)
 
 
 @app.post("/resend-verification")
@@ -11355,6 +11986,75 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
     tok = secrets.token_urlsafe(32); user.verify_token = tok; db.commit()
     ok = await send_verify_email(user.email, tok)
     return JSONResponse({"status": "sent"} if ok else {"error": "Could not send email"}, status_code=200 if ok else 500)
+
+
+def _reset_page(ok: bool, message: str, token: str = "") -> HTMLResponse:
+    color = "#86efac" if ok else "#fca5a5"
+    title = "Reset password"
+    form = ""
+    if token:
+        form = (
+            "<form method='post' action='/reset-password' style='margin-top:18px;text-align:left'>"
+            f"<input type='hidden' name='token' value='{html.escape(token)}'>"
+            "<label style='display:block;font-size:0.82rem;color:#9a9aa6;margin-bottom:6px'>New password</label>"
+            "<input type='password' name='password' minlength='6' required style='width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:#0c0c10;color:#ececf1'>"
+            "<button type='submit' style='margin-top:14px;width:100%;padding:11px;border:none;border-radius:999px;background:#fff;color:#0a0a0c;font-weight:650;cursor:pointer'>Update password</button>"
+            "</form>"
+        )
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+.card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
+<body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p>{form}<p><a href="/">Back to Daedalus</a></p></div></body></html>"""
+    return HTMLResponse(page)
+
+
+@app.post("/forgot-password")
+async def forgot_password(request: Request, email: str = Form(...), db: Session = Depends(get_db)):
+    ip = signup_guard.client_ip(request.headers, request.client.host if request.client else "")
+    ip_hash = signup_guard.ip_key(ip, SECRET_KEY)
+    email_n = signup_guard.normalize_email(email)
+    email_hash = hashlib.sha256(("reset-mail|" + (email_n or "none")).encode()).hexdigest()[:40]
+    decision = signup_guard.consume_password_reset(db, ip_hash, email_hash)
+    db.commit()
+    if decision.blocked:
+        return JSONResponse({"error": decision.message, "rate_limited": True}, status_code=429)
+    user = db.query(User).filter(User.email == email_n).first() if email_n else None
+    if user and not getattr(user, "banned", False):
+        tok = secrets.token_urlsafe(32)
+        user.reset_token_hash = hash_reset_token(tok)
+        user.reset_token_expires_at = datetime.now(timezone.utc) + RESET_TOKEN_TTL
+        db.commit()
+        await send_reset_email(user.email, tok)
+    return JSONResponse({"status": "ok", "message": RESET_NOTICE})
+
+
+@app.get("/reset-password")
+async def reset_password_page(token: str = ""):
+    token = (token or "").strip()
+    if not token or len(token) > 200:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    return _reset_page(True, "Choose a new password.", token)
+
+
+@app.post("/reset-password")
+async def reset_password_submit(token: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    token = (token or "").strip()
+    if not token or len(token) > 200 or len(password or "") < 6:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    digest = hash_reset_token(token)
+    now = datetime.now(timezone.utc)
+    user = db.query(User).filter(User.reset_token_hash == digest).first()
+    exp = getattr(user, "reset_token_expires_at", None) if user else None
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if not user or not exp or exp < now:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    user.password_hash = hash_password(password)
+    user.reset_token_hash = None
+    user.reset_token_expires_at = None
+    user.session_epoch = user_session_epoch(user) + 1
+    db.commit()
+    return _reset_page(True, "Your password is updated. You can sign in. Other sessions were signed out.")
 
 
 @app.get("/me")
@@ -11826,6 +12526,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     mcp_out = await mcp_run_tool_loop(db, user, mcp_resume, trace_log)
                 else:
                     mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
+                    if mcp_conns:
+                        connect_sync_tool_cache(db, user)
+                        mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
                     mcp_picked = mcp_select_tools(user_text, mcp_conns) if mcp_conns else []
                     if mcp_picked:
                         mcp_state = {"picked": mcp_picked, "model": MODEL_PAID, "round": 0, "results": [], "queued": [], "user_text": user_text, "conv_id": conv.id,
