@@ -4,13 +4,19 @@
 <meta name="daedalus-build" content="{{ build_id }}">
 <meta name="daedalus-version" content="{{ daedalus_version }}">
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#050507" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Daedalus" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <title>Daedalus by AstroVectAI</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=34" />
   <link rel="shortcut icon" href="/favicon.ico?v=34" />
-  <link rel="apple-touch-icon" href="/static/astrovect-logo-128.png" />
-  <meta name="description" content="Daedalus by AstroVectAI: an AI for science, code and live data, with a verified math sandbox, server-run tests and full-screen interactive previews." />
+  <link rel="apple-touch-icon" href="/static/pwa-180.png" />
+  <link rel="preload" as="image" href="/static/astrovect-logo-128.webp" type="image/webp" />
+  <meta name="description" content="Daedalus by AstroVectAI. Orbit math from a sandbox, server-run Python tests, live prices and weather, and full-screen previews in the browser." />
   <style>
     :root {
       --bg: #050507; --surface: #0c0c0f; --elevated: #16161b; --elevated-hover: #1f1f26;
@@ -305,7 +311,7 @@
     @keyframes bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.35; } 40% { transform: scale(1); opacity: 1; } }
 
     #sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 20; }
-    .ans-box { display: inline-block; border: 1.5px solid rgba(167,139,250,0.75); border-radius: 6px; padding: 2px 10px; margin: 2px 0; background: rgba(124,108,255,0.08); font-weight: 600; line-height: 1.6; }
+    .ans-box { display: inline-block; border: 1.5px solid rgba(255,255,255,0.45); border-radius: 4px; padding: 2px 10px; margin: 2px 0; background: rgba(255,255,255,0.04); font-weight: 600; line-height: 1.6; }
     .msg .body sub { font-size: 0.75em; }
     #artifact-modal {
       display: none; position: fixed; inset: 0; z-index: 60; background: #050508;
@@ -449,50 +455,42 @@
       .ld-brand small { display: none; }
     }
     @media (prefers-reduced-motion: reduce) { #ld-canvas { display: none; } }
-    @keyframes ldDrift { 0% { transform: translate3d(-4%,-3%,0) scale(1); } 50% { transform: translate3d(4%,3%,0) scale(1.08); } 100% { transform: translate3d(-4%,-3%,0) scale(1); } }
-    @keyframes ldFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
-    @keyframes ldShine { to { background-position: 200% center; } }
-    #landing { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; scroll-behavior: smooth; }
-    #landing::before { content: ""; position: fixed; inset: -20%; z-index: 0; pointer-events: none; background: radial-gradient(40% 35% at 25% 20%, rgba(124,108,255,0.16), transparent 70%), radial-gradient(35% 30% at 80% 70%, rgba(56,189,248,0.10), transparent 70%), radial-gradient(30% 30% at 60% 10%, rgba(236,72,153,0.07), transparent 70%); animation: ldDrift 26s ease-in-out infinite; }
+    #landing { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; background: #050507; }
     #landing > * { position: relative; z-index: 1; }
     #landing > nav.ld-nav { position: sticky; z-index: 5; }
-    .ld-nav { background: rgba(6,6,10,0.55); backdrop-filter: saturate(160%) blur(18px); -webkit-backdrop-filter: saturate(160%) blur(18px); border-bottom: 1px solid rgba(255,255,255,0.06); }
-    .ld-links a { transition: color .2s; }
-    .ld-btn { transition: transform .2s ease, background .2s, border-color .2s, box-shadow .25s; gap: 8px; }
-    .ld-btn:hover { transform: translateY(-1px); }
-    .ld-btn.solid { background: linear-gradient(180deg,#fff,#e6e6ee); box-shadow: 0 6px 24px -6px rgba(160,150,255,0.55); }
-    .ld-btn.solid:hover { background: #fff; box-shadow: 0 10px 34px -6px rgba(160,150,255,0.8); }
+    .ld-nav { background: rgba(5,5,7,0.92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .ld-links a { color: #9a9aa4; }
+    .ld-btn { gap: 8px; border-radius: 8px; transition: background .15s var(--ease, ease), border-color .15s, color .15s; }
+    .ld-btn:hover { transform: none; }
+    .ld-btn.solid { background: #fff; color: #050507; box-shadow: none; }
+    .ld-btn.solid:hover { background: #e8e8ee; box-shadow: none; }
+    .ld-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .ld-btn svg { width: 16px; height: 16px; }
-    .ld-hero { min-height: 92vh; border-bottom: none; }
-    .ld-hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 160px; background: linear-gradient(180deg, transparent, #000); pointer-events: none; }
-    .ld-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px 6px 8px; border-radius: 999px; font-size: 0.78rem; color: #d6d6e0; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); backdrop-filter: blur(10px); margin-bottom: 22px; }
-    .ld-pill i { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 10px #4ade80; margin-left: 4px; }
-    .ld-hero h1 { font-weight: 800; letter-spacing: -0.04em; }
-    .ld-grad { background: linear-gradient(90deg,#fff 0%,#c4b5fd 30%,#7dd3fc 60%,#fff 100%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; animation: ldShine 8s linear infinite; }
-    .ld-hero picture { position: relative; animation: ldFloat 9s ease-in-out infinite; }
-    .ld-hero picture::before { content: ""; position: absolute; inset: 8%; border-radius: 50%; background: radial-gradient(circle, rgba(140,120,255,0.35), transparent 65%); filter: blur(30px); z-index: -1; }
-    .ld-stats { display: flex; gap: 28px; margin-top: 34px; flex-wrap: wrap; }
-    .ld-stats div { font-size: 0.78rem; color: #8e8e9a; letter-spacing: 0.04em; }
-    .ld-stats b { display: block; font-size: 1.25rem; color: #fff; letter-spacing: -0.01em; }
-    .ld-section { border-bottom: none; }
-    .ld-section h2 { letter-spacing: -0.03em; }
-    .ld-kicker { font-size: 0.74rem; letter-spacing: 0.18em; text-transform: uppercase; color: #a5b4fc; margin-bottom: 12px; font-weight: 600; }
-    .ld-card, .ld-plan, .ld-prompt, .ld-faq details { background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.015)); border: 1px solid rgba(255,255,255,0.09); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); transition: transform .3s cubic-bezier(.2,.7,.2,1), border-color .3s, box-shadow .3s, background .3s; }
-    .ld-card { border-radius: 20px; padding: 26px; position: relative; overflow: hidden; }
-    .ld-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: radial-gradient(400px circle at var(--mx,50%) var(--my,0%), rgba(165,150,255,0.14), transparent 45%); opacity: 0; transition: opacity .3s; pointer-events: none; }
-    .ld-card:hover::after { opacity: 1; }
-    .ld-card:hover, .ld-plan:hover, .ld-prompt:hover { transform: translateY(-4px); border-color: rgba(255,255,255,0.22); box-shadow: 0 20px 50px -20px rgba(120,100,255,0.45); }
-    .ld-hero-logo { -webkit-mask-image: radial-gradient(circle at center, #000 52%, transparent 71%); mask-image: radial-gradient(circle at center, #000 52%, transparent 71%); }
-    .ld-brand img { border-radius: 9px; }
-    .ld-ico { display: inline-flex; width: 42px; height: 42px; border-radius: 12px; align-items: center; justify-content: center; margin-bottom: 16px; background: linear-gradient(135deg, rgba(167,139,250,0.25), rgba(56,189,248,0.15)); border: 1px solid rgba(255,255,255,0.14); color: #fff; }
-    .ld-ico svg { width: 20px; height: 20px; }
-    .ld-plan { border-radius: 22px; }
-    .ld-plan.featured { border-color: rgba(196,181,253,0.6); box-shadow: 0 0 0 1px rgba(196,181,253,0.35) inset, 0 30px 60px -30px rgba(140,120,255,0.6); background: linear-gradient(180deg, rgba(167,139,250,0.14), rgba(255,255,255,0.02)); }
-    .ld-reveal { opacity: 0; transform: translateY(22px); transition: opacity .7s ease, transform .7s cubic-bezier(.2,.7,.2,1); }
+    .ld-hero { min-height: min(78vh, 720px); border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .ld-hero h1 { font-weight: 650; letter-spacing: -0.035em; color: #f4f4f6; }
+    .ld-grad { color: inherit; background: none; -webkit-background-clip: unset; background-clip: unset; animation: none; }
+    .ld-hero picture { position: relative; }
+    .ld-hero-logo { mix-blend-mode: normal; }
+    .ld-stats { display: flex; gap: 0; margin-top: 28px; flex-wrap: wrap; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 18px; }
+    .ld-stats div { font-size: 0.78rem; color: #8e8e98; letter-spacing: 0.02em; padding-right: 28px; line-height: 1.45; }
+    .ld-stats b { display: block; font-size: 0.92rem; color: #f4f4f6; font-weight: 600; letter-spacing: 0; margin-bottom: 2px; }
+    .ld-section { border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .ld-section h2 { letter-spacing: -0.025em; font-weight: 650; }
+    .ld-kicker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: #6e6e78; margin-bottom: 10px; font-weight: 600; }
+    .ld-card, .ld-plan, .ld-prompt, .ld-faq details { background: #0a0a0c; border: 1px solid rgba(255,255,255,0.1); backdrop-filter: none; }
+    .ld-card { border-radius: 4px; padding: 22px 22px 20px; position: relative; overflow: visible; }
+    .ld-card::after { display: none; }
+    .ld-card:hover, .ld-plan:hover, .ld-prompt:hover { transform: none; border-color: rgba(255,255,255,0.22); box-shadow: none; }
+    .ld-brand img { border-radius: 0; }
+    .ld-ico { display: none; }
+    .ld-plan { border-radius: 4px; }
+    .ld-plan.featured { border-color: #fff; box-shadow: none; background: #0a0a0c; }
+    .ld-reveal { opacity: 1; transform: none; }
     .ld-reveal.in { opacity: 1; transform: none; }
-    .ld-footer { border-top: 1px solid rgba(255,255,255,0.06); }
-    @media (max-width: 600px) { .ld-hero { min-height: 0; } .ld-stats { gap: 18px; } .ld-hero h1 { font-size: 2.3rem; } }
-    @media (prefers-reduced-motion: reduce) { #landing::before, .ld-hero picture, .ld-grad { animation: none; } .ld-reveal { opacity: 1; transform: none; transition: none; } }
+    .ld-footer { border-top: 1px solid rgba(255,255,255,0.08); }
+    .ld-pill { display: inline-block; font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: #8e8e98; background: none; border: none; padding: 0; margin-bottom: 16px; backdrop-filter: none; }
+    .ld-pill i { display: none; }
+    @media (max-width: 600px) { .ld-hero { min-height: 0; } .ld-stats { gap: 0; } .ld-hero h1 { font-size: 2.15rem; } .ld-stats div { padding-right: 18px; padding-bottom: 10px; } }
     /* Visual polish layer: spacing scale, type hierarchy, quieter borders. Overrides only; no structural changes. */
     :root {
       --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
@@ -616,7 +614,7 @@
     .um-text { display: flex; justify-content: space-between; gap: 10px; font-size: 0.74rem; color: var(--muted); margin-bottom: 5px; }
     .um-text #um-label { color: #d4d4d8; font-weight: 550; }
     .um-track { height: 4px; border-radius: 999px; background: rgba(255,255,255,0.07); overflow: hidden; }
-    .um-fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, #a78bfa, #7dd3fc); transition: width .35s var(--ease); }
+    .um-fill { height: 100%; width: 0; border-radius: inherit; background: #f4f4f6; transition: width .35s var(--ease); }
     .usage-meter.low .um-fill { background: var(--amber); }
     .usage-meter.empty .um-fill { background: var(--danger); }
     .usage-meter.low #um-label { color: #fde68a; } .usage-meter.empty #um-label { color: #fecaca; }
@@ -624,7 +622,7 @@
     .composer-foot a { color: #8e8e98; margin-left: 10px; text-decoration: none; }
     .composer-foot a:hover { color: var(--text); }
     .limit-notice { max-width: 760px; }
-    .limit-card { text-align: left; max-width: 520px; margin: 0 auto; background: linear-gradient(180deg, rgba(167,139,250,0.10), rgba(15,15,20,0.9)); border: 1px solid rgba(196,181,253,0.32); border-radius: 14px; padding: 16px 18px; }
+    .limit-card { text-align: left; max-width: 520px; margin: 0 auto; background: #0f0f14; border: 1px solid rgba(255,255,255,0.16); border-radius: 14px; padding: 16px 18px; }
     .limit-card strong { display: block; font-size: 0.95rem; color: #fff; }
     .limit-card p { font-size: 0.86rem; color: #d4d4d8; margin: 6px 0 12px; line-height: 1.55; white-space: normal; }
     .limit-upgrade { background: #fff; color: #0a0a0c; border: none; border-radius: 999px; padding: 8px 16px; font-weight: 600; cursor: pointer; font-size: 0.84rem; transition: opacity .15s var(--ease); }
@@ -651,6 +649,57 @@
       #message::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .um-text { font-size: 0.7rem; }
       .composer-foot { font-size: 0.66rem; }
+    }
+    /* Shared controls, states, onboarding, PWA install, stream status. */
+    .btn-primary, #send-btn, .ld-btn.solid, .limit-upgrade, .plan-box button:not(:disabled) {
+      background: #fff; color: #050507;
+    }
+    .btn-primary:hover:not(:disabled), #send-btn:hover:not(:disabled):not(.stop-mode) { background: #e8e8ee; }
+    .btn-primary:disabled, #send-btn:disabled, .ld-btn:disabled, .plan-box button:disabled {
+      opacity: 0.45; cursor: not-allowed;
+    }
+    #status:empty, #status.idle { color: #6e6e78; }
+    .header-right #admin-link { background: transparent; border: 1px solid var(--border-strong); border-radius: 9px; padding: 6px 12px; }
+    #verify-banner, #site-banner { padding: 8px 16px calc(8px + env(safe-area-inset-top, 0px)); }
+    .auth-card { border-radius: 16px; padding: 28px 24px; }
+    .auth-card input, .auth-card .btn-primary { border-radius: 10px; }
+    .welcome-card { border-radius: 16px; padding: 24px; max-width: 440px; }
+    .welcome-card h2 { font-size: 1.15rem; letter-spacing: -0.02em; font-weight: 650; }
+    .ob-dots { display: flex; gap: 6px; margin: 0 0 16px; }
+    .ob-dots i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,0.18); }
+    .ob-dots i.on { background: #fff; }
+    .ob-step[hidden] { display: none !important; }
+    .ob-next, #welcome-start { display: block; width: 100%; text-align: center; margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: none; background: #fff; color: #0a0a0c; cursor: pointer; font: inherit; font-size: 0.88rem; font-weight: 650; }
+    .ob-next:hover, #welcome-start:hover { background: #e8e8ee; }
+    .welcome-try { display: block; width: 100%; text-align: left; margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.12); background: #0c0c10; color: #ececf1; cursor: pointer; font: inherit; font-size: 0.86rem; }
+    .welcome-try:hover { border-color: rgba(255,255,255,0.28); }
+    .typing-status { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 8px 25px; }
+    .typing-status .ts-line { font-size: 0.78rem; color: #9a9aa4; letter-spacing: 0.01em; }
+    .typing-status .ts-line.on { color: #f4f4f6; }
+    .msg.ai.streaming .body { color: #c9c9d1; }
+    .msg.ai.streaming .body::after { content: "▍"; display: inline; animation: caretBlink 1s step-end infinite; color: #fff; }
+    @keyframes caretBlink { 50% { opacity: 0; } }
+    #pwa-install { display: none; position: sticky; bottom: 0; z-index: 6; background: #0a0a0c; border-top: 1px solid rgba(255,255,255,0.1); padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+    #pwa-install.show { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    #pwa-install p { font-size: 0.82rem; color: #c9c9d3; line-height: 1.4; }
+    #pwa-install button { border-radius: 8px; padding: 8px 14px; font-size: 0.8rem; font-weight: 600; cursor: pointer; font-family: inherit; }
+    #pwa-install .pwa-go { background: #fff; color: #050507; border: none; }
+    #pwa-install .pwa-skip { background: transparent; color: #9a9aa4; border: 1px solid rgba(255,255,255,0.14); }
+    @media (max-width: 720px) {
+      #landing { padding-bottom: env(safe-area-inset-bottom); }
+      header { padding-top: max(var(--sp-2), env(safe-area-inset-top)); }
+      .ld-nav .ld-wrap { height: 54px; padding-left: 16px; padding-right: 16px; }
+      .ld-btn { padding: 9px 14px; min-height: 40px; }
+      .ld-hero .ld-cta .ld-btn { width: 100%; }
+      .ld-section { padding: 48px 0; }
+      .auth-card { padding: 24px 18px; border-radius: 14px; }
+      #send-btn, #reset-btn, .icon-btn { min-height: 40px; min-width: 40px; }
+      .typing-status { padding-left: 0; }
+      .msg.ai.streaming .body { min-height: 1.4em; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .msg.ai.streaming .body::after { animation: none; }
+      .msg { animation: none; }
     }
   </style>
 </head>
@@ -682,14 +731,14 @@
       <canvas id="ld-canvas" aria-hidden="true"></canvas>
       <div class="ld-wrap">
         <div>
-          <div class="ld-pill"><i></i>3 models: Daedalus 1.0, 1.1 and 1.2</div>
-          <h1>An AI for <span class="ld-grad">science, code</span> and live data.</h1>
-          <p class="lead">Daedalus works through physics and math, writes and checks code, pulls live crypto prices, weather and web sources, and turns simulations into full-screen interactive previews you can run in the browser.</p>
+          <div class="ld-pill">AstroVectAI</div>
+          <h1>Daedalus</h1>
+          <p class="lead">Ask for an orbit, a proof, a BTC price, or a simulation. Arithmetic is run in a locked Python sandbox. Tests run on the server. Previews open full-screen in the browser.</p>
           <div class="ld-cta">
             <button type="button" class="ld-btn solid" data-auth="register" id="ld-hero-cta"><span>Create a free account</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
             <button type="button" class="ld-btn" data-auth="login">Sign in</button>
           </div>
-          <div class="ld-stats"><div><b>3</b>models</div><div><b>Sandboxed</b>math and tests</div><div><b>Live</b>web, crypto, weather</div></div>
+          <div class="ld-stats"><div><b>1.0 on Free</b>fast replies, live prices and weather</div><div><b>1.1 on Plus</b>sandbox math and server-run tests</div><div><b>1.2 on Premium</b>checks the draft, then repairs what fails</div></div>
         </div>
         <picture><source srcset="/static/astrovect-logo-512.webp" type="image/webp" /><img class="ld-hero-logo" src="/static/astrovect-logo-512.png" alt="AstroVectAI galaxy mark" width="512" height="512" /></picture>
       </div>
@@ -697,16 +746,16 @@
 
     <section class="ld-section" id="ld-features">
       <div class="ld-wrap">
-        <div class="ld-kicker">Capabilities</div>
-        <h2>What Daedalus actually does</h2>
-        <p class="ld-sub">Every capability below is part of the live product today.</p>
+        <div class="ld-kicker">On the product today</div>
+        <h2>What it does</h2>
+        <p class="ld-sub">These are the live tools, not a roadmap.</p>
         <div class="ld-grid">
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg></span><h3>Three models</h3><p>Daedalus 1.0 is the fast everyday model on every plan. Daedalus 1.1 is the reasoning model for math, proofs and coding on Plus. Daedalus 1.2, included with Premium, plans hard problems first, checks its draft against everything you asked, verifies math and code, and repairs what it gets wrong. Simple messages stay fast.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h2M14 11h2M8 15h2M14 15h2M8 19h8"/></svg></span><h3>Verified math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a small calculation script and runs it in a locked-down Python sandbox. The final numbers come from that run, not from mental arithmetic.</p><span class="ld-tag">Plus and Premium</span></div>
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><h3>Live data</h3><p>Live crypto prices, stock quotes, current weather, launch and space news, and web search with cited sources. Links in answers come only from sources Daedalus actually fetched.</p><span class="ld-tag">All plans</span></div>
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></svg></span><h3>Code with server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></span><h3>Full-screen live previews</h3><p>HTML answers come with a Run Live Preview button that opens the result full-screen. Canvas simulations get zoom and pan controls, and Three.js scenes load automatically. Python code blocks can run right in your browser.</p><span class="ld-tag">All plans</span></div>
-          <div class="ld-card"><span class="ld-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg></span><h3>Files and images</h3><p>Upload screenshots, photos, code files or a .zip of a project (up to 20 MB). Daedalus Vision describes images and checks them against web sources, and code files get reviewed and debugged.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>1.0, 1.1 and 1.2</h3><p>Daedalus 1.0 is the fast model on every plan. 1.1 is on Plus: a checklist and a review pass for math, proofs and code. 1.2 is on Premium: it checks the draft against everything you asked, verifies math and code, and repairs what fails.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
+          <div class="ld-card"><h3>Math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a short script and runs it in a locked-down Python sandbox. The numbers in the reply come from that run.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>Live data</h3><p>Crypto from public exchanges, stocks from Yahoo Finance, weather from Open-Meteo, launch news, and web search. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>Live previews</h3><p>HTML answers get a Run Live Preview button that opens full-screen. Canvas simulations include zoom and pan. Three.js scenes load in the same frame. Python blocks can run in the browser.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Files and images</h3><p>Upload a screenshot, photo, code file or a .zip (up to 20 MB). Vision describes images against fetched sources. Code files are reviewed in chat.</p><span class="ld-tag">Plus and Premium</span></div>
         </div>
       </div>
     </section>
@@ -714,7 +763,7 @@
     <section class="ld-section" id="ld-examples">
       <div class="ld-wrap">
         <div class="ld-kicker">Examples</div>
-        <h2>Try a prompt</h2>
+        <h2>Start from a real prompt</h2>
         <p class="ld-sub">Pick one and it will be waiting in your chat as soon as you sign in.</p>
         <div class="ld-prompts">
           <button type="button" class="ld-prompt" data-prompt="Calculate the orbital velocity and orbital period of a satellite at 400 km altitude, and also what is the current BTC price?"><b>Math and live data</b>Orbital velocity and period at 400 km, plus the current BTC price.</button>
@@ -730,8 +779,8 @@
     <section class="ld-section" id="ld-pricing">
       <div class="ld-wrap">
         <div class="ld-kicker">Pricing</div>
-        <h2>Pricing</h2>
-        <p class="ld-sub">Start free. Upgrade with Cash App for 30 days at a time. Premium is the top public paid plan.</p>
+        <h2>Free, Plus, Premium</h2>
+        <p class="ld-sub">Pay in Cash App for 30 days at a time. Premium is the top public paid plan.</p>
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
@@ -765,6 +814,13 @@
     <footer class="ld-footer">
       <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
+    <div id="pwa-install" role="region" aria-label="Install Daedalus">
+      <p>Install Daedalus on this phone. It opens as its own app, without the browser chrome.</p>
+      <div>
+        <button type="button" class="pwa-skip" id="pwa-skip">Not now</button>
+        <button type="button" class="pwa-go" id="pwa-go">Install</button>
+      </div>
+    </div>
   </div>
   <div id="auth-screen">
     <div class="auth-card">
@@ -883,7 +939,7 @@
     <div class="plans-card">
       <div id="plans-upsell-banner"></div>
       <h2>Upgrade Your Plan</h2>
-      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">30-day access · Instant automated upgrades via Cash App.</p>
+      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">30-day access. Send the amount on Cash App with the code in the note.</p>
       <div class="plans-grid">
         <div class="plan-box">
           <div>
@@ -891,7 +947,7 @@
             <div class="price">$0</div>
             <ul>
               <li>• {{ free_daily_limit }} messages per day</li>
-              <li>• Daedalus 1.0 (Fast everyday AI)</li>
+              <li>• Daedalus 1.0</li>
               <li>• Basic live web search</li>
               <li>• Live news, stocks, crypto & weather</li>
               <li>• Shorter, simple answers</li>
@@ -919,7 +975,7 @@
             <div class="price" id="premium-price-label">$8/mo</div>
             <ul>
               <li>• Unlimited messages</li>
-              <li>• Daedalus 1.2 (Max Deep-Thinking Mode)</li>
+              <li>• Daedalus 1.2 (checks the draft, verifies math, repairs failures)</li>
               <li>• Checks its code and math, and repairs what the checks catch</li>
               <li>• Deep research across the live web & science</li>
               <li>• Run Python & preview websites live in chat</li>
@@ -948,14 +1004,25 @@
 
   <div id="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
     <div class="welcome-card">
-      <h2 id="welcome-title">Welcome to Daedalus</h2>
-      <p>Daedalus is an AI for science, code, and live data. It works through physics and math, checks code, and can look up live prices and weather.</p>
-      <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days, with no message cap, and includes Daedalus 1.2. Upgrades are Cash App only, from Plans.</p>
-      <p>Try one of these, or start with your own question:</p>
-      <button type="button" class="welcome-try" data-prompt="Calculate the orbital velocity and orbital period of a satellite at 400 km altitude.">Orbital velocity at 400 km</button>
-      <button type="button" class="welcome-try" data-prompt="What is the current Bitcoin price?">Current Bitcoin price</button>
-      <button type="button" class="welcome-try" data-prompt="Prove that the integral from 0 to infinity of sin(x)/x dx equals pi/2.">A short proof</button>
-      <button type="button" id="welcome-start">Start chatting</button>
+      <div class="ob-dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
+      <div class="ob-step" data-step="0">
+        <h2 id="welcome-title">Welcome to Daedalus</h2>
+        <p>Daedalus is the AstroVectAI assistant for orbits, proofs, code, and live prices. Arithmetic is run in a sandbox. Python tests run on the server. Previews open full-screen.</p>
+        <button type="button" class="ob-next" id="ob-next-1">Next</button>
+      </div>
+      <div class="ob-step" data-step="1" hidden>
+        <h2>Three plans</h2>
+        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days, with no message cap, and includes Daedalus 1.2. Upgrades are Cash App only, from Plans.</p>
+        <button type="button" class="ob-next" id="ob-next-2">Next</button>
+      </div>
+      <div class="ob-step" data-step="2" hidden>
+        <h2>Try a prompt</h2>
+        <p>Pick one, or start with your own question:</p>
+        <button type="button" class="welcome-try" data-prompt="Calculate the orbital velocity and orbital period of a satellite at 400 km altitude.">Orbital velocity at 400 km</button>
+        <button type="button" class="welcome-try" data-prompt="What is the current Bitcoin price?">Current Bitcoin price</button>
+        <button type="button" class="welcome-try" data-prompt="Prove that the integral from 0 to infinity of sin(x)/x dx equals pi/2.">A short proof</button>
+        <button type="button" id="welcome-start">Start chatting</button>
+      </div>
     </div>
   </div>
 
@@ -1712,10 +1779,16 @@ window.previewHtmlArtifact = function(btn) {
     }
     function showAuth() { showLanding(); }
     let welcomeSeen = true;
+    function setOnboardStep(n) {
+      const modal = document.getElementById("welcome-modal");
+      if (!modal) return;
+      modal.querySelectorAll(".ob-step").forEach((el) => { el.hidden = Number(el.dataset.step) !== n; });
+      modal.querySelectorAll(".ob-dots i").forEach((dot, i) => dot.classList.toggle("on", i === n));
+    }
     function maybeShowWelcome() {
       if (welcomeSeen) return;
       const modal = document.getElementById("welcome-modal");
-      if (modal) modal.classList.add("open");
+      if (modal) { setOnboardStep(0); modal.classList.add("open"); }
     }
     async function dismissWelcome(promptText) {
       welcomeSeen = true;
@@ -1727,10 +1800,17 @@ window.previewHtmlArtifact = function(btn) {
     document.querySelectorAll(".welcome-try").forEach((btn) => btn.addEventListener("click", () => dismissWelcome(btn.dataset.prompt || "")));
     const welcomeStart = document.getElementById("welcome-start");
     if (welcomeStart) welcomeStart.addEventListener("click", () => dismissWelcome(""));
+    const obNext1 = document.getElementById("ob-next-1");
+    const obNext2 = document.getElementById("ob-next-2");
+    if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
+    if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
     function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; maybeShowWelcome(); }
     function setStatus(text, color) {
-      statusEl.textContent = text; statusEl.style.color = color || "var(--green)";
-      const hint = document.querySelector("#typing .typing em");
+      const idle = !text || text === "Ready";
+      statusEl.textContent = idle ? "" : text;
+      statusEl.classList.toggle("idle", idle);
+      statusEl.style.color = idle ? "" : (color || "var(--green)");
+      const hint = document.querySelector("#typing .typing em, #typing .ts-line.on");
       if (hint && text && text !== "Ready") hint.textContent = text;
     }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
@@ -1896,8 +1976,8 @@ window.previewHtmlArtifact = function(btn) {
       const wrap = document.createElement("div");
       wrap.className = "starter-grid"; wrap.id = "starter-grid";
       const hero = document.createElement("div"); hero.className = "empty-hero"; hero.id = "empty-hero";
-      const h = document.createElement("h1"); h.textContent = "What are we building today?";
-      const sub = document.createElement("p"); sub.textContent = "Physics, math, code and live data, checked and run for you.";
+      const h = document.createElement("h1"); h.textContent = "Ask Daedalus";
+      const sub = document.createElement("p"); sub.textContent = "Orbits, proofs, code, live prices. Numbers from a sandbox. Tests on the server.";
       hero.appendChild(h); hero.appendChild(sub); chatEl.appendChild(hero);
       const cards = [
         {
@@ -1996,10 +2076,34 @@ window.previewHtmlArtifact = function(btn) {
 
     function showTyping() {
       const div = document.createElement("div"); div.className = "msg ai"; div.id = "typing";
-      div.innerHTML = '<div class="role">Daedalus</div><div class="typing" aria-live="polite"><span></span><span></span><span></span><em>Working…</em></div>';
+      div.innerHTML = '<div class="role">Daedalus</div><div class="typing-status" aria-live="polite"><div class="ts-line on">Thinking…</div></div><div class="typing"><span></span><span></span><span></span></div>';
       chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
+    function applyStreamPartial(text) {
+      if (!text) return;
+      let box = document.getElementById("stream-msg");
+      const typing = document.getElementById("typing");
+      if (!box) {
+        if (typing) typing.id = "stream-msg";
+        box = document.getElementById("stream-msg") || document.createElement("div");
+        if (!box.id) { box.className = "msg ai"; box.id = "stream-msg"; box.innerHTML = '<div class="role">Daedalus</div><div class="body"></div>'; chatEl.appendChild(box); }
+        box.classList.add("streaming");
+        const dots = box.querySelector(".typing");
+        if (dots) dots.remove();
+        if (!box.querySelector(".body")) {
+          const body = document.createElement("div"); body.className = "body"; box.appendChild(body);
+        }
+      }
+      const body = box.querySelector(".body");
+      if (body) body.textContent = text;
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+    function finishStream() {
+      const box = document.getElementById("stream-msg");
+      if (box) box.remove();
+      hideTyping();
+    }
     function autoResize() { msgInput.style.height = "auto"; msgInput.style.height = Math.min(msgInput.scrollHeight, 130) + "px"; }
     function clearPreview() {
       selectedFile = null; fileInput.value = ""; preview.style.display = "none";
@@ -2328,10 +2432,11 @@ window.previewHtmlArtifact = function(btn) {
           const r = await fetch("/chat/status?conversation_id=" + currentConvId, { headers: authHeaders() });
           if (!r.ok) return;
           const d = await r.json();
+          if (d && d.partial) applyStreamPartial(d.partial);
           if (d && d.status) { sawBusyStatus = true; setStatus(d.status, "var(--amber)"); }
           else if (sawBusyStatus) setStatus("Thinking…", "var(--amber)");
         } catch (e) {}
-      }, 300);
+      }, 220);
     }
     function friendlyError(err) {
       const text = typeof err === "string" ? err.trim() : "";
@@ -2472,7 +2577,7 @@ window.previewHtmlArtifact = function(btn) {
       if (activeAbortCtrl || computerRun) {
         if (activeAbortCtrl) activeAbortCtrl.abort();
         if (computerRun && desktopBridge()) desktopBridge().stop();
-        hideTyping();
+        finishStream();
         setGeneratingState(false);
         return;
       }
@@ -2497,7 +2602,7 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
-        hideTyping();
+        finishStream();
         if (!data) addMessage("system", "Daedalus is busy right now, please try again in a minute.");
         else if (sentConvId === currentConvId && !chatEl.querySelector(".msg.user")) { await loadHistory(); }
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
@@ -2518,7 +2623,7 @@ window.previewHtmlArtifact = function(btn) {
           if (t && t.textContent === "New chat") t.textContent = data.title;
         }
       } catch (err) {
-        hideTyping();
+        finishStream();
         if (err.name !== "AbortError") addMessage("system", "The request didn't finish. Please try again.");
       }
       setGeneratingState(false); msgInput.focus();
@@ -2543,7 +2648,7 @@ window.previewHtmlArtifact = function(btn) {
         const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
-        hideTyping(); refreshUsage();
+        finishStream(); refreshUsage();
         if (!data) addMessage("system", "The server couldn't read that file. Please try again.");
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
         else if (data.error) addMessage("system", friendlyError(typeof data.error === "string" ? data.error : ""));
@@ -2551,7 +2656,7 @@ window.previewHtmlArtifact = function(btn) {
         else addMessage("ai", data.reply, data.trace, true);
         refreshConversations();
       } catch (err) {
-        hideTyping();
+        finishStream();
         if (err.name !== "AbortError") addMessage("system", "The server couldn't read that file. Please try again.");
       }
       setGeneratingState(false); msgInput.focus();
@@ -2602,41 +2707,52 @@ window.previewHtmlArtifact = function(btn) {
     let ldAnimId = null;
     function startLandingCanvas() {
       const cv = document.getElementById("ld-canvas");
-      if (!cv || ldAnimId || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      if (!cv || ldAnimId) return;
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const mobile = (window.innerWidth || 0) < 720;
       const ctx = cv.getContext("2d");
-      const stars = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.2 + 0.2, p: Math.random() * 6.28 }));
+      if (!ctx) return;
+      const stars = Array.from({ length: mobile ? 28 : 72 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.1 + 0.2, p: Math.random() * 6.28 }));
       const bodies = [0.16, 0.25, 0.35, 0.47].map((rad, i) => ({ rad, a: i * 1.7, w: 0.5 / Math.pow(rad * 10, 1.5) }));
       let last = performance.now();
-      function frame(now) {
-        const dt = Math.min((now - last) / 1000, 0.05); last = now;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      function paint(dt) {
+        const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.25 : 2);
         const w = cv.clientWidth, h = cv.clientHeight;
+        if (!w || !h) return;
         if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
         for (const s of stars) {
-          s.p += dt * 1.4;
-          ctx.globalAlpha = 0.35 + 0.35 * Math.sin(s.p);
+          s.p += dt * 1.1;
+          ctx.globalAlpha = 0.28 + 0.28 * Math.sin(s.p);
           ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, 6.2832); ctx.fill();
         }
         ctx.globalAlpha = 1;
         const cx = w > 900 ? w * 0.72 : w * 0.5, cy = h * 0.5, scale = Math.min(w, h) * 0.95;
         ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.42);
-        ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(255,255,255,0.12)"; ctx.lineWidth = 1;
         for (const b of bodies) { ctx.beginPath(); ctx.arc(0, 0, b.rad * scale, 0, 6.2832); ctx.stroke(); }
         ctx.restore();
         for (const b of bodies) {
           b.a += b.w * dt;
           const x = cx + Math.cos(b.a) * b.rad * scale, y = cy + Math.sin(b.a) * b.rad * scale * 0.42;
-          ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.beginPath(); ctx.arc(x, y, 2.4, 0, 6.2832); ctx.fill();
+          ctx.fillStyle = "rgba(255,255,255,0.9)"; ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 6.2832); ctx.fill();
         }
+      }
+      if (reduce || mobile) { paint(0); return; }
+      function frame(now) {
+        const dt = Math.min((now - last) / 1000, 0.05); last = now;
+        paint(dt);
         ldAnimId = landingEl.classList.contains("open") ? requestAnimationFrame(frame) : null;
       }
       ldAnimId = requestAnimationFrame(frame);
     }
     function showLanding() {
       authScreen.style.display = "none"; chatScreen.style.display = "none";
-      landingEl.classList.add("open"); startLandingCanvas();
+      landingEl.classList.add("open");
+      const start = function () { startLandingCanvas(); };
+      if (window.requestIdleCallback) requestIdleCallback(start, { timeout: 450 });
+      else setTimeout(start, 0);
     }
     function openAuthFromLanding(mode) {
       landingEl.classList.remove("open");
@@ -2667,14 +2783,39 @@ window.previewHtmlArtifact = function(btn) {
       b.addEventListener("click", function() { sessionStorage.setItem("daed_prefill", b.dataset.prompt); if (ldSignedIn) enterAppFromLanding(); else openAuthFromLanding("register"); });
     });
     (function initLandingMotion() {
-      const els = landingEl.querySelectorAll(".ld-section h2, .ld-section .ld-sub, .ld-kicker, .ld-card, .ld-prompt, .ld-plan, .ld-faq details");
-      els.forEach(function(el, i) { el.classList.add("ld-reveal"); el.style.transitionDelay = ((i % 3) * 80) + "ms"; });
-      if (!("IntersectionObserver" in window)) { els.forEach(function(el) { el.classList.add("in"); }); return; }
-      const io = new IntersectionObserver(function(entries) { entries.forEach(function(en) { if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); } }); }, { root: landingEl, threshold: 0.12 });
-      els.forEach(function(el) { io.observe(el); });
-      landingEl.querySelectorAll(".ld-card").forEach(function(c) { c.addEventListener("pointermove", function(e) { const r = c.getBoundingClientRect(); c.style.setProperty("--mx", (e.clientX - r.left) + "px"); c.style.setProperty("--my", (e.clientY - r.top) + "px"); }); });
+      landingEl.querySelectorAll(".ld-reveal").forEach(function(el) { el.classList.add("in"); });
     })();
     document.getElementById("auth-back").addEventListener("click", showLanding);
+    (function initPwa() {
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(function () {});
+        });
+      }
+      let deferredPrompt = null;
+      const bar = document.getElementById("pwa-install");
+      const go = document.getElementById("pwa-go");
+      const skip = document.getElementById("pwa-skip");
+      function dismissed() {
+        try { return localStorage.getItem("daedalus_pwa_skip") === "1"; } catch (e) { return false; }
+      }
+      window.addEventListener("beforeinstallprompt", function (e) {
+        e.preventDefault();
+        deferredPrompt = e;
+        if (bar && !dismissed() && !window.matchMedia("(display-mode: standalone)").matches) bar.classList.add("show");
+      });
+      if (go) go.addEventListener("click", async function () {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        try { await deferredPrompt.userChoice; } catch (e) {}
+        deferredPrompt = null;
+        if (bar) bar.classList.remove("show");
+      });
+      if (skip) skip.addEventListener("click", function () {
+        if (bar) bar.classList.remove("show");
+        try { localStorage.setItem("daedalus_pwa_skip", "1"); } catch (e) {}
+      });
+    })();
     function applyLandingPrefill() {
       const p = sessionStorage.getItem("daed_prefill");
       if (p) { sessionStorage.removeItem("daed_prefill"); msgInput.value = p; msgInput.dispatchEvent(new Event("input")); msgInput.focus(); }
@@ -3112,7 +3253,7 @@ window.previewHtmlArtifact = function(btn) {
           try {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
-            const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); hideTyping();
+            const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
             else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
             else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
