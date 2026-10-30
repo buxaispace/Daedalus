@@ -71,6 +71,11 @@ def main_check():
     check("self-improve admin", "/admin/improve" in src)
     check("first-month uniqueness copy", "once per account and once per Cash App handle" in page)
     check("self-check is recorded", "Self-check passed" in src or "self_check" in src)
+    add_src = page[page.find("function addMessage"):page.find("function showTyping")]
+    check("chat does not render route or provider chips", "trace-pill" not in page and "trace-hud" not in page and "traceItems.map" not in add_src)
+    check("chat shows one muted model label", 'class="model-label"' in add_src and ".model-label" in page and "#8a8a93" in page)
+    check("model label is not a green check chip", "✓ " not in add_src and "#a7f3d0" not in page[page.find(".model-label"):page.find(".model-label") + 220])
+    check("chat still receives traces from the server", "data.trace" in page and "data.model" in page and "displayModelName" in page)
     checks = run4.cheap_self_checks()
     failed = [n for n, ok, d in checks if not ok]
     check("cheap self-check suite", not failed, str(failed))
