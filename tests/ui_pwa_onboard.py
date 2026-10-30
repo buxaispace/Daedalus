@@ -43,6 +43,17 @@ def main_check():
     check("client reads streamed partials", "d.partial" in page and "applyStreamPartial" in page)
     check("status poll still hits /chat/status", "/chat/status?conversation_id=" in page)
     check("phone status rule stays", "#status { display: block; flex: 1 0 100%;" in page)
+    poll = page[page.find("function startStatusPoll"):page.find("function friendlyError")]
+    check("empty live status does not keep thinking", "sawBusyStatus" not in poll and 'setStatus("Thinking…"' not in poll)
+    check("stale status polls are ignored", "statusPollGen" in poll and "gen !== statusPollGen" in poll)
+    check("thinking status is grey not yellow", "var(--amber)" not in poll)
+    hist = page[page.find("async function loadHistory"):page.find("function attachSelectedFile")]
+    check("switching chats clears thinking", "generatingConvId !== currentConvId" in hist and 'setStatus("Ready")' in hist)
+    gen = page[page.find("function setGeneratingState"):page.find("let computerRun")]
+    check("finished turns stop the status poll", "stopStatusPoll()" in gen and 'setStatus("Ready")' in gen)
+    st_css = page[page.find("    #status {"):page.find("    #status {") + 90]
+    check("header status color is muted grey", "#8a8a93" in st_css and "var(--green)" not in st_css and "var(--amber)" not in st_css)
+    check("chat finally clears live status", 'chat_status_set(conversation_id, "")' in src)
     check("groq helper streams tokens", "def _groq_complete" in src and "chat_partial_set" in src)
     check("chat publishes searching and thinking", 'chat_status_set(conv.id, "Searching…")' in src and 'chat_status_set(conv.id, "Thinking…")' in src)
     check("chat publishes running tests", 'chat_status_set(conv.id, "Running tests…")' in src)
@@ -79,6 +90,8 @@ def main_check():
         check("status steps and partials are readable", live.get("status") == "Searching…" and live.get("partial") == "The orbital period is", str(live)[:240])
         main.chat_status_set(conv_id, "")
         main.chat_partial_set(conv_id, "")
+        idle = client.get("/chat/status", params={"conversation_id": conv_id}, headers=headers).json()
+        check("cleared thinking is empty so the client can idle", idle.get("status") == "" and idle.get("partial") == "", str(idle)[:240])
 
         class _Msg:
             content = "hello"

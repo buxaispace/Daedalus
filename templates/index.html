@@ -144,7 +144,7 @@
     .model-tab-btn.locked:hover { opacity: 0.9; color: var(--amber); }
 
     .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    #status { font-size: 0.73rem; color: var(--green); font-weight: 500; }
+    #status { font-size: 0.73rem; color: #8a8a93; font-weight: 500; }
     #edit-name-btn {
       background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 0.79rem;
       cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px;
@@ -2087,7 +2087,7 @@ window.previewHtmlArtifact = function(btn) {
       const idle = !text || text === "Ready";
       statusEl.textContent = idle ? "" : text;
       statusEl.classList.toggle("idle", idle);
-      statusEl.style.color = idle ? "" : (color || "var(--green)");
+      statusEl.style.color = idle ? "" : (color || "");
       const hint = document.querySelector("#typing .typing em, #typing .ts-line.on");
       if (hint && text && text !== "Ready") hint.textContent = text;
     }
@@ -2443,7 +2443,7 @@ window.previewHtmlArtifact = function(btn) {
         line.appendChild(document.createTextNode(row.text || ""));
         host.appendChild(line);
       });
-      if (status) setStatus(status, "var(--amber)");
+      if (status) setStatus(status);
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
     function applyStreamPartial(text) {
@@ -2879,6 +2879,10 @@ window.previewHtmlArtifact = function(btn) {
     }
 
     async function loadHistory() {
+      if (generatingConvId !== currentConvId) {
+        stopStatusPoll();
+        setStatus("Ready");
+      }
       chatEl.innerHTML = "";
       if (currentConvId && !knownConvIds.has(currentConvId)) await refreshConversations();
       if (!currentConvId || emptyConvIds.has(currentConvId)) { renderStarterCards(); return; }
@@ -2914,20 +2918,26 @@ window.previewHtmlArtifact = function(btn) {
       preview.style.display = "flex";
     }
 
-    let statusPoll = null, sawBusyStatus = false;
-    function stopStatusPoll() { if (statusPoll) { clearInterval(statusPoll); statusPoll = null; } }
+    let statusPoll = null, statusPollGen = 0, generatingConvId = null;
+    function stopStatusPoll() {
+      statusPollGen += 1;
+      if (statusPoll) { clearInterval(statusPoll); statusPoll = null; }
+    }
     function startStatusPoll() {
-      stopStatusPoll(); sawBusyStatus = false;
+      stopStatusPoll();
       if (!currentConvId) return;
+      const gen = statusPollGen;
+      const convId = currentConvId;
       statusPoll = setInterval(async () => {
+        if (gen !== statusPollGen || convId !== currentConvId) return;
         try {
-          const r = await fetch("/chat/status?conversation_id=" + currentConvId, { headers: authHeaders() });
+          const r = await fetch("/chat/status?conversation_id=" + convId, { headers: authHeaders() });
+          if (gen !== statusPollGen || convId !== currentConvId) return;
           if (!r.ok) return;
           const d = await r.json();
           if (d && d.partial) applyStreamPartial(d.partial);
           if (d && d.steps && d.steps.length) renderAgentSteps(d.steps, d.status);
-          if (d && d.status) { sawBusyStatus = true; setStatus(d.status, "var(--amber)"); }
-          else if (sawBusyStatus) setStatus("Thinking…", "var(--amber)");
+          if (d && d.status) setStatus(d.status);
         } catch (e) {}
       }, 220);
     }
@@ -2944,14 +2954,16 @@ window.previewHtmlArtifact = function(btn) {
     }
     function setGeneratingState(isGenerating) {
       if (isGenerating) {
+        generatingConvId = currentConvId;
         sendBtn.textContent = "Stop ■";
         sendBtn.classList.add("stop-mode");
       } else {
         activeAbortCtrl = null;
+        generatingConvId = null;
         stopStatusPoll();
         sendBtn.textContent = "Send ↑";
         sendBtn.classList.remove("stop-mode");
-        setStatus("Ready", "var(--green)");
+        setStatus("Ready");
       }
     }
 
@@ -3084,7 +3096,7 @@ window.previewHtmlArtifact = function(btn) {
       emptyConvIds.delete(currentConvId);
       const sentConvId = currentConvId, activeItem = convList.querySelector(".conv-item.active .title-text");
       if (activeItem && activeItem.textContent === "New chat") activeItem.textContent = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim().slice(0, 48) || "New chat";
-      setStatus("Thinking…", "var(--amber)"); showTyping();
+      setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
       startStatusPoll();
@@ -3135,7 +3147,7 @@ window.previewHtmlArtifact = function(btn) {
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
-      setStatus("Analyzing…", "var(--amber)"); showTyping();
+      setStatus("Analyzing…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
       try {
@@ -3159,7 +3171,7 @@ window.previewHtmlArtifact = function(btn) {
     async function sendChatForm(form) {
       if (desktopBridge()) form.append("desktop_app", "1");
       const sentConvId = currentConvId;
-      setStatus("Thinking…", "var(--amber)"); showTyping();
+      setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
       startStatusPoll();
@@ -3983,16 +3995,19 @@ window.previewHtmlArtifact = function(btn) {
         async function decide(ok) {
           yes.disabled = no.disabled = true;
           acts.replaceWith(el("div", "app-state", ok ? "Approved" : "Denied"));
-          setStatus("Thinking…", "var(--amber)"); showTyping();
+          setStatus("Thinking…"); showTyping();
+          activeAbortCtrl = new AbortController();
+          setGeneratingState(true);
+          startStatusPoll();
           try {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
-            const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form }); const data = await res.json(); finishStream();
+            const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
             else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
             else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true, "", { model: data.model }); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
           } catch (e) { hideTyping(); addMessage("system", "Network error: " + e.message); }
-          setStatus("Ready", "var(--green)");
+          setGeneratingState(false);
         }
         yes.onclick = function () { decide(true); }; no.onclick = function () { decide(false); };
         acts.appendChild(yes); acts.appendChild(no); card.appendChild(acts); last.appendChild(card);
