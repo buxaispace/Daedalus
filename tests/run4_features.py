@@ -58,6 +58,13 @@ def main_check():
     check("landing keeps Plus $4", "$4<span>/mo</span>" in page)
     check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
     check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
+    check("dev panel is a bounded sheet", 'class="sheet-card dev-sheet"' in page and "dev-sheet-body" in page and 'id="dev-title"' in page)
+    sheet_css = page[page.find("#dev-modal .dev-sheet"):page.find("#dev-modal .dev-sheet") + 500]
+    body_css = page[page.find("#dev-modal .dev-sheet-body"):page.find("#dev-modal .dev-sheet-body") + 280]
+    check("dev sheet max-height is viewport relative", "max-height: min(86dvh" in sheet_css and "overflow: hidden" in sheet_css)
+    check("dev sheet body scrolls internally", "overflow-y: auto" in body_css and "overflow-x: hidden" in body_css)
+    check("dev launch fields keep ids", 'id="dev-launch-provider"' in page and 'id="dev-launch-repo"' in page and 'id="dev-launch-prompt"' in page and 'id="dev-launch"' in page and 'id="dev-close"' in page)
+    check("dev provider cards have tidy actions", "provider-head" in page and "provider-actions" in page and "provider-status" in page)
     check("routines UI", 'id="routines-modal"' in page and 'id="routine-add"' in page)
     check("live agent steps UI", 'id="agent-steps"' in page and "renderAgentSteps" in page)
     check("self-improve admin", "/admin/improve" in src)

@@ -807,6 +807,52 @@
     #invite-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; word-break: break-all; }
     .temp-banner { display: none; max-width: 760px; margin: 0 auto 8px; font-size: 0.78rem; color: #fde68a; }
     .temp-banner.show { display: block; }
+    #dev-modal { overflow: hidden; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+    #dev-modal .dev-sheet {
+      max-width: min(560px, 100%); width: 100%; max-height: min(86dvh, calc(100dvh - 24px));
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 0;
+    }
+    #dev-modal .dev-sheet-head { flex: none; padding: 18px 20px 12px; border-bottom: 1px solid var(--border); }
+    #dev-modal .dev-sheet-head h2 { margin: 0; font-size: 1.12rem; }
+    #dev-modal .dev-sheet-head p { margin: 8px 0 0; }
+    #dev-modal .dev-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 20px 8px; }
+    #dev-modal .dev-section { margin: 0 0 18px; min-width: 0; }
+    #dev-modal .dev-section:last-child { margin-bottom: 4px; }
+    #dev-modal .dev-section > h3 {
+      font-size: 0.72rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--muted); margin: 0 0 10px;
+    }
+    #dev-modal .dev-field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; min-width: 0; }
+    #dev-modal .dev-field label { font-size: 0.76rem; color: var(--muted); font-weight: 550; }
+    #dev-modal #dev-launch-provider, #dev-modal #dev-launch-repo, #dev-modal #dev-launch-prompt {
+      width: 100%; max-width: 100%; margin: 0; box-sizing: border-box;
+      padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+      background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.86rem;
+    }
+    #dev-modal #dev-launch-prompt { min-height: 72px; max-height: 140px; resize: vertical; }
+    #dev-modal .dev-sheet .sheet-actions {
+      flex: none; margin: 0; padding: 12px 20px 16px; border-top: 1px solid var(--border);
+    }
+    #dev-modal .provider-row { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; min-width: 0; }
+    #dev-modal .provider-row:last-child { margin-bottom: 0; }
+    #dev-modal .provider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    #dev-modal .provider-row h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    #dev-modal .provider-row p { margin: 0; overflow-wrap: anywhere; }
+    #dev-modal .provider-status {
+      flex: none; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em;
+      padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted);
+    }
+    #dev-modal .provider-status.on { color: var(--green); border-color: rgba(52,211,153,0.28); background: rgba(52,211,153,0.08); }
+    #dev-modal .provider-actions, #dev-modal .dev-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    #dev-modal .provider-actions button, #dev-modal .dev-confirm-actions button {
+      border-radius: 9px; padding: 8px 12px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    }
+    @media (max-width: 640px) {
+      #dev-modal { padding: 0; align-items: flex-end; }
+      #dev-modal .dev-sheet {
+        max-width: none; max-height: min(92dvh, 100%); border-radius: 16px 16px 0 0;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1198,16 +1244,34 @@
       </div>
     </div>
   </div>
-  <div id="dev-modal">
-    <div class="sheet-card" style="max-width:560px">
-      <h2>Coding providers</h2>
-      <p>Connect your own keys. Keys are stored encrypted. Launches work on a GitHub repo you own, sit behind a confirm card, and open a pull request — never a merge.</p>
-      <div id="dev-providers"></div>
-      <h3 style="font-size:0.95rem;margin-top:16px">Launch a coding agent</h3>
-      <select id="dev-launch-provider" style="width:100%;margin:6px 0;padding:8px 10px;border-radius:8px;background:#0c0c10;color:#ececf1;border:1px solid var(--border);font:inherit"></select>
-      <input id="dev-launch-repo" placeholder="https://github.com/you/your-repo" />
-      <textarea id="dev-launch-prompt" rows="3" placeholder="What should it change? It will open a pull request."></textarea>
-      <div id="dev-confirm-slot"></div>
+  <div id="dev-modal" role="dialog" aria-modal="true" aria-labelledby="dev-title">
+    <div class="sheet-card dev-sheet">
+      <div class="dev-sheet-head">
+        <h2 id="dev-title">Coding providers</h2>
+        <p>Connect your own keys. Keys are stored encrypted. Launches work on a GitHub repo you own, sit behind a confirm card, and open a pull request — never a merge.</p>
+      </div>
+      <div class="dev-sheet-body">
+        <section class="dev-section">
+          <h3>Providers</h3>
+          <div id="dev-providers"></div>
+        </section>
+        <section class="dev-section">
+          <h3>Launch a coding agent</h3>
+          <div class="dev-field">
+            <label for="dev-launch-provider">Provider</label>
+            <select id="dev-launch-provider"></select>
+          </div>
+          <div class="dev-field">
+            <label for="dev-launch-repo">Repository</label>
+            <input id="dev-launch-repo" placeholder="https://github.com/you/your-repo" />
+          </div>
+          <div class="dev-field">
+            <label for="dev-launch-prompt">Prompt</label>
+            <textarea id="dev-launch-prompt" rows="3" placeholder="What should it change? It will open a pull request."></textarea>
+          </div>
+          <div id="dev-confirm-slot"></div>
+        </section>
+      </div>
       <div class="sheet-actions">
         <button type="button" class="sheet-go" id="dev-launch">Request launch</button>
         <button type="button" class="sheet-ghost" id="dev-close">Close</button>
@@ -3250,14 +3314,23 @@ window.previewHtmlArtifact = function(btn) {
       if (sel) sel.innerHTML = "";
       (d.providers || []).forEach(function (p) {
         const box = document.createElement("div"); box.className = "provider-row";
-        const h = document.createElement("h3"); h.textContent = p.name + (p.connected ? " · connected" : "");
+        const head = document.createElement("div"); head.className = "provider-head";
+        const h = document.createElement("h3"); h.textContent = p.name;
+        head.appendChild(h);
+        const status = document.createElement("span");
+        status.className = "provider-status" + (p.connected ? " on" : "");
+        status.textContent = p.connected ? "Connected" : (p.enabled ? "Not connected" : "Unavailable");
+        head.appendChild(status);
         const desc = document.createElement("p"); desc.textContent = p.hint || "";
-        box.appendChild(h); box.appendChild(desc);
+        box.appendChild(head); box.appendChild(desc);
         if (!p.enabled) {
           const off = document.createElement("div"); off.className = "off"; off.textContent = "Disabled until this API is confirmed.";
           box.appendChild(off);
         } else {
-          const key = document.createElement("input"); key.type = "password"; key.placeholder = p.needs === "github_token" ? "GitHub token" : "API key";
+          const key = document.createElement("input"); key.type = "password";
+          key.placeholder = p.needs === "github_token" ? "GitHub token" : "API key";
+          key.setAttribute("aria-label", p.name + (p.needs === "github_token" ? " GitHub token" : " API key"));
+          const actions = document.createElement("div"); actions.className = "provider-actions";
           const save = document.createElement("button"); save.type = "button"; save.className = "sheet-go"; save.textContent = p.connected ? "Replace key" : "Connect";
           save.onclick = async function () {
             const f = new FormData(); f.append("key", key.value); f.append("label", p.name);
@@ -3266,16 +3339,17 @@ window.previewHtmlArtifact = function(btn) {
             if (!res.ok) { alert(body.error || "Could not save that key."); return; }
             loadDevProviders();
           };
-          box.appendChild(key); box.appendChild(save);
+          actions.appendChild(save);
           if (p.connected) {
             const drop = document.createElement("button"); drop.type = "button"; drop.className = "sheet-ghost"; drop.textContent = "Disconnect";
             drop.onclick = async function () {
               await fetch("/dev/providers/" + p.slug + "/delete", { method: "POST", headers: authHeaders() });
               loadDevProviders();
             };
-            box.appendChild(drop);
+            actions.appendChild(drop);
             if (sel) { const o = document.createElement("option"); o.value = p.slug; o.textContent = p.name; sel.appendChild(o); }
           }
+          box.appendChild(key); box.appendChild(actions);
         }
         host.appendChild(box);
       });
@@ -3311,7 +3385,8 @@ window.previewHtmlArtifact = function(btn) {
         await fetch("/dev/confirm", { method: "POST", headers: authHeaders(), body: cf });
         slot.textContent = "Cancelled.";
       };
-      card.appendChild(yes); card.appendChild(no); slot.appendChild(card);
+      const actions = document.createElement("div"); actions.className = "dev-confirm-actions";
+      actions.appendChild(yes); actions.appendChild(no); card.appendChild(actions); slot.appendChild(card);
     });
     sendBtn.addEventListener("click", sendText);
     resetBtn.addEventListener("click", async () => {
