@@ -155,6 +155,24 @@ async def favicon_ico():
 async def landing_redirect():
     return Response(status_code=307, headers={"Location": "/"})
 
+
+@app.api_route("/manifest.webmanifest", methods=["GET", "HEAD"], include_in_schema=False)
+async def web_manifest():
+    path = os.path.join("static", "manifest.webmanifest")
+    with open(path, "rb") as fh:
+        return Response(content=fh.read(), media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+async def service_worker():
+    path = os.path.join("static", "sw.js")
+    with open(path, "rb") as fh:
+        return Response(
+            content=fh.read(),
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
+
 API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
 API_KEY_3 = os.getenv("GROQ_API_KEY_3", "").strip()
@@ -328,7 +346,9 @@ STILL_WORKING_STATUS = "still working…"
 EMPTY_REPLY_MESSAGE = "I couldn't complete that reply. Please try again."
 _TECHNICAL_ERROR = re.compile(r"traceback|exception|sqlalchemy|openai|openrouter|httpx|api[_ ]?key|stack|line \d|https?://|\{|\[", re.IGNORECASE)
 _CHAT_STATUS: Dict[int, str] = {}
+_CHAT_PARTIAL: Dict[int, str] = {}
 _CHAT_STATUS_LOCK = threading.Lock()
+STREAM_CONV: "contextvars.ContextVar[int]" = contextvars.ContextVar("stream_conv", default=0)
 
 
 class DaedalusBusy(RuntimeError):
@@ -346,6 +366,19 @@ def chat_status_set(conv_id: int, text: str) -> None:
 def chat_status_get(conv_id: int) -> str:
     with _CHAT_STATUS_LOCK:
         return _CHAT_STATUS.get(int(conv_id), "")
+
+
+def chat_partial_set(conv_id: int, text: str) -> None:
+    with _CHAT_STATUS_LOCK:
+        if text:
+            _CHAT_PARTIAL[int(conv_id)] = text[-12000:]
+        else:
+            _CHAT_PARTIAL.pop(int(conv_id), None)
+
+
+def chat_partial_get(conv_id: int) -> str:
+    with _CHAT_STATUS_LOCK:
+        return _CHAT_PARTIAL.get(int(conv_id), "")
 
 
 def friendly_client_error(text: str, fallback: str) -> str:
@@ -2536,6 +2569,40 @@ def _messages_include_image(messages: List[dict]) -> bool:
     return False
 
 
+def _groq_complete(g_client, **kwargs) -> Tuple[str, str]:
+    """One Groq completion. When STREAM_CONV is set, tokens are written to /chat/status as they arrive."""
+    conv_id = STREAM_CONV.get()
+    if not conv_id:
+        comp = g_client.chat.completions.create(**kwargs)
+        return (comp.choices[0].message.content or ""), getattr(comp.choices[0], "finish_reason", "") or ""
+    kwargs = dict(kwargs)
+    kwargs["stream"] = True
+    parts: List[str] = []
+    finish = ""
+    try:
+        stream = g_client.chat.completions.create(**kwargs)
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            ch = choices[0]
+            delta = getattr(ch, "delta", None)
+            piece = getattr(delta, "content", None) if delta is not None else None
+            if piece:
+                parts.append(piece)
+                chat_partial_set(conv_id, "".join(parts))
+            reason = getattr(ch, "finish_reason", None)
+            if reason:
+                finish = reason
+        return "".join(parts), finish
+    except Exception:
+        if parts:
+            return "".join(parts), finish or "stop"
+        kwargs.pop("stream", None)
+        comp = g_client.chat.completions.create(**kwargs)
+        return (comp.choices[0].message.content or ""), getattr(comp.choices[0], "finish_reason", "") or ""
+
+
 def _call_llm_cascade(
     model: str, messages: List[dict], temperature: float = 0.2, max_tokens: int = 8000,
     vision_mode: bool = False, reasoning_effort: Optional[str] = None, strict: bool = False,
@@ -2600,19 +2667,12 @@ def _call_llm_cascade(
         for idx in _next_key_order(target_model):
             g_client = groq_clients[idx]
             try:
-                comp = g_client.chat.completions.create(
-                    model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
-                )
-                out = comp.choices[0].message.content or ""
+                out, finish = _groq_complete(g_client, model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
                 downgrade = {"high": "medium", "medium": "low"}
                 while not out.strip() and (extra.get("extra_body") or {}).get("reasoning_effort") in downgrade:
                     # Reasoning consumed the whole output budget; retry with less deliberation so the user gets an answer.
                     extra = {"extra_body": {"reasoning_effort": downgrade[extra["extra_body"]["reasoning_effort"]]}}
-                    comp = g_client.chat.completions.create(
-                        model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra
-                    )
-                    out = comp.choices[0].message.content or ""
-                finish = getattr(comp.choices[0], "finish_reason", "")
+                    out, finish = _groq_complete(g_client, model=target_model, messages=messages, temperature=temperature, max_tokens=cap, **extra)
                 t_cont = time.monotonic()
                 rounds = 0
                 while should_continue_cut_off(finish, time.monotonic() - t_cont, rounds):
@@ -12344,7 +12404,7 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
 @app.get("/chat/status")
 async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_user_conversation(db, user, conversation_id)
-    return {"status": chat_status_get(conversation_id)}
+    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id)}
 
 
 @app.post("/chat")
@@ -12377,6 +12437,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
+    STREAM_CONV.set(conversation_id)
+    chat_status_set(conversation_id, "Thinking…")
     try:
         db.refresh(user)
         conv = get_user_conversation(db, user, conversation_id)
@@ -12454,6 +12516,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         t_pre = time.monotonic()
         named_repos = named_hub_repo_ids(user_text)
         resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+        if should_run_rag or resource_q or (not everyday):
+            chat_status_set(conv.id, "Searching…")
+        elif route_math_sandbox(user_text, user_plan):
+            chat_status_set(conv.id, "Checking math…")
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
@@ -12657,6 +12723,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         if should_run_rag:
             stage_times["rag"] = round(time.monotonic() - t_rag, 2)
+        chat_status_set(conv.id, "Thinking…")
         is_first_turn = sum(1 for m in messages if m.get("role") in ("user", "assistant")) <= 1
         review_pol = review_policy(user_plan, is_owner(user))
         if version in ("sol", "astra"):
@@ -12852,6 +12919,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append("Auto-Heal Compiler Pass")
             if stem_mode:
                 has_reply_code = bool(re.search(r"```(?:python|py|python3)\b", raw, flags=re.IGNORECASE))
+                chat_status_set(conv.id, "Running tests…")
                 test_run = user_code_run if (user_code_run is not None and not has_reply_code) else await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
                 timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
                 keep_failure = wants_run and (user_code_run is not None or "deliberate" in lowered_text or "on purpose" in lowered_text)
@@ -13018,6 +13086,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         log_user_facing_error("/chat", type(e).__name__, normalize_model_slug(model) if model else None)
         usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered a temporary issue processing that request. Please try again."}, status_code=500)
+    finally:
+        STREAM_CONV.set(0)
+        chat_partial_set(conversation_id, "")
+        chat_status_set(conversation_id, "")
 
 
 PDF_UPLOAD_ERRORS = {
