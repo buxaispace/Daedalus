@@ -92,8 +92,10 @@ def main_check():
         check("stale unverified spam is removed with its extra rows", removed >= 1 and "oldspam@gmail.com" not in emails and usage_left == 0 and mcp_left == 0)
         check("paid and owner accounts are kept", "paid@gmail.com" in emails and "buxsoftware@gmail.com" in emails)
         legacy_page = client.get("/verify-email", params={"token": "legacy-token"})
+        legacy_again = client.get("/verify-email", params={"done": "1"})
         legacy_login = client.post("/login", data={"email": "legacy@gmail.com", "password": "secret12"})
         check("older verification links still work", legacy_page.status_code == 200 and legacy_login.status_code == 200 and legacy_login.json().get("email_verified") is True)
+        check("verify page still works after refresh", legacy_again.status_code == 200 and "verified" in legacy_again.text.lower())
 
         flood_ip = {"X-Forwarded-For": "203.0.113.50"}
         statuses = []

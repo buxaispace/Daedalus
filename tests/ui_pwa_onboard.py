@@ -1,0 +1,105 @@
+"""Landing copy, PWA shell, 3-step onboarding, and streamed chat status."""
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+fd, _DB_PATH = tempfile.mkstemp(suffix=".db")
+os.close(fd)
+os.environ["DATABASE_URL"] = "sqlite:///" + _DB_PATH
+os.environ["SECRET_KEY"] = "test-secret-key-for-ui-pwa"
+os.environ.pop("RESEND_API_KEY", None)
+os.environ.pop("TURNSTILE_SITE_KEY", None)
+os.environ.pop("TURNSTILE_SECRET_KEY", None)
+os.environ["SIGNUP_GLOBAL_PER_10MIN"] = "100"
+os.environ["SIGNUP_GLOBAL_PER_HOUR"] = "100"
+os.environ["SIGNUP_IP_PER_10MIN"] = "20"
+
+import main
+from fastapi.testclient import TestClient
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        raise SystemExit("FAIL " + name + (": " + detail if detail else ""))
+    print("PASS " + name)
+
+
+def main_check():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    page = open(os.path.join(root, "templates", "index.html"), encoding="utf-8").read()
+    src = open(os.path.join(root, "main.py"), encoding="utf-8").read()
+
+    check("landing has no gradient-blob overlay", "rgba(124,108,255,0.16)" not in page and "ldShine" not in page)
+    check("landing has no floating-logo animation", "ldFloat" not in page and "ldDrift" not in page)
+    check("hero copy is specific", "locked Python sandbox" in page and "Ask for an orbit" in page)
+    check("feature cards have no icon boxes in markup", 'class="ld-ico"' not in page)
+    check("welcome is three steps", 'data-step="0"' in page and 'data-step="1"' in page and 'data-step="2"' in page and 'id="ob-next-1"' in page)
+    check("welcome modal id stays", 'id="welcome-modal"' in page and 'id="welcome-start"' in page)
+    check("PWA manifest is linked", 'rel="manifest" href="/manifest.webmanifest"' in page)
+    check("service worker is registered", 'navigator.serviceWorker.register("/sw.js"' in page)
+    check("viewport-fit for notches", "viewport-fit=cover" in page)
+    check("client reads streamed partials", "d.partial" in page and "applyStreamPartial" in page)
+    check("status poll still hits /chat/status", "/chat/status?conversation_id=" in page)
+    check("phone status rule stays", "#status { display: block; flex: 1 0 100%;" in page)
+    check("groq helper streams tokens", "def _groq_complete" in src and "chat_partial_set" in src)
+    check("chat publishes searching and thinking", 'chat_status_set(conv.id, "Searching…")' in src and 'chat_status_set(conv.id, "Thinking…")' in src)
+    check("chat publishes running tests", 'chat_status_set(conv.id, "Running tests…")' in src)
+    check("early access is still gone", "early access" not in page.lower())
+    check("cash app and report a problem stay", "Cash App" in page and "Report a problem" in page)
+    check("plus plans copy stays", "Daedalus 1.0 and Daedalus 1.1 reasoning" in page)
+
+    with TestClient(main.app) as client:
+        home = client.get("/")
+        check("home still renders", home.status_code == 200 and "Daedalus" in home.text and 'id="welcome-modal"' in home.text)
+        man = client.get("/manifest.webmanifest")
+        check("manifest is served", man.status_code == 200 and man.json().get("short_name") == "Daedalus" and man.json().get("display") == "standalone")
+        icons = man.json().get("icons") or []
+        check("manifest has 192 and 512 icons", any("192" in (i.get("sizes") or "") for i in icons) and any("512" in (i.get("sizes") or "") for i in icons))
+        sw = client.get("/sw.js")
+        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v1" in sw.text and "Service-Worker-Allowed" in sw.headers)
+        icon192 = client.get("/static/pwa-192.png")
+        icon512 = client.get("/static/pwa-512.png")
+        check("pwa icons exist", icon192.status_code == 200 and icon192.content[:8] == b"\x89PNG\r\n\x1a\n" and icon512.status_code == 200)
+
+        created = client.post("/register", data={"email": "pwa@gmail.com", "password": "secret12", "display_name": "Pwa", "agreed": "yes"}, headers={"X-Forwarded-For": "203.0.113.88"})
+        body = created.json()
+        check("signup still starts unseen", created.status_code == 200 and body.get("welcome_seen") is False, str(body)[:240])
+        token = body["token"]
+        headers = {"Authorization": "Bearer " + token}
+        conv = client.post("/conversations", headers=headers)
+        check("conversation is created", conv.status_code == 200 and conv.json().get("id"), str(conv.status_code) + " " + conv.text[:200])
+        conv_id = int(conv.json()["id"])
+        st = client.get("/chat/status", params={"conversation_id": conv_id}, headers=headers)
+        check("status payload includes partial", st.status_code == 200 and "status" in st.json() and "partial" in st.json(), str(st.json())[:240])
+        main.chat_status_set(conv_id, "Searching…")
+        main.chat_partial_set(conv_id, "The orbital period is")
+        live = client.get("/chat/status", params={"conversation_id": conv_id}, headers=headers).json()
+        check("status steps and partials are readable", live.get("status") == "Searching…" and live.get("partial") == "The orbital period is", str(live)[:240])
+        main.chat_status_set(conv_id, "")
+        main.chat_partial_set(conv_id, "")
+
+        class _Msg:
+            content = "hello"
+        class _Choice:
+            message = _Msg()
+            finish_reason = "stop"
+        class _Comp:
+            choices = [_Choice()]
+        class _Completions:
+            @staticmethod
+            def create(**_k):
+                return _Comp()
+        class _Chat:
+            completions = _Completions()
+        class _Client:
+            chat = _Chat()
+        out, finish = main._groq_complete(_Client())
+        check("non-stream groq helper returns text", out == "hello" and finish == "stop")
+
+    print("ui_pwa_onboard tests passed")
+
+
+if __name__ == "__main__":
+    main_check()
