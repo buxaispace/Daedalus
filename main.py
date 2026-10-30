@@ -221,6 +221,7 @@ EMAIL_IMAP_HOST = os.getenv("EMAIL_IMAP_HOST", "imap.gmail.com").strip()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 30
 SUBSCRIPTION_DAYS = 30
+REFERRAL_PLUS_DAYS = 7
 
 groq_clients: List[Groq] = []
 for k in [API_KEY, API_KEY_2, API_KEY_3, API_KEY_4, API_KEY_5]:
@@ -534,9 +535,13 @@ SUPPORTED_CODE_EXTENSIONS = {
     ".kt", ".swift", ".rb", ".php", ".luau", ".lua", ".sql", ".sh", ".bash",
     ".ps1", ".bat", ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".env",
     ".md", ".txt", ".csv", ".tsv", ".r", ".jl", ".m", ".pl", ".dart", ".zig",
-    ".wgsl", ".glsl", ".hlsl", ".dockerfile", ".makefile", ".gradle", ".vue", ".svelte"
+    ".wgsl", ".glsl", ".hlsl", ".dockerfile", ".makefile", ".gradle", ".vue", ".svelte",
+    ".tex", ".latex", ".rst", ".org", ".bib", ".ipynb", ".proto", ".graphql",
+    ".tf", ".nix", ".cmake", ".log", ".cfg", ".conf", ".properties", ".svg",
+    ".rtf", ".adoc", ".sass", ".less",
 }
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+OFFICE_TEXT_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".ico", ".heic"}
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
@@ -3769,6 +3774,9 @@ class User(Base):
     session_epoch = Column(Integer, default=0)
     reset_token_hash = Column(String(64), nullable=True, index=True)
     reset_token_expires_at = Column(DateTime, nullable=True)
+    memory_enabled = Column(Boolean, default=False)
+    referral_code = Column(String(16), unique=True, index=True, nullable=True)
+    referred_by_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3779,6 +3787,9 @@ class Conversation(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     title = Column(String(200), nullable=False, default="New chat")
     chat_memory = Column(Text, nullable=True)
+    pinned = Column(Boolean, default=False)
+    folder = Column(String(80), nullable=True)
+    temporary = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     user = relationship("User", back_populates="conversations")
@@ -3793,6 +3804,26 @@ class Message(Base):
     content = Column(Text, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversation = relationship("Conversation", back_populates="messages")
+
+
+class ChatShare(Base):
+    __tablename__ = "chat_shares"
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    token = Column(String(64), unique=True, index=True, nullable=False)
+    revoked = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class MessageFeedback(Base):
+    __tablename__ = "message_feedback"
+    __table_args__ = (UniqueConstraint("message_id", "user_id", name="uq_feedback_message_user"),)
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(Integer, ForeignKey("messages.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    rating = Column(String(8), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 # ---------------------------------------------------------------------------
@@ -4136,7 +4167,13 @@ def on_startup():
                 ("users", "session_epoch", "INTEGER"),
                 ("users", "reset_token_hash", "VARCHAR(64)"),
                 ("users", "reset_token_expires_at", "TIMESTAMP"),
+                ("users", "memory_enabled", "BOOLEAN"),
+                ("users", "referral_code", "VARCHAR(16)"),
+                ("users", "referred_by_id", "INTEGER"),
                 ("conversations", "chat_memory", "TEXT"),
+                ("conversations", "pinned", "BOOLEAN"),
+                ("conversations", "folder", "VARCHAR(80)"),
+                ("conversations", "temporary", "BOOLEAN"),
             ]
             for tbl, col, ctype in migrations:
                 try:
@@ -4148,6 +4185,9 @@ def on_startup():
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_ip_hash ON users (signup_ip_hash)",
                 "CREATE INDEX IF NOT EXISTS ix_users_signup_device_hash ON users (signup_device_hash)",
                 "CREATE INDEX IF NOT EXISTS ix_users_reset_token_hash ON users (reset_token_hash)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_referral_code ON users (referral_code)",
+                "CREATE INDEX IF NOT EXISTS ix_users_referred_by_id ON users (referred_by_id)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_shares_token ON chat_shares (token)",
             ):
                 try:
                     conn.execute(text(stmt))
@@ -5488,12 +5528,22 @@ def extract_clean_display_name(raw_name: Optional[str]) -> Optional[str]:
     return name[:100] if name else None
 
 
+def memory_is_on(user: Optional["User"]) -> bool:
+    return bool(user and getattr(user, "memory_enabled", False))
+
+
+def conversation_is_temporary(conv: Optional["Conversation"]) -> bool:
+    return bool(conv and getattr(conv, "temporary", False))
+
+
 def user_and_chat_context_block(user: User, conv: Conversation) -> str:
     parts = []
     clean_name = extract_clean_display_name(user.display_name)
     if clean_name:
         parts.append(f"User display name: '{clean_name}' (mention only if asked).")
-    if user.memory and user.memory.strip():
+    if conversation_is_temporary(conv):
+        return " ".join(parts)
+    if memory_is_on(user) and user.memory and user.memory.strip():
         parts.append(f"User notes: {user.memory.strip()}")
     if conv.chat_memory and conv.chat_memory.strip():
         parts.append(f"Session state: {conv.chat_memory.strip()}")
@@ -7770,6 +7820,195 @@ def extract_memory_notes_fast(user_text: str) -> Tuple[Optional[str], Optional[s
     return u_note, c_note
 
 
+def conversation_public(c: "Conversation") -> dict:
+    return {
+        "id": c.id,
+        "title": c.title,
+        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        "pinned": bool(getattr(c, "pinned", False)),
+        "folder": (getattr(c, "folder", None) or "") or None,
+        "temporary": bool(getattr(c, "temporary", False)),
+    }
+
+
+def allocate_referral_code(db: Session, user: User) -> str:
+    existing = (getattr(user, "referral_code", None) or "").strip()
+    if existing:
+        return existing
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(24):
+        code = "DAED" + "".join(secrets.choice(alphabet) for _ in range(6))
+        taken = db.query(User.id).filter(User.referral_code == code).first()
+        if taken:
+            continue
+        user.referral_code = code
+        db.commit()
+        return code
+    user.referral_code = "DAED" + secrets.token_hex(3).upper()
+    db.commit()
+    return user.referral_code
+
+
+def grant_plus_days(db: Session, user: User, days: int) -> None:
+    """Add Plus time. Free accounts become Plus. Paid plans with an expiry get extra days."""
+    now = datetime.now(timezone.utc)
+    plan = (user.plan or "free").lower()
+    exp = user.plan_expires_at
+    if exp is not None and getattr(exp, "tzinfo", None) is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if plan not in _SUBSCRIPTION_PLANS:
+        user.plan = "plus"
+        user.plan_expires_at = now + timedelta(days=max(1, int(days)))
+    elif exp is not None:
+        base = exp if exp > now else now
+        user.plan_expires_at = base + timedelta(days=max(1, int(days)))
+    db.commit()
+
+
+def apply_referral(db: Session, user: User, code: Optional[str]) -> bool:
+    raw = (code or "").strip().upper()
+    if not raw or getattr(user, "referred_by_id", None):
+        return False
+    sponsor = db.query(User).filter(User.referral_code == raw).first()
+    if not sponsor or sponsor.id == user.id:
+        return False
+    user.referred_by_id = sponsor.id
+    db.commit()
+    grant_plus_days(db, user, REFERRAL_PLUS_DAYS)
+    grant_plus_days(db, sponsor, REFERRAL_PLUS_DAYS)
+    return True
+
+
+def _pdf_escape(text: str) -> str:
+    return (text or "").replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def conversation_markdown(title: str, messages: List["Message"]) -> str:
+    lines = ["# " + (title or "Chat"), ""]
+    for m in messages:
+        role = "You" if m.role == "user" else "Daedalus"
+        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else (m.content or ""))
+        lines.append("## " + role)
+        lines.append("")
+        lines.append((body or "").strip() or "(empty)")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def conversation_pdf_bytes(title: str, messages: List["Message"]) -> bytes:
+    """Minimal single-font PDF so chat export needs no extra package."""
+    raw = conversation_markdown(title, messages)
+    safe = raw.encode("latin-1", "replace").decode("latin-1")
+    width, height, margin, leading = 612, 792, 50, 14
+    max_chars = 92
+    wrapped: List[str] = []
+    for line in safe.splitlines() or [""]:
+        if not line:
+            wrapped.append("")
+            continue
+        while len(line) > max_chars:
+            cut = line.rfind(" ", 0, max_chars)
+            if cut < 20:
+                cut = max_chars
+            wrapped.append(line[:cut])
+            line = line[cut:].lstrip()
+        wrapped.append(line)
+    usable = max(1, int((height - 2 * margin) / leading))
+    pages = [wrapped[i:i + usable] for i in range(0, max(1, len(wrapped)), usable)] or [[""]]
+    bodies: List[bytes] = []
+    content_ids: List[int] = []
+    page_ids: List[int] = []
+    for page in pages:
+        cmds = ["BT", "/F1 11 Tf", f"{leading} TL", f"{margin} {height - margin} Td"]
+        for i, line in enumerate(page):
+            if i:
+                cmds.append("T*")
+            cmds.append(f"({_pdf_escape(line)}) Tj")
+        cmds.append("ET")
+        stream = "\n".join(cmds).encode("latin-1", "replace")
+        content_ids.append(len(bodies) + 1)
+        bodies.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+        page_ids.append(len(bodies) + 1)
+        bodies.append(b"")
+    font_id = len(bodies) + 1
+    bodies.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    pages_id = len(bodies) + 1
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    bodies.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode())
+    catalog_id = len(bodies) + 1
+    bodies.append(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode())
+    for i, pid in enumerate(page_ids):
+        bodies[pid - 1] = (
+            f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width} {height}] "
+            f"/Contents {content_ids[i]} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>"
+        ).encode()
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for i, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out.extend(f"{i} 0 obj\n".encode())
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref = len(out)
+    out.extend(f"xref\n0 {len(bodies) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(f"trailer << /Size {len(bodies) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    return bytes(out)
+
+
+def _office_plain_text(filename: str, content: bytes) -> Optional[str]:
+    ext = os.path.splitext((filename or "").lower())[1]
+    try:
+        if ext == ".ipynb":
+            data = json.loads(content.decode("utf-8", errors="replace"))
+            bits = []
+            for cell in (data.get("cells") or [])[:80]:
+                src = cell.get("source") or ""
+                if isinstance(src, list):
+                    src = "".join(src)
+                bits.append(str(src))
+            return "\n\n".join(bits)[:40000] if bits else None
+        if ext == ".rtf":
+            text = content.decode("utf-8", errors="replace")
+            text = re.sub(r"\\'[0-9a-fA-F]{2}", " ", text)
+            text = re.sub(r"\\[a-zA-Z]+-?\d* ?", " ", text)
+            text = re.sub(r"[{}]", " ", text)
+            return re.sub(r"\s+", " ", text).strip()[:40000] or None
+        if ext not in OFFICE_TEXT_EXTENSIONS:
+            return None
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            names = zf.namelist()
+            targets = []
+            if ext == ".docx":
+                targets = ["word/document.xml"]
+            elif ext == ".xlsx":
+                targets = [n for n in names if n.startswith("xl/sharedStrings") or n.startswith("xl/worksheets/")]
+            elif ext == ".pptx":
+                targets = [n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")]
+            else:
+                targets = [n for n in names if n.endswith("content.xml")]
+            chunks = []
+            for name in targets[:30]:
+                try:
+                    xml = zf.read(name)
+                except KeyError:
+                    continue
+                root = ET.fromstring(xml)
+                texts = []
+                for node in root.iter():
+                    if node.text and node.tag.split("}")[-1] in {"t", "a", "p"}:
+                        texts.append(node.text)
+                    elif node.text and node.tag.endswith("}t"):
+                        texts.append(node.text)
+                chunks.append(" ".join(t for t in texts if t))
+            blob = "\n".join(c for c in chunks if c).strip()
+            return blob[:40000] if blob else None
+    except Exception:
+        return None
+
+
 def parse_birthday(value: Optional[str]) -> Optional[date]:
     if not value or not str(value).strip():
         return None
@@ -7890,6 +8129,10 @@ def user_public(user: User) -> dict:
         "welcome_seen": bool(getattr(user, "welcome_seen", False)),
         "pending_checkout": pending_checkout_public(user),
         "site_banner": current_site_banner_message(),
+        "memory_enabled": memory_is_on(user),
+        "memory": (user.memory or "") if memory_is_on(user) or (user.memory or "") else "",
+        "referral_code": getattr(user, "referral_code", None) or "",
+        "referral_plus_days": REFERRAL_PLUS_DAYS,
     }
 
 
@@ -11057,7 +11300,7 @@ th {{ color: var(--text); font-weight: 650; }}
 {script}
 </body></html>"""
 
-_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact")]
+_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
 
 
 def _mailto() -> str:
@@ -11254,6 +11497,62 @@ async def contact_submit(request: Request, email: str = Form(""), body: str = Fo
     return JSONResponse({"ok": True})
 
 
+def _public_status_payload() -> Dict[str, Any]:
+    database = "not_configured"
+    ok = True
+    if engine is not None:
+        try:
+            _database_ping()
+            database = "ok"
+        except Exception:
+            ok = False
+            database = "error"
+    return {"status": "ok" if ok else "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": database}
+
+
+@app.get("/status", response_class=HTMLResponse)
+async def public_status_page():
+    try:
+        info = _public_status_payload()
+    except Exception:
+        info = {"status": "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "error"}
+    ok = info.get("status") == "ok"
+    label = "All systems operational" if ok else "Degraded"
+    color = "#34d399" if ok else "#f87171"
+    body = (
+        f'<p class="lead"><span style="color:{color};font-weight:700">{label}</span></p>'
+        '<div class="card"><table><tr><th>Component</th><th>Status</th></tr>'
+        f'<tr><td>App</td><td>{"Operational" if ok else "Down"}</td></tr>'
+        f'<tr><td>Database</td><td>{html.escape(str(info.get("database") or ""))}</td></tr>'
+        f'<tr><td>Version</td><td>{html.escape(str(info.get("version") or ""))}</td></tr>'
+        f'<tr><td>Build</td><td>{html.escape(str(info.get("build") or "—"))}</td></tr></table>'
+        '<p>Automated monitors use <a href="/health">/health</a>. This page is public and does not need an account.</p></div>'
+    )
+    return _render_legal("/status", "Status", body)
+
+
+@app.get("/s/{token}", response_class=HTMLResponse)
+async def public_shared_chat(token: str, db: Session = Depends(get_db)):
+    tok = (token or "").strip()
+    if not tok or len(tok) > 80:
+        raise HTTPException(status_code=404, detail="Not found")
+    share = db.query(ChatShare).filter(ChatShare.token == tok).first()
+    if not share or share.revoked:
+        raise HTTPException(status_code=404, detail="Not found")
+    conv = db.query(Conversation).filter(Conversation.id == share.conversation_id).first()
+    if not conv or conversation_is_temporary(conv):
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(200).all()
+    parts = []
+    for m in rows:
+        role = "You" if m.role == "user" else "Daedalus"
+        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else (m.content or ""))
+        parts.append(f'<div class="card"><h2>{html.escape(role)}</h2><p style="white-space:pre-wrap">{html.escape(body)}</p></div>')
+    inner = "".join(parts) or '<p class="lead">This chat is empty.</p>'
+    note = '<p class="lead">Read-only shared copy. The owner can revoke this link at any time.</p>'
+    return _render_legal("/s/" + tok, conv.title or "Shared chat", note + inner)
+
+
 @app.post("/dev/inject-render")
 async def dev_inject_render(conversation_id: int = Form(...), html_src: str = Form(...), user: User = Depends(get_current_user)):
     if os.getenv("DAEDALUS_RENDER_TEST_INJECT", "") != "1":
@@ -11429,6 +11728,7 @@ _ADMIN_NAV = (
     ("/admin/usage", "Usage & cost"),
     ("/admin/announcements", "Announcements"),
     ("/admin/abuse", "Abuse watch"),
+    ("/admin/feedback", "Feedback"),
 )
 _ADMIN_PLANS = ("free", "plus", "premium", "pilot", "commander")
 _ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "pilot": 29, "commander": 99}
@@ -11803,6 +12103,48 @@ async def admin_abuse_data(user: User = Depends(get_current_user), db: Session =
     })
 
 
+@app.get("/admin/feedback", response_class=HTMLResponse)
+async def admin_feedback_page():
+    markup = '<table hidden id="table"><thead><tr><th>When</th><th>User</th><th>Vote</th><th>Reply</th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/feedback/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = (res.d.feedback || []).length + " votes";
+      var body = document.querySelector("#table tbody");
+      (res.d.feedback || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        [row.created_at || "", row.email || "", row.rating || "", row.snippet || ""].forEach(function (val) {
+          var td = document.createElement("td"); td.textContent = val; tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Feedback", markup, script)
+
+
+@app.get("/admin/feedback/data")
+async def admin_feedback_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    rows = db.query(MessageFeedback).order_by(MessageFeedback.id.desc()).limit(100).all()
+    out = []
+    for row in rows:
+        owner = db.query(User).filter(User.id == row.user_id).first()
+        msg = db.query(Message).filter(Message.id == row.message_id).first()
+        snippet = strip_computer_use_mark((msg.content or "") if msg else "")[:180]
+        out.append({
+            "id": row.id,
+            "rating": row.rating,
+            "email": owner.email if owner else "",
+            "message_id": row.message_id,
+            "snippet": snippet,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        })
+    return JSONResponse({"feedback": out})
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {
@@ -11820,6 +12162,7 @@ async def home(request: Request):
         "commander_completion_cap": f"{AGENT_PLAN_CONFIG['commander']['daily_completion_tokens']:,}",
         "turnstile_site_key": signup_guard.site_key_for_page(),
         "contact_email": CONTACT_EMAIL,
+        "referral_plus_days": REFERRAL_PLUS_DAYS,
     })
 
 
@@ -11889,7 +12232,7 @@ def _signup_limited(message: str) -> JSONResponse:
 
 
 @app.post("/register")
-async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), db: Session = Depends(get_db)):
+async def register(request: Request, email: str = Form(...), password: str = Form(...), display_name: str = Form(...), birthday: Optional[str] = Form(None), agreed: Optional[str] = Form(None), website: Optional[str] = Form(None), device_id: Optional[str] = Form(None), cf_turnstile_response: Optional[str] = Form(None), referral_code: Optional[str] = Form(None), db: Session = Depends(get_db)):
     try:
         email_n = signup_guard.normalize_email(email)
         name = (display_name or "").strip()
@@ -11937,6 +12280,9 @@ async def register(request: Request, email: str = Form(...), password: str = For
         db.add(conv)
         db.commit()
         db.refresh(conv)
+        allocate_referral_code(db, user)
+        apply_referral(db, user, referral_code)
+        db.refresh(user)
         email_sent = await send_verify_email(email_n, tok) if not auto_v and tok else False
         return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
     except Exception as e:
@@ -12120,6 +12466,7 @@ async def reset_password_submit(token: str = Form(...), password: str = Form(...
 @app.get("/me")
 async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     note_return(db, user)
+    allocate_referral_code(db, user)
     data = user_public(user)
     data["usage"] = usage_status(db, user)
     return JSONResponse(data)
@@ -12148,50 +12495,83 @@ async def mark_welcome_seen(user: User = Depends(get_current_user), db: Session 
 
 
 @app.post("/update-memory")
-async def update_memory(memory: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    user.memory = (memory or "").strip()[:4000] or None; db.commit()
-    return JSONResponse({"memory": user.memory or ""})
+async def update_memory(memory: Optional[str] = Form(None), enabled: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if enabled is not None:
+        user.memory_enabled = _form_flag(enabled)
+    if memory is not None:
+        user.memory = (memory or "").strip()[:4000] or None
+        if user.memory is None and enabled is None:
+            user.memory_enabled = False
+    db.commit()
+    return JSONResponse({"memory": user.memory or "", "memory_enabled": memory_is_on(user)})
+
+
+@app.get("/memory")
+async def get_memory(user: User = Depends(get_current_user)):
+    return JSONResponse({"memory": user.memory or "", "memory_enabled": memory_is_on(user)})
 
 
 @app.get("/conversations")
-async def list_conversations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).all()
+async def list_conversations(q: str = "", folder: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Conversation).filter(Conversation.user_id == user.id)
+    qn = (q or "").strip()[:80]
+    folder_n = (folder or "").strip()[:80]
+    if folder_n:
+        rows = rows.filter(Conversation.folder == folder_n)
+    if qn:
+        like = "%" + qn.replace("%", "").replace("_", "") + "%"
+        hit_ids = db.query(Message.conversation_id).filter(Message.content.ilike(like))
+        rows = rows.filter((Conversation.title.ilike(like)) | Conversation.id.in_(hit_ids))
+    rows = rows.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc()).all()
     changed = False
     for c in rows:
-        if (c.title or "New chat") == "New chat":
+        if (c.title or "New chat") == "New chat" and not conversation_is_temporary(c):
             first = db.query(Message).filter(Message.conversation_id == c.id, Message.role == "user").order_by(Message.id.asc()).first()
             if first:
                 c.title = make_conversation_title(strip_hidden_ctx_for_ui(first.content))
                 changed = True
     if changed:
         db.commit()
-    return JSONResponse({"conversations": [{"id": c.id, "title": c.title, "updated_at": c.updated_at.isoformat() if c.updated_at else None} for c in rows]})
+    folders = sorted({(c.folder or "").strip() for c in rows if (c.folder or "").strip()})
+    return JSONResponse({"conversations": [conversation_public(c) for c in rows], "folders": folders})
 
 
 @app.post("/conversations")
-async def create_conversation(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def create_conversation(temporary: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
-    empty = (
-        db.query(Conversation)
-        .filter(Conversation.user_id == user.id, Conversation.title == "New chat")
-        .filter(~db.query(Message).filter(Message.conversation_id == Conversation.id).exists())
-        .order_by(Conversation.id.desc()).first()
-    )
-    if empty:
-        empty.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"id": empty.id, "title": empty.title, "reused": True})
-    conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+    is_temp = _form_flag(temporary)
+    folder_n = (folder or "").strip()[:80] or None
+    if not is_temp:
+        empty = (
+            db.query(Conversation)
+            .filter(Conversation.user_id == user.id, Conversation.title == "New chat")
+            .filter(~db.query(Message).filter(Message.conversation_id == Conversation.id).exists())
+            .filter((Conversation.temporary.is_(False)) | (Conversation.temporary.is_(None)))
+            .order_by(Conversation.id.desc()).first()
+        )
+        if empty:
+            empty.updated_at = datetime.now(timezone.utc)
+            if folder_n:
+                empty.folder = folder_n
+            db.commit()
+            return JSONResponse({**conversation_public(empty), "reused": True})
+    conv = Conversation(user_id=user.id, title="Temporary chat" if is_temp else "New chat", chat_memory=None, temporary=is_temp, folder=folder_n)
     db.add(conv); db.commit(); db.refresh(conv)
-    return JSONResponse({"id": conv.id, "title": conv.title})
+    return JSONResponse(conversation_public(conv))
 
 
 @app.patch("/conversations/{conversation_id}")
-async def rename_conversation(conversation_id: int, title: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def rename_conversation(conversation_id: int, title: Optional[str] = Form(None), pinned: Optional[str] = Form(None), folder: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     conv = get_user_conversation(db, user, conversation_id)
-    conv.title = (title or "").strip()[:120] or "New chat"
+    if title is not None:
+        conv.title = (title or "").strip()[:120] or ("Temporary chat" if conversation_is_temporary(conv) else "New chat")
+    if pinned is not None:
+        conv.pinned = _form_flag(pinned)
+    if folder is not None:
+        conv.folder = (folder or "").strip()[:80] or None
     conv.updated_at = datetime.now(timezone.utc)
     db.commit()
-    return JSONResponse({"id": conv.id, "title": conv.title})
+    return JSONResponse(conversation_public(conv))
 
 
 @app.delete("/conversations/{conversation_id}")
@@ -12210,14 +12590,124 @@ async def history(conversation_id: int, user: User = Depends(get_current_user), 
     if not db.query(Conversation.id).filter(Conversation.id == conversation_id, Conversation.user_id == user.id).first():
         return JSONResponse({"messages": [], "missing": True})
     rows = db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.id.asc()).limit(200).all()
+    fb_map = {}
+    if rows:
+        fb_rows = db.query(MessageFeedback).filter(MessageFeedback.user_id == user.id, MessageFeedback.message_id.in_([m.id for m in rows])).all()
+        fb_map = {r.message_id: r.rating for r in fb_rows}
     clean_msgs = []
     for m in rows:
         thumb = extract_message_thumb(m.content) if m.role == "user" else ""
-        item = {"role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content)}
+        item = {"id": m.id, "role": m.role, "content": strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else m.content), "feedback": fb_map.get(m.id)}
         if thumb:
             item["image"] = thumb
         clean_msgs.append(item)
     return JSONResponse({"messages": clean_msgs})
+
+
+@app.post("/conversations/purge-temporary")
+async def purge_temporary_conversations(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Conversation).filter(Conversation.user_id == user.id, Conversation.temporary.is_(True)).all()
+    for conv in rows:
+        db.delete(conv)
+    db.commit()
+    rem = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).first()
+    if not rem:
+        rem = Conversation(user_id=user.id, title="New chat", chat_memory=None)
+        db.add(rem); db.commit(); db.refresh(rem)
+    return JSONResponse({"status": "ok", "removed": len(rows), "conversation_id": rem.id})
+
+
+@app.post("/conversations/{conversation_id}/share")
+async def create_chat_share(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    if conversation_is_temporary(conv):
+        return JSONResponse({"error": "Temporary chats cannot be shared."}, status_code=400)
+    existing = db.query(ChatShare).filter(ChatShare.conversation_id == conv.id, ChatShare.user_id == user.id, ChatShare.revoked.is_(False)).order_by(ChatShare.id.desc()).first()
+    if existing:
+        token = existing.token
+    else:
+        token = secrets.token_urlsafe(24)
+        db.add(ChatShare(conversation_id=conv.id, user_id=user.id, token=token, revoked=False))
+        db.commit()
+    path = "/s/" + token
+    return JSONResponse({"token": token, "path": path, "url": path, "revoked": False})
+
+
+@app.delete("/conversations/{conversation_id}/share")
+async def revoke_chat_share(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(ChatShare).filter(ChatShare.conversation_id == conv.id, ChatShare.user_id == user.id, ChatShare.revoked.is_(False)).all()
+    for row in rows:
+        row.revoked = True
+    db.commit()
+    return JSONResponse({"revoked": True, "count": len(rows)})
+
+
+def _export_filename(title: str, ext: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", (title or "chat").strip())[:40].strip("._") or "chat"
+    return base + ext
+
+
+@app.get("/conversations/{conversation_id}/export.md")
+async def export_conversation_markdown(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(400).all()
+    body = conversation_markdown(conv.title, rows)
+    return Response(content=body, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{_export_filename(conv.title, ".md")}"'})
+
+
+@app.get("/conversations/{conversation_id}/export.pdf")
+async def export_conversation_pdf(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    conv = get_user_conversation(db, user, conversation_id)
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.asc()).limit(400).all()
+    data = conversation_pdf_bytes(conv.title, rows)
+    return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_export_filename(conv.title, ".pdf")}"'})
+
+
+@app.patch("/messages/{message_id}")
+async def edit_message(message_id: int, content: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(Message).filter(Message.id == message_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    conv = get_user_conversation(db, user, row.conversation_id)
+    if row.role != "user":
+        return JSONResponse({"error": "Only your messages can be edited."}, status_code=400)
+    text = (content or "").strip()
+    if not text:
+        return JSONResponse({"error": "Empty message"}, status_code=400)
+    hidden = ""
+    raw = row.content or ""
+    if "<!--DAEDALUS_CTX_START-->" in raw:
+        hidden = raw[raw.index("<!--DAEDALUS_CTX_START-->"):]
+    row.content = text + (("\n" + hidden) if hidden else "")
+    later = db.query(Message).filter(Message.conversation_id == conv.id, Message.id > row.id).all()
+    later_ids = [m.id for m in later]
+    if later_ids:
+        db.query(MessageFeedback).filter(MessageFeedback.message_id.in_(later_ids)).delete(synchronize_session=False)
+        db.query(Message).filter(Message.id.in_(later_ids)).delete(synchronize_session=False)
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return JSONResponse({"id": row.id, "content": strip_hidden_ctx_for_ui(row.content)})
+
+
+@app.post("/messages/{message_id}/feedback")
+async def message_feedback(message_id: int, rating: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(Message).filter(Message.id == message_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    get_user_conversation(db, user, row.conversation_id)
+    if row.role != "assistant":
+        return JSONResponse({"error": "Feedback is for assistant replies."}, status_code=400)
+    mark = (rating or "").strip().lower()
+    if mark not in ("up", "down"):
+        return JSONResponse({"error": "rating must be up or down"}, status_code=400)
+    existing = db.query(MessageFeedback).filter(MessageFeedback.message_id == row.id, MessageFeedback.user_id == user.id).first()
+    if existing:
+        existing.rating = mark
+    else:
+        db.add(MessageFeedback(message_id=row.id, user_id=user.id, rating=mark))
+    db.commit()
+    return JSONResponse({"id": row.id, "feedback": mark})
 
 
 COMPUTER_USE_MARK = "<!--COMPUTER_USE-->"
@@ -12408,7 +12898,7 @@ async def chat_live_status(conversation_id: int, user: User = Depends(get_curren
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
@@ -12427,7 +12917,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         message = mcp_resume["user_text"]
     charged = 0
     if mcp_resume is None:
-        if not message.strip():
+        if not message.strip() and not _form_flag(regenerate):
             return JSONResponse({"error": "Empty message"}, status_code=400)
         if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
             return burst_response()
@@ -12451,14 +12941,45 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.title = make_conversation_title(user_text)
             title_task = asyncio.create_task(asyncio.to_thread(summarize_title, user_text))
 
+        skip_user_insert = False
         if mcp_resume is None:
-            db.add(Message(conversation_id=conv.id, role="user", content=user_text))
+            regen = _form_flag(regenerate)
+            edit_id = int(edit_message_id) if str(edit_message_id or "").strip().isdigit() else None
+            if regen:
+                last_ai = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "assistant").order_by(Message.id.desc()).first()
+                if last_ai:
+                    db.query(MessageFeedback).filter(MessageFeedback.message_id == last_ai.id).delete(synchronize_session=False)
+                    db.delete(last_ai)
+                    db.commit()
+                if not user_text:
+                    last_user = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).first()
+                    user_text = strip_hidden_ctx_for_ui(last_user.content) if last_user else ""
+                skip_user_insert = True
+            elif edit_id:
+                edited = db.query(Message).filter(Message.id == edit_id, Message.conversation_id == conv.id, Message.role == "user").first()
+                if not edited:
+                    return JSONResponse({"error": "That message could not be edited."}, status_code=404)
+                hidden = ""
+                raw = edited.content or ""
+                if "<!--DAEDALUS_CTX_START-->" in raw:
+                    hidden = raw[raw.index("<!--DAEDALUS_CTX_START-->"):]
+                edited.content = user_text + (("\n" + hidden) if hidden else "")
+                later = db.query(Message).filter(Message.conversation_id == conv.id, Message.id > edited.id).all()
+                later_ids = [m.id for m in later]
+                if later_ids:
+                    db.query(MessageFeedback).filter(MessageFeedback.message_id.in_(later_ids)).delete(synchronize_session=False)
+                    db.query(Message).filter(Message.id.in_(later_ids)).delete(synchronize_session=False)
+                skip_user_insert = True
+            if not skip_user_insert:
+                db.add(Message(conversation_id=conv.id, role="user", content=user_text))
             conv.updated_at = datetime.now(timezone.utc); db.commit()
 
-        u_note, c_note = extract_memory_notes_fast(user_text) if mcp_resume is None else (None, None)
+        u_note, c_note = (None, None)
+        if mcp_resume is None and memory_is_on(user) and not conversation_is_temporary(conv):
+            u_note, c_note = extract_memory_notes_fast(user_text)
         if u_note and u_note not in (user.memory or ""):
             user.memory = (((user.memory or "") + " | " + u_note).strip(" |"))[:3500]; db.commit()
-        if c_note and c_note not in (conv.chat_memory or ""):
+        if c_note and c_note not in (conv.chat_memory or "") and not conversation_is_temporary(conv):
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
         user_plan = access_plan(user)
@@ -13070,9 +13591,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         charged = charge_preview_extra(db, user, user.plan, final, charged)
-        db.add(Message(conversation_id=conv.id, role="assistant", content=final))
-        conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user)})
+        asst = Message(conversation_id=conv.id, role="assistant", content=final)
+        db.add(asst)
+        conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
+        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user), "message_id": asst.id})
     except AgentModelError as e:
         usage_refund(db, user, charged)
         print(f"[chat] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
@@ -13216,6 +13738,9 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
             return None
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
+    office = _office_plain_text(filename, content)
+    if office:
+        return f"### Uploaded File: `{filename}`\n```text\n{office}\n```"
     return None
 
 

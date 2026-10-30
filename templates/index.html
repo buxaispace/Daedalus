@@ -410,7 +410,8 @@
     .ld-hero .ld-cta { display: flex; gap: 10px; margin-top: 28px; flex-wrap: wrap; }
     .ld-hero .ld-cta .ld-btn { padding: 13px 24px; font-size: 0.94rem; }
     .ld-hero picture { justify-self: center; display: block; width: min(380px, 80%); }
-    .ld-hero-logo { display: block; width: 100%; height: auto; aspect-ratio: 1; mix-blend-mode: lighten; }
+    .ld-hero picture.ld-hero-mark { z-index: 2; isolation: isolate; }
+    .ld-hero-logo { display: block; width: 100%; height: auto; aspect-ratio: 1; mix-blend-mode: normal; background: transparent; filter: drop-shadow(0 10px 28px rgba(0,0,0,0.45)); }
     .ld-section { padding: 84px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
     .ld-section h2 { font-size: clamp(1.6rem, 3.4vw, 2.3rem); letter-spacing: -0.02em; font-weight: 750; }
     .ld-section .ld-sub { color: #9a9aa4; margin-top: 10px; max-width: 640px; line-height: 1.6; }
@@ -470,7 +471,7 @@
     .ld-hero h1 { font-weight: 650; letter-spacing: -0.035em; color: #f4f4f6; }
     .ld-grad { color: inherit; background: none; -webkit-background-clip: unset; background-clip: unset; animation: none; }
     .ld-hero picture { position: relative; }
-    .ld-hero-logo { mix-blend-mode: normal; }
+    .ld-hero-logo { mix-blend-mode: normal; background: transparent; }
     .ld-stats { display: flex; gap: 0; margin-top: 28px; flex-wrap: wrap; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 18px; }
     .ld-stats div { font-size: 0.78rem; color: #8e8e98; letter-spacing: 0.02em; padding-right: 28px; line-height: 1.45; }
     .ld-stats b { display: block; font-size: 0.92rem; color: #f4f4f6; font-weight: 600; letter-spacing: 0; margin-bottom: 2px; }
@@ -705,6 +706,45 @@
       .msg.ai.streaming .body::after { animation: none; }
       .msg { animation: none; }
     }
+    /* Memory, chat org, export, feedback, temp chats, referrals. */
+    .sidebar-top { display: flex; gap: 8px; }
+    .sidebar-top #new-chat-btn { flex: 1; }
+    #temp-chat-btn { border-radius: 10px; border: 1px solid var(--border-strong); background: #111116; color: #c9c9d3; padding: 10px 10px; font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+    #temp-chat-btn.on, #temp-chat-btn:hover { border-color: rgba(250,204,21,0.55); color: #fde68a; }
+    #conv-search { width: 100%; box-sizing: border-box; margin: 8px 10px 6px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.8rem; }
+    #conv-folders { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+    .folder-chip { border: 1px solid var(--border); background: transparent; color: #9a9aa4; border-radius: 999px; padding: 3px 9px; font: inherit; font-size: 0.72rem; cursor: pointer; }
+    .folder-chip.on, .folder-chip:hover { color: #fff; border-color: rgba(255,255,255,0.28); }
+    .conv-item { display: flex; align-items: center; gap: 6px; }
+    .conv-item .title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .conv-item .pin, .conv-item .more, .conv-item .del { background: transparent; border: none; color: #6e6e78; cursor: pointer; padding: 2px 5px; font-size: 0.82rem; }
+    .conv-item .pin.on, .conv-item.pinned .pin { color: #fde68a; }
+    .conv-item.temp .title-text::before { content: "⏱ "; }
+    .conv-more { position: fixed; z-index: 90; background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 6px; min-width: 160px; box-shadow: 0 12px 40px rgba(0,0,0,0.45); }
+    .conv-more button { display: block; width: 100%; text-align: left; background: transparent; border: none; color: #ececf1; padding: 7px 10px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 0.8rem; }
+    .conv-more button:hover { background: rgba(255,255,255,0.06); }
+    .sidebar-foot { display: flex; flex-direction: column; gap: 8px; }
+    .sidebar-foot button { background: transparent; border: 1px solid var(--border); color: #c9c9d3; border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 0.78rem; cursor: pointer; text-align: left; }
+    .sidebar-foot button:hover { border-color: rgba(255,255,255,0.22); color: #fff; }
+    .msg-actions { display: flex; gap: 4px; margin-top: 6px; opacity: 0.55; }
+    .msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+    .msg-actions button { background: transparent; border: 1px solid var(--border); color: #9a9aa4; border-radius: 7px; padding: 2px 8px; font: inherit; font-size: 0.72rem; cursor: pointer; }
+    .msg-actions button.on { color: #f4f4f6; border-color: rgba(255,255,255,0.28); }
+    #memory-modal, #invite-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
+    #memory-modal.open, #invite-modal.open { display: flex; }
+    .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
+    .sheet-card h2 { font-size: 1.1rem; font-weight: 650; }
+    .sheet-card p { color: #9a9aa4; font-size: 0.86rem; line-height: 1.55; margin: 8px 0 14px; }
+    .sheet-card textarea { width: 100%; min-height: 120px; box-sizing: border-box; background: #0c0c10; color: #ececf1; border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: inherit; }
+    .sheet-card .row { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+    .sheet-card .row input[type="checkbox"] { width: 16px; height: 16px; }
+    .sheet-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+    .sheet-actions button { border-radius: 9px; padding: 8px 12px; font: inherit; font-size: 0.84rem; font-weight: 600; cursor: pointer; }
+    .sheet-go { background: #fff; color: #050507; border: none; }
+    .sheet-ghost { background: transparent; color: #c9c9d3; border: 1px solid var(--border-strong); }
+    #invite-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; word-break: break-all; }
+    .temp-banner { display: none; max-width: 760px; margin: 0 auto 8px; font-size: 0.78rem; color: #fde68a; }
+    .temp-banner.show { display: block; }
   </style>
 </head>
 <body>
@@ -718,7 +758,7 @@
     <nav class="ld-nav">
       <div class="ld-wrap">
         <a class="ld-brand" href="#ld-top">
-          <picture><source srcset="/static/astrovect-logo-128.webp" type="image/webp" /><img src="/static/astrovect-logo-128.png" alt="AstroVectAI logo" width="34" height="34" /></picture>
+          <picture><source srcset="/static/astrovect-logo-128-clear.webp" type="image/webp" /><img src="/static/astrovect-logo-128-clear.png" alt="AstroVectAI logo" width="34" height="34" /></picture>
           <span>Daedalus<small>by AstroVectAI</small></span>
         </a>
         <div class="ld-links">
@@ -744,7 +784,7 @@
           </div>
           <div class="ld-stats"><div><b>1.0 on Free</b>fast replies, live prices and weather</div><div><b>1.1 on Plus</b>sandbox math and server-run tests</div><div><b>1.2 on Premium</b>checks the draft, then repairs what fails</div></div>
         </div>
-        <picture><source srcset="/static/astrovect-logo-512.webp" type="image/webp" /><img class="ld-hero-logo" src="/static/astrovect-logo-512.png" alt="AstroVectAI galaxy mark" width="512" height="512" /></picture>
+        <picture class="ld-hero-mark"><source srcset="/static/astrovect-logo-512-clear.webp" type="image/webp" /><img class="ld-hero-logo" src="/static/astrovect-logo-512-clear.png" alt="AstroVectAI galaxy mark" width="512" height="512" /></picture>
       </div>
     </header>
 
@@ -816,7 +856,7 @@
     </section>
 
     <footer class="ld-footer">
-      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
+      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="/status">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
     <div id="pwa-install" role="region" aria-label="Install Daedalus">
       <p>Install Daedalus on this phone. It opens as its own app, without the browser chrome.</p>
@@ -829,7 +869,7 @@
   <div id="auth-screen">
     <div class="auth-card">
       <div class="auth-logo">
-        <picture><source srcset="/static/astrovect-logo-128.webp" type="image/webp" /><img src="/static/astrovect-logo-128.png" alt="AstroVectAI" width="56" height="56" style="width:56px;height:56px;border-radius:12px;" /></picture>
+        <picture><source srcset="/static/astrovect-logo-128-clear.webp" type="image/webp" /><img src="/static/astrovect-logo-128-clear.png" alt="AstroVectAI" width="56" height="56" style="width:56px;height:56px;" /></picture>
       </div>
       <h1>Daedalus</h1>
       <p class="sub" id="auth-sub">Sign in to continue</p>
@@ -869,10 +909,16 @@
     </div>
     <div id="sidebar-overlay"></div>
     <div class="chat-body">
-      <aside id="sidebar">
-        <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button></div>
+        <aside id="sidebar">
+        <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button><button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temp</button></div>
+        <input id="conv-search" type="search" placeholder="Search chats" autocomplete="off" />
+        <div id="conv-folders"></div>
         <div id="conv-list"></div>
-        <div class="sidebar-foot"><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
+        <div class="sidebar-foot">
+          <button type="button" id="memory-btn">Memory</button>
+          <button type="button" id="invite-open">Invite a friend</button>
+          <a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a>
+        </div>
       </aside>
       <div class="main-col">
         <header>
@@ -914,12 +960,13 @@
           </div>
           <div class="input-row" id="composer-row">
             <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
-            <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip" />
+            <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
             <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
             <button type="button" class="btn" id="reset-btn">Reset</button>
             <button type="button" class="btn" id="send-btn">Send ↑</button>
           </div>
-          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
+          <div class="temp-banner" id="temp-banner">Temporary chat. Messages and memory are not kept after you leave.</div>
+          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a><a href="/status" target="_blank" rel="noopener">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
         </div>
       </div>
     </div>
@@ -1002,10 +1049,39 @@
         <div id="cashapp-status-msg" style="margin-top:8px;font-size:0.8rem;color:var(--amber);">Waiting for you to send the Cash App payment. We will check for the receipt automatically.</div>
       </div>
       <p class="plans-legal" id="plans-legal">By subscribing you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
+      <div id="plans-invite" style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08)">
+        <h3 style="font-size:0.95rem">Invite a friend</h3>
+        <p style="font-size:0.82rem;color:#9a9aa4;margin:6px 0 10px;line-height:1.5">Share your link. When they create an account, you both get {{ referral_plus_days | default(7) }} extra days of Plus.</p>
+        <div id="invite-code" style="font-size:0.82rem">Sign in to get your link.</div>
+      </div>
       <button type="button" class="plans-close" id="plans-close">Close</button>
     </div>
   </div>
 
+  <div id="memory-modal">
+    <div class="sheet-card">
+      <h2>Memory</h2>
+      <p>Off by default. When on, Daedalus may keep short notes you choose to store. Temporary chats never write memory. You can edit or delete everything here.</p>
+      <div class="row"><input type="checkbox" id="memory-enabled"><label for="memory-enabled">Save memories on this account</label></div>
+      <textarea id="memory-text" placeholder="No memories stored."></textarea>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="memory-save">Save</button>
+        <button type="button" class="sheet-ghost" id="memory-clear">Delete all</button>
+        <button type="button" class="sheet-ghost" id="memory-close">Close</button>
+      </div>
+    </div>
+  </div>
+  <div id="invite-modal">
+    <div class="sheet-card">
+      <h2>Invite a friend</h2>
+      <p>Send this link. When they join, you both get extra Plus time.</p>
+      <div id="invite-link-box" class="code-pill" style="display:block;margin:0"></div>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="invite-copy">Copy link</button>
+        <button type="button" class="sheet-ghost" id="invite-close">Close</button>
+      </div>
+    </div>
+  </div>
   <div id="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
     <div class="welcome-card">
       <div class="ob-dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
@@ -1742,6 +1818,10 @@ window.previewHtmlArtifact = function(btn) {
     const previewFileBadge = document.getElementById("preview-file-badge"), previewMeta = document.getElementById("preview-meta");
     const removePreview = document.getElementById("remove-preview"), composerRow = document.getElementById("composer-row");
     const convList = document.getElementById("conv-list"), newChatBtn = document.getElementById("new-chat-btn");
+    const tempChatBtn = document.getElementById("temp-chat-btn"), convSearch = document.getElementById("conv-search");
+    const convFolders = document.getElementById("conv-folders"), memoryBtn = document.getElementById("memory-btn");
+    const memoryModal = document.getElementById("memory-modal"), inviteModal = document.getElementById("invite-modal");
+    const tempBanner = document.getElementById("temp-banner");
     const menuBtn = document.getElementById("menu-btn"), sidebar = document.getElementById("sidebar");
     const sidebarOverlay = document.getElementById("sidebar-overlay"), verifyBanner = document.getElementById("verify-banner");
     const resendVerify = document.getElementById("resend-verify"), planBadge = document.getElementById("plan-badge");
@@ -1758,6 +1838,7 @@ window.previewHtmlArtifact = function(btn) {
     const tabSol = document.getElementById("tab-sol"), tabAstra = document.getElementById("tab-astra");
 
     let isRegister = false, isForgot = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
+    let convQuery = "", convFolder = "", lastConversations = [], referralCode = "", referralDays = 7, memoryEnabled = false;
     let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0"), currentPaymentCode = "", cashappPollTimer = null;
     let activeAbortCtrl = null;
 
@@ -1860,6 +1941,21 @@ window.previewHtmlArtifact = function(btn) {
     }
     window.showLimitNotice = showLimitNotice;
 
+    function applyAccountExtras(data) {
+      if (!data) return;
+      memoryEnabled = !!data.memory_enabled;
+      referralCode = data.referral_code || referralCode;
+      if (data.referral_plus_days) referralDays = data.referral_plus_days;
+      const url = referralCode ? (location.origin.replace(/\/$/, "") + "/?ref=" + encodeURIComponent(referralCode)) : "";
+      const box = document.getElementById("invite-code");
+      const linkBox = document.getElementById("invite-link-box");
+      if (box) box.textContent = url || "Sign in to get your link.";
+      if (linkBox) linkBox.textContent = url;
+      const memOn = document.getElementById("memory-enabled");
+      const memText = document.getElementById("memory-text");
+      if (memOn) memOn.checked = memoryEnabled;
+      if (memText && typeof data.memory === "string") memText.value = data.memory;
+    }
     function applyPlanUI() {
       refreshUsage();
       planBadge.textContent = userPlan || "free";
@@ -2039,7 +2135,7 @@ window.previewHtmlArtifact = function(btn) {
       box.querySelector("img").src = src;
       box.classList.add("open");
     }
-    function addMessage(role, text, traceItems, scrollToStart, imageUrl) {
+    function addMessage(role, text, traceItems, scrollToStart, imageUrl, meta) {
       text = String(text || "").replace(/^<!--COMPUTER_USE-->\s*/, "");
       document.getElementById("starter-grid")?.remove(); document.getElementById("empty-hero")?.remove();
       const div = document.createElement("div"); div.className = "msg " + role;
@@ -2070,12 +2166,34 @@ window.previewHtmlArtifact = function(btn) {
         shot.addEventListener("error", () => shot.remove());
         body.insertBefore(shot, body.firstChild);
       }
+      const info = meta || {};
+      if (info.id) div.dataset.mid = String(info.id);
+      if (role === "user" || role === "ai") {
+        const bar = document.createElement("div"); bar.className = "msg-actions";
+        if (role === "user") {
+          const ed = document.createElement("button"); ed.type = "button"; ed.textContent = "Edit";
+          ed.addEventListener("click", () => editUserMessage(div, text));
+          bar.appendChild(ed);
+        } else {
+          const regen = document.createElement("button"); regen.type = "button"; regen.textContent = "Regenerate";
+          regen.addEventListener("click", () => regenerateLast());
+          const up = document.createElement("button"); up.type = "button"; up.textContent = "👍";
+          const down = document.createElement("button"); down.type = "button"; down.textContent = "👎";
+          if (info.feedback === "up") up.classList.add("on");
+          if (info.feedback === "down") down.classList.add("on");
+          up.addEventListener("click", () => voteMessage(div, "up", up, down));
+          down.addEventListener("click", () => voteMessage(div, "down", down, up));
+          bar.appendChild(regen); bar.appendChild(up); bar.appendChild(down);
+        }
+        div.appendChild(bar);
+      }
       chatEl.appendChild(div);
       if (scrollToStart && role === "ai") {
         div.scrollIntoView({ behavior: "smooth", block: "start" });
       } else {
         chatEl.scrollTop = chatEl.scrollHeight;
       }
+      return div;
     }
 
     function showTyping() {
@@ -2200,6 +2318,7 @@ window.previewHtmlArtifact = function(btn) {
           form.append("display_name", authName.value.trim());
           form.append("agreed", "yes");
           if (authBirthday.value) form.append("birthday", authBirthday.value);
+          try { const ref = localStorage.getItem("daedalus_ref"); if (ref) form.append("referral_code", ref); } catch (e) {}
           var deviceId = signupDeviceId();
           if (deviceId) form.append("device_id", deviceId);
           const hp = document.getElementById("auth-hp");
@@ -2222,7 +2341,7 @@ window.previewHtmlArtifact = function(btn) {
         }
         setToken(data.token); localStorage.setItem("nebula_email", data.email || ""); localStorage.setItem("nebula_name", data.display_name || "");
         welcomeSeen = !!data.welcome_seen;
-        userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); showSiteBanner(data.site_banner); restorePendingCheckout(data); currentConvId = data.conversation_id || null;
+        userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); applyAccountExtras(data); showSiteBanner(data.site_banner); restorePendingCheckout(data); currentConvId = data.conversation_id || null;
         if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId));
         showChatUI(data.display_name); applyPlanUI();
         await refreshConversations(); await loadHistory();
@@ -2230,7 +2349,11 @@ window.previewHtmlArtifact = function(btn) {
     }
     authSubmit.addEventListener("click", (e) => { e.preventDefault(); doAuth(); });
     authForm.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doAuth(); } });
-    logoutBtn.addEventListener("click", () => { try { sessionStorage.removeItem("daed_in_app"); } catch (e) {} stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; if (adminLink) adminLink.style.display = "none"; showAuth(); });
+    logoutBtn.addEventListener("click", () => {
+      try { sessionStorage.removeItem("daed_in_app"); } catch (e) {}
+      try { fetch("/conversations/purge-temporary", { method: "POST", headers: authHeaders(), keepalive: true }); } catch (e) {}
+      stopCashappPolling(); clearToken(); currentConvId = null; chatEl.innerHTML = ""; convList.innerHTML = ""; if (adminLink) adminLink.style.display = "none"; showAuth();
+    });
 
     resendVerify.addEventListener("click", async () => {
       const res = await fetch("/resend-verification", { method: "POST", headers: authHeaders() });
@@ -2343,30 +2466,102 @@ window.previewHtmlArtifact = function(btn) {
     })();
 
     let convReqSeq = 0, knownConvIds = new Set(), emptyConvIds = new Set();
+    function closeConvMenu() { document.querySelectorAll(".conv-more").forEach(n => n.remove()); }
+    function currentConv() { return lastConversations.find(c => c.id === currentConvId) || null; }
+    function syncTempBanner() {
+      const on = !!(currentConv() && currentConv().temporary);
+      if (tempBanner) tempBanner.classList.toggle("show", on);
+      if (tempChatBtn) tempChatBtn.classList.toggle("on", on);
+    }
+    async function patchConversation(id, fields) {
+      const f = new FormData();
+      Object.keys(fields).forEach(k => { if (fields[k] !== undefined && fields[k] !== null) f.append(k, fields[k]); });
+      await fetch("/conversations/" + id, { method: "PATCH", headers: authHeaders(), body: f });
+    }
+    async function shareConversation(id) {
+      const r = await fetch("/conversations/" + id + "/share", { method: "POST", headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok) { setStatus(d.error || "Could not share", "var(--danger)"); return; }
+      const url = location.origin + (d.path || d.url);
+      try { await navigator.clipboard.writeText(url); setStatus("Share link copied", "var(--green)"); }
+      catch (e) { prompt("Read-only share link (revocable):", url); }
+    }
+    async function exportConversation(id, kind) {
+      const r = await fetch("/conversations/" + id + "/export." + kind, { headers: authHeaders() });
+      if (!r.ok) { setStatus("Export failed", "var(--danger)"); return; }
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = (kind === "pdf" ? "chat.pdf" : "chat.md");
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    function openConvMenu(btn, c, ev) {
+      ev.stopPropagation(); closeConvMenu();
+      const menu = document.createElement("div"); menu.className = "conv-more";
+      const actions = [
+        ["Rename", async () => { const t = prompt("Rename chat:", c.title || "New chat"); if (t && t.trim()) { await patchConversation(c.id, { title: t.trim() }); refreshConversations(); } }],
+        [c.pinned ? "Unpin" : "Pin", async () => { await patchConversation(c.id, { pinned: c.pinned ? "0" : "1" }); refreshConversations(); }],
+        ["Move to folder", async () => { const f = prompt("Folder name (blank to remove):", c.folder || ""); if (f !== null) { await patchConversation(c.id, { folder: f.trim() }); refreshConversations(); } }],
+        ["Copy share link", () => shareConversation(c.id)],
+        ["Revoke share link", async () => { await fetch("/conversations/" + c.id + "/share", { method: "DELETE", headers: authHeaders() }); setStatus("Share link revoked", "var(--green)"); }],
+        ["Export Markdown", () => exportConversation(c.id, "md")],
+        ["Export PDF", () => exportConversation(c.id, "pdf")],
+      ];
+      actions.forEach(([label, fn]) => {
+        const b = document.createElement("button"); b.type = "button"; b.textContent = label;
+        b.addEventListener("click", async (e) => { e.stopPropagation(); closeConvMenu(); await fn(); });
+        menu.appendChild(b);
+      });
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      menu.style.left = Math.min(r.left, window.innerWidth - 180) + "px";
+      menu.style.top = (r.bottom + 4) + "px";
+    }
+    document.addEventListener("click", closeConvMenu);
     async function refreshConversations() {
       const seq = ++convReqSeq;
-      const res = await fetch("/conversations", { headers: authHeaders() });
+      const qs = new URLSearchParams();
+      if (convQuery) qs.set("q", convQuery);
+      if (convFolder) qs.set("folder", convFolder);
+      const res = await fetch("/conversations" + (qs.toString() ? "?" + qs.toString() : ""), { headers: authHeaders() });
       if (res.status === 401) { clearToken(); showAuth(); return; }
       const data = await res.json();
       if (seq !== convReqSeq) return;
-      const list = data.conversations || []; convList.innerHTML = "";
+      const list = data.conversations || []; lastConversations = list; convList.innerHTML = "";
       knownConvIds = new Set(list.map(c => c.id));
-      if (currentConvId && !knownConvIds.has(currentConvId)) { currentConvId = list.length ? list[0].id : null; if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId)); else localStorage.removeItem("nebula_conv"); }
+      if (currentConvId && !knownConvIds.has(currentConvId) && !convQuery && !convFolder) { currentConvId = list.length ? list[0].id : null; if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId)); else localStorage.removeItem("nebula_conv"); }
       if (!currentConvId && list.length) { currentConvId = list[0].id; localStorage.setItem("nebula_conv", String(currentConvId)); }
+      if (convFolders) {
+        convFolders.innerHTML = "";
+        const all = document.createElement("button"); all.type = "button"; all.className = "folder-chip" + (!convFolder ? " on" : ""); all.textContent = "All";
+        all.addEventListener("click", () => { convFolder = ""; refreshConversations(); });
+        convFolders.appendChild(all);
+        (data.folders || []).forEach(name => {
+          const b = document.createElement("button"); b.type = "button"; b.className = "folder-chip" + (convFolder === name ? " on" : ""); b.textContent = name;
+          b.addEventListener("click", () => { convFolder = name; refreshConversations(); });
+          convFolders.appendChild(b);
+        });
+      }
       list.forEach(c => {
         const item = document.createElement("div");
-        item.className = "conv-item" + (c.id === currentConvId ? " active" : "");
+        item.className = "conv-item" + (c.id === currentConvId ? " active" : "") + (c.pinned ? " pinned" : "") + (c.temporary ? " temp" : "");
         item.title = "Double-click to rename chat";
-        item.innerHTML = '<span class="title-text"></span><button type="button" class="del">×</button>';
+        item.innerHTML = '<button type="button" class="pin" title="Pin">📌</button><span class="title-text"></span><button type="button" class="more" title="More">⋯</button><button type="button" class="del">×</button>';
         item.querySelector(".title-text").textContent = c.title || "New chat";
-        item.addEventListener("click", (e) => { if (!e.target.classList.contains("del")) { currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); closeSidebar(); refreshConversations(); loadHistory(); } });
+        item.querySelector(".pin").classList.toggle("on", !!c.pinned);
+        item.addEventListener("click", (e) => {
+          if (e.target.classList.contains("del") || e.target.classList.contains("more") || e.target.classList.contains("pin")) return;
+          currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); closeSidebar(); refreshConversations(); loadHistory();
+        });
         item.addEventListener("dblclick", async () => {
           const nextTitle = prompt("Rename chat:", c.title || "New chat");
           if (!nextTitle || !nextTitle.trim()) return;
-          const f = new FormData(); f.append("title", nextTitle.trim());
-          await fetch("/conversations/" + c.id, { method: "PATCH", headers: authHeaders(), body: f });
+          await patchConversation(c.id, { title: nextTitle.trim() });
           refreshConversations();
         });
+        item.querySelector(".pin").addEventListener("click", async (e) => { e.stopPropagation(); await patchConversation(c.id, { pinned: c.pinned ? "0" : "1" }); refreshConversations(); });
+        item.querySelector(".more").addEventListener("click", (e) => openConvMenu(e.currentTarget, c, e));
         item.querySelector(".del").addEventListener("click", async (e) => {
           e.stopPropagation(); if (!confirm("Delete this chat?")) return;
           const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
@@ -2375,21 +2570,34 @@ window.previewHtmlArtifact = function(btn) {
         });
         convList.appendChild(item);
       });
+      syncTempBanner();
     }
 
     let creatingConv = null;
-    function createConversation() {
+    function createConversation(opts) {
       if (creatingConv) return creatingConv;
+      const temporary = !!(opts && opts.temporary);
       creatingConv = (async () => {
-        const res = await fetch("/conversations", { method: "POST", headers: authHeaders() });
+        const form = new FormData();
+        if (temporary) form.append("temporary", "1");
+        const res = await fetch("/conversations", { method: "POST", headers: authHeaders(), body: form });
         if (res.status !== 200) return;
         const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
         chatEl.innerHTML = ""; renderStarterCards();
         closeSidebar(); await refreshConversations();
+        syncTempBanner();
       })().finally(() => { creatingConv = null; });
       return creatingConv;
     }
-    newChatBtn.addEventListener("click", createConversation);
+    newChatBtn.addEventListener("click", () => createConversation());
+    if (tempChatBtn) tempChatBtn.addEventListener("click", () => createConversation({ temporary: true }));
+    if (convSearch) {
+      let searchTimer = null;
+      convSearch.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { convQuery = convSearch.value.trim(); refreshConversations(); }, 180);
+      });
+    }
 
     async function loadHistory() {
       chatEl.innerHTML = "";
@@ -2404,7 +2612,8 @@ window.previewHtmlArtifact = function(btn) {
         renderStarterCards();
         return;
       }
-      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content, null, false, m.image || ""));
+      data.messages.forEach(m => addMessage(m.role === "assistant" ? "ai" : "user", m.content, null, false, m.image || "", { id: m.id, feedback: m.feedback }));
+      syncTempBanner();
     }
 
     function attachSelectedFile(file) {
@@ -2617,7 +2826,7 @@ window.previewHtmlArtifact = function(btn) {
         else if (data.desktop_required && sentConvId === currentConvId) { addMessage("ai", data.reply, null, true); }
         else if (sentConvId === currentConvId) {
           const reply = readableFailure(data) || "I couldn't complete that reply. Please try again.";
-          addMessage("ai", reply, data.trace, true);
+          addMessage("ai", reply, data.trace, true, "", { id: data.message_id });
           if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId);
         }
         if (data && data.usage) renderUsage(data.usage); else refreshUsage();
@@ -2666,6 +2875,107 @@ window.previewHtmlArtifact = function(btn) {
       setGeneratingState(false); msgInput.focus();
     }
 
+    async function sendChatForm(form) {
+      if (desktopBridge()) form.append("desktop_app", "1");
+      const sentConvId = currentConvId;
+      setStatus("Thinking…", "var(--amber)"); showTyping();
+      activeAbortCtrl = new AbortController();
+      setGeneratingState(true);
+      startStatusPoll();
+      try {
+        const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        finishStream();
+        if (!data) addMessage("system", "Daedalus is busy right now, please try again in a minute.");
+        else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
+        else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
+        else if (sentConvId === currentConvId) addMessage("ai", readableFailure(data) || "I couldn't complete that reply. Please try again.", data.trace, true, "", { id: data.message_id });
+        if (data && data.usage) renderUsage(data.usage);
+        await refreshConversations();
+      } catch (err) {
+        finishStream();
+        if (err.name !== "AbortError") addMessage("system", "The request didn't finish. Please try again.");
+      }
+      setGeneratingState(false); msgInput.focus();
+    }
+    function editUserMessage(div, oldText) {
+      const next = prompt("Edit message:", oldText);
+      if (!next || !next.trim()) return;
+      const mid = div.dataset.mid;
+      const nodes = Array.from(chatEl.querySelectorAll(".msg"));
+      const idx = nodes.indexOf(div);
+      nodes.slice(Math.max(idx, 0)).forEach(n => n.remove());
+      addMessage("user", next.trim(), null, false, "", { id: mid });
+      const form = new FormData();
+      form.append("message", next.trim());
+      form.append("conversation_id", currentConvId);
+      form.append("model", chosenModel());
+      if (mid) form.append("edit_message_id", mid);
+      sendChatForm(form);
+    }
+    function regenerateLast() {
+      const lastAi = Array.from(chatEl.querySelectorAll(".msg.ai")).pop();
+      const lastUser = Array.from(chatEl.querySelectorAll(".msg.user")).pop();
+      if (lastAi) lastAi.remove();
+      const text = lastUser ? lastUser.querySelector(".body")?.innerText || "" : "";
+      const form = new FormData();
+      form.append("message", text);
+      form.append("conversation_id", currentConvId);
+      form.append("model", chosenModel());
+      form.append("regenerate", "1");
+      sendChatForm(form);
+    }
+    async function voteMessage(div, rating, onBtn, offBtn) {
+      const mid = div.dataset.mid;
+      if (!mid) return;
+      const f = new FormData(); f.append("rating", rating);
+      const r = await fetch("/messages/" + mid + "/feedback", { method: "POST", headers: authHeaders(), body: f });
+      if (!r.ok) return;
+      onBtn.classList.add("on"); if (offBtn) offBtn.classList.remove("on");
+    }
+    async function openMemory() {
+      const r = await fetch("/memory", { headers: authHeaders() });
+      if (r.ok) {
+        const d = await r.json();
+        applyAccountExtras(d);
+      }
+      if (memoryModal) memoryModal.classList.add("open");
+    }
+    async function saveMemory(clear) {
+      const f = new FormData();
+      const on = document.getElementById("memory-enabled");
+      const text = document.getElementById("memory-text");
+      f.append("enabled", (on && on.checked && !clear) ? "1" : "0");
+      f.append("memory", clear ? "" : ((text && text.value) || ""));
+      const r = await fetch("/update-memory", { method: "POST", headers: authHeaders(), body: f });
+      if (r.ok) applyAccountExtras(await r.json());
+      if (clear && text) text.value = "";
+      setStatus(clear ? "Memories deleted" : "Memory saved", "var(--green)");
+    }
+    if (memoryBtn) memoryBtn.addEventListener("click", openMemory);
+    const memoryClose = document.getElementById("memory-close");
+    const memorySave = document.getElementById("memory-save");
+    const memoryClear = document.getElementById("memory-clear");
+    if (memoryClose) memoryClose.addEventListener("click", () => memoryModal.classList.remove("open"));
+    if (memorySave) memorySave.addEventListener("click", () => saveMemory(false));
+    if (memoryClear) memoryClear.addEventListener("click", () => { if (confirm("Delete all stored memories?")) saveMemory(true); });
+    function inviteUrl() { return referralCode ? (location.origin.replace(/\/$/, "") + "/?ref=" + encodeURIComponent(referralCode)) : ""; }
+    function openInvite() {
+      applyAccountExtras({ referral_code: referralCode, referral_plus_days: referralDays, memory_enabled: memoryEnabled });
+      if (inviteModal) inviteModal.classList.add("open");
+    }
+    const inviteOpen = document.getElementById("invite-open");
+    const inviteClose = document.getElementById("invite-close");
+    const inviteCopy = document.getElementById("invite-copy");
+    if (inviteOpen) inviteOpen.addEventListener("click", openInvite);
+    if (inviteClose) inviteClose.addEventListener("click", () => inviteModal.classList.remove("open"));
+    if (inviteCopy) inviteCopy.addEventListener("click", async () => {
+      const url = inviteUrl();
+      if (!url) return;
+      try { await navigator.clipboard.writeText(url); setStatus("Invite link copied", "var(--green)"); }
+      catch (e) { prompt("Invite link:", url); }
+    });
     sendBtn.addEventListener("click", sendText);
     resetBtn.addEventListener("click", async () => {
       if (!currentConvId) return;
@@ -2734,9 +3044,12 @@ window.previewHtmlArtifact = function(btn) {
         ctx.globalAlpha = 1;
         const cx = w > 900 ? w * 0.72 : w * 0.5, cy = h * 0.5, scale = Math.min(w, h) * 0.95;
         ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.42);
-        ctx.strokeStyle = "rgba(255,255,255,0.12)"; ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 1;
         for (const b of bodies) { ctx.beginPath(); ctx.arc(0, 0, b.rad * scale, 0, 6.2832); ctx.stroke(); }
         ctx.restore();
+        const fade = ctx.createRadialGradient(cx, cy, scale * 0.06, cx, cy, scale * 0.34);
+        fade.addColorStop(0, "rgba(5,5,7,0.62)"); fade.addColorStop(0.55, "rgba(5,5,7,0.18)"); fade.addColorStop(1, "rgba(5,5,7,0)");
+        ctx.fillStyle = fade; ctx.beginPath(); ctx.arc(cx, cy, scale * 0.34, 0, 6.2832); ctx.fill();
         for (const b of bodies) {
           b.a += b.w * dt;
           const x = cx + Math.cos(b.a) * b.rad * scale, y = cy + Math.sin(b.a) * b.rad * scale * 0.42;
@@ -2824,6 +3137,12 @@ window.previewHtmlArtifact = function(btn) {
       const p = sessionStorage.getItem("daed_prefill");
       if (p) { sessionStorage.removeItem("daed_prefill"); msgInput.value = p; msgInput.dispatchEvent(new Event("input")); msgInput.focus(); }
     }
+    (function captureRef() {
+      try {
+        const ref = (new URLSearchParams(location.search).get("ref") || "").trim();
+        if (ref) localStorage.setItem("daedalus_ref", ref);
+      } catch (e) {}
+    })();
 
     (async function init() {
       showSiteBanner({{ site_banner|default('', true)|tojson }});
@@ -2833,7 +3152,7 @@ window.previewHtmlArtifact = function(btn) {
           if (res.ok) {
             const data = await res.json();
             welcomeSeen = !!data.welcome_seen;
-            userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); showSiteBanner(data.site_banner); restorePendingCheckout(data);
+            userPlan = data.plan || "free"; noteModelAccess(data); daysLeft = data.days_left || null; emailVerified = !!data.email_verified; if (window.setMcpEnabled) window.setMcpEnabled(!!data.mcp_enabled); stripeEnabled = !!data.stripe_enabled; applyStripeUI(); applyOwnerAdmin(data); applyAccountExtras(data); showSiteBanner(data.site_banner); restorePendingCheckout(data);
             const saved = localStorage.getItem("nebula_conv"); if (saved) currentConvId = parseInt(saved, 10);
             if (data.display_name) localStorage.setItem("nebula_name", data.display_name);
             setLandingSignedIn(data.display_name); if (sessionStorage.getItem("daed_in_app")) showChatUI(data.display_name); else showLanding(); applyPlanUI(); await refreshConversations(); await loadHistory(); return;
