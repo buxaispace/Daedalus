@@ -1,4 +1,5 @@
 """Search provider, Dev coding providers, routines, pricing, usage grace, self-improve."""
+import asyncio
 import os
 import sys
 import tempfile
@@ -73,6 +74,45 @@ def main_check():
     checks = run4.cheap_self_checks()
     failed = [n for n, ok, d in checks if not ok]
     check("cheap self-check suite", not failed, str(failed))
+
+    saved_searx, saved_brave = run4.SEARXNG_URL, run4.BRAVE_SEARCH_API_KEY
+    run4.SEARXNG_URL = ""
+    run4.BRAVE_SEARCH_API_KEY = ""
+    try:
+        check("duckduckgo is used when searxng and brave are unset", run4.search_provider_name() == "duckduckgo")
+
+        async def no_hits(*_a, **_k):
+            return []
+
+        async def ddg_hits(query, limit=8):
+            return [{"title": "Starship update", "url": "https://example.com/starship", "snippet": "Flight 11", "site": "example.com", "provider": "duckduckgo"}]
+
+        async def fake_read(url, max_chars=4000):
+            return {"title": "Starship update", "url": url, "content": "Starship completed Flight 11.", "site": "example.com"}
+
+        saved_search = (run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.read_page)
+        run4.search_searxng = no_hits
+        run4.search_brave = no_hits
+        run4.search_duckduckgo = ddg_hits
+        run4.read_page = fake_read
+        try:
+            hits = asyncio.run(run4.search_web("latest SpaceX news"))
+            sources = asyncio.run(run4.agent_research("latest SpaceX news", 1, "premium"))
+        finally:
+            run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.read_page = saved_search
+        check("search_web falls back to duckduckgo", hits and hits[0]["provider"] == "duckduckgo" and "Starship" in hits[0]["title"])
+        check("run4 agent loop searches then reads pages", sources and "Flight 11" in (sources[0].get("content") or "") and sources[0].get("url") == "https://example.com/starship")
+        note = main.live_capabilities_note([], web=True)
+        check("prompt says it can search via duckduckgo", "duckduckgo" in note.lower() and "never say you cannot browse the web" in note.lower())
+        web_q = "Cite sources for the latest SpaceX news."
+        check(
+            "standard route uses web tools with duckduckgo-only config",
+            main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), False, False, False) is True
+            and main.everyday_route(web_q)["everyday"] is False,
+        )
+    finally:
+        run4.SEARXNG_URL = saved_searx
+        run4.BRAVE_SEARCH_API_KEY = saved_brave
 
     with TestClient(main.app) as client:
         home = client.get("/")

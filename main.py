@@ -722,13 +722,21 @@ BASE_SYSTEM_PROMPT = (
     "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
     "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
     "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts, stats, or names of models, repos, packages or datasets. If unsure, say so.\n"
-    "5. Never output tool-call tags."
+    "5. Never output tool-call tags.\n"
+    "6. When a system note lists connected apps or live web search, use those tools and results. Never claim you cannot access a connected app or cannot search the web."
 )
 
 DESKTOP_CAPABILITY_NOTE = (
     "You are running inside the Daedalus desktop app on the user's computer. "
     "You can control that computer, including apps, the browser, files, and the keyboard and mouse. "
     "Never say that you cannot control the computer."
+)
+
+WEB_CAPABILITY_NOTE = (
+    "You can search the web and read pages on this turn. Search uses DuckDuckGo by default "
+    "(SearXNG or Brave when those are configured). Hits and page excerpts arrive as LIVE WEB INDEX "
+    "with numbered citations; quote them and never invent links. "
+    "Never say you cannot browse the web, search the internet, or look up current information."
 )
 
 TIER_BOOSTER_FREE = "Be concise but correct: work out the key step before answering, give the result first, then brief reasoning."
@@ -1930,7 +1938,8 @@ def classify_task_complexity(text: str, is_stem: bool, previous_user_text: Optio
     if TRIVIAL_PATTERNS.match(t):
         return "trivial"
     if not previous_user_text and len(t) <= 12 and not is_stem and "?" not in t and not re.search(r"\d", t):
-        return "trivial"
+        if not needs_web_lookup(t) and not github_question(t):
+            return "trivial"
     lower = t.lower()
     if "```" in t or len(t) > 600 or any(k in lower for k in HARD_REASONING_KWS):
         return "hard"
@@ -8298,6 +8307,14 @@ def lookup_plan(text: str) -> Dict[str, Any]:
     return {"web": bool(web), "kinds": kinds}
 
 
+def should_use_web_tools(text: str, complexity: str, everyday: bool, self_contained: bool, pure_build: bool, extra_urls: bool = False) -> bool:
+    """Standard (non-everyday) turns search the web and read pages when the prompt needs live sources."""
+    if everyday or complexity == "trivial" or self_contained or pure_build or is_personal_or_account_query(text):
+        return False
+    lower = (text or "").lower()
+    return bool(lookup_plan(text)["web"] or extra_urls or "fact-check" in lower or "fact check" in lower)
+
+
 def news_item_fresh(ts: float, query: str, now: Optional[float] = None, max_age_s: float = 36 * 3600) -> bool:
     """Clock timestamps must be recent when the question says today or latest. Ranking scores below 1e9 are not clock times."""
     now_s = time.time() if now is None else float(now)
@@ -8688,7 +8705,11 @@ async def verify_named_resources(reply: str, user_text: str, known: str = "") ->
 def is_personal_or_account_query(text: str) -> bool:
     lower = text.lower().strip()
     pats = ["my username", "my name", "call me", "who am i", "my birthday", "my account", "my plan", "who are you", "your name", "our mission codename"]
-    return any(p in lower for p in pats) or (len(lower.split()) <= 2 and not extract_urls(text))
+    if any(p in lower for p in pats):
+        return True
+    if len(lower.split()) <= 2 and not extract_urls(text) and not needs_web_lookup(text) and not github_question(text):
+        return True
+    return False
 
 
 def clean_html(html: str, max_chars: int = 2400) -> str:
@@ -10378,45 +10399,74 @@ def _mcp_terms(text_in: str) -> List[str]:
     for w in re.findall(r"[a-z0-9]+", t):
         if len(w) < 3 or w in MCP_STOPWORDS:
             continue
-        out.append(w[:-1] if len(w) > 4 and w.endswith("s") else w)
+        if w.endswith("ies") and len(w) > 5:
+            out.append(w[:-3] + "y")
+        elif len(w) > 4 and w.endswith("s"):
+            out.append(w[:-1])
+        else:
+            out.append(w)
     return out
+
+
+def _mcp_pick_tool(conn: McpConnection, t: Dict[str, Any]) -> Dict[str, Any]:
+    fname = re.sub(r"[^A-Za-z0-9_-]", "_", f"c{conn.id}__{t['name']}")[:64]
+    return {"fname": fname, "conn_id": conn.id, "server": conn.name, "slug": conn.slug, "tool": t["name"],
+            "destructive": mcp_tool_is_destructive(t),
+            "spec": {"type": "function", "function": {"name": fname, "description": _cap(f"[{conn.name}] " + (t.get("description") or t["name"]), MCP_DESC_CAP),
+                                                      "parameters": mcp_slim_schema(t.get("inputSchema") or {})}}}
 
 
 def mcp_select_tools(user_text: str, conns: List[McpConnection]) -> List[Dict[str, Any]]:
     """Cheap lexical relevance filter: only tools whose name, server or description overlap the message."""
     q = set(_mcp_terms(user_text))
     lowered = (user_text or "").lower()
-    if not q:
-        return []
+    if "repository" in q:
+        q.add("repo")
     scored = []
-    for conn in conns:
-        try:
-            tools = json.loads(conn.tools_cache or "[]")
-            disabled = set(json.loads(conn.disabled_tools or "[]"))
-        except ValueError:
-            continue
-        server_hit = conn.name.lower() in lowered or conn.slug.lower() in lowered
-        registry = bool(re.search(r"hugging\s?face|\bhf\b|npm|pypi|crates", (conn.name or "") + " " + (conn.slug or ""), re.I))
-        if registry and not server_hit and not is_resource_question(user_text) and not named_hub_repo_ids(user_text):
-            continue
-        for t in tools:
-            if t.get("name") in disabled:
+    if q:
+        for conn in conns:
+            try:
+                tools = json.loads(conn.tools_cache or "[]")
+                disabled = set(json.loads(conn.disabled_tools or "[]"))
+            except ValueError:
                 continue
-            name_terms = set(_mcp_terms(t.get("name", "")))
-            desc_terms = set(_mcp_terms((t.get("description") or "")[:300]))
-            score = 3 * len(q & name_terms) + len(q & desc_terms) + (3 if server_hit else 0)
-            if score >= 3 and (server_hit or q & name_terms or len(q & desc_terms) >= 4):
-                scored.append((score, conn, t))
+            server_hit = conn.name.lower() in lowered or conn.slug.lower() in lowered
+            registry = bool(re.search(r"hugging\s?face|\bhf\b|npm|pypi|crates", (conn.name or "") + " " + (conn.slug or ""), re.I))
+            if registry and not server_hit and not is_resource_question(user_text) and not named_hub_repo_ids(user_text):
+                continue
+            for t in tools:
+                if t.get("name") in disabled:
+                    continue
+                name_terms = set(_mcp_terms(t.get("name", "")))
+                desc_terms = set(_mcp_terms((t.get("description") or "")[:300]))
+                score = 3 * len(q & name_terms) + len(q & desc_terms) + (3 if server_hit else 0)
+                if score >= 3 and (server_hit or q & name_terms or len(q & desc_terms) >= 4):
+                    scored.append((score, conn, t))
     scored.sort(key=lambda x: -x[0])
     picked = []
     for i, (score, conn, t) in enumerate(scored[:MCP_MAX_TOOLS_PER_MESSAGE]):
-        fname = re.sub(r"[^A-Za-z0-9_-]", "_", f"c{conn.id}__{t['name']}")[:64]
         if (conn.slug == "gmail" or (conn.name or "").lower() == "gmail") and mcp_gmail_would_send(t.get("name", ""), {}):
             continue
-        picked.append({"fname": fname, "conn_id": conn.id, "server": conn.name, "slug": conn.slug, "tool": t["name"],
-                       "destructive": mcp_tool_is_destructive(t),
-                       "spec": {"type": "function", "function": {"name": fname, "description": _cap(f"[{conn.name}] " + (t.get("description") or t["name"]), MCP_DESC_CAP),
-                                                                  "parameters": mcp_slim_schema(t.get("inputSchema") or {})}}})
+        picked.append(_mcp_pick_tool(conn, t))
+    if github_question(user_text) and not github_write_question(user_text):
+        picked = [p for p in picked if not p.get("destructive")]
+    wanted = github_read_tools_for(user_text) if github_question(user_text) else []
+    if wanted:
+        have = {p["tool"] for p in picked}
+        for conn in conns:
+            if (conn.slug or "") != "github":
+                continue
+            try:
+                tools = json.loads(conn.tools_cache or "[]")
+                disabled = set(json.loads(conn.disabled_tools or "[]"))
+            except ValueError:
+                continue
+            by_name = {t.get("name"): t for t in tools if t.get("name")}
+            for name in wanted:
+                if name in have or name in disabled or name not in by_name:
+                    continue
+                picked.append(_mcp_pick_tool(conn, by_name[name]))
+                have.add(name)
     return picked
 
 
@@ -10887,10 +10937,109 @@ def _connect_tool(name: str, description: str, props: Dict[str, Any], read_only:
     return tool
 
 
+def github_question(text: str) -> bool:
+    """True when the user is asking about GitHub repos, issues, PRs, or files."""
+    t = (text or "").lower()
+    if re.search(r"\bhugging\s?face\b|\bhuggingface\b", t) and not re.search(r"\bgithub\b", t):
+        return False
+    if re.search(r"\bgithub(?:\.com)?\b", t):
+        return True
+    if re.search(r"\b(?:repos?|repositor(?:y|ies))\b", t) and re.search(
+        r"\b(?:my|mine|our|i have|do i have|show me|list|connected)\b", t
+    ):
+        return True
+    if re.search(r"\b(?:pull requests?|\bprs?\b|issues?)\b", t) and re.search(r"\b(?:my|mine|our|repo|github)\b", t):
+        return True
+    if re.search(r"\b(?:files?|contents?|readme)\b", t) and re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t):
+        return True
+    return False
+
+
+def github_write_question(text: str) -> bool:
+    t = (text or "").lower()
+    return bool(re.search(
+        r"\b(?:create|open|commit|push|merge|comment on|leave a comment|new (?:repo|repository|issue|pr|pull)|update (?:the )?file|edit (?:the )?file|delete)\b",
+        t,
+    ))
+
+
+def github_read_tools_for(text: str) -> List[str]:
+    t = (text or "").lower()
+    wants_issues = bool(re.search(r"\bissues?\b", t))
+    wants_prs = bool(re.search(r"\b(?:pull requests?|\bprs?\b)\b", t))
+    wants_files = bool(re.search(r"\b(?:files?|contents?|readme)\b", t) and re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t))
+    wants_repos = bool(re.search(r"\b(?:repos?|repositor(?:y|ies)|github)\b", t))
+    out: List[str] = []
+    if wants_repos:
+        out.append("github_list_repos")
+    if wants_issues:
+        out.append("github_list_issues")
+    if wants_prs:
+        out.append("github_list_prs")
+    if wants_files:
+        out.append("github_list_files")
+    if not out:
+        out.append("github_list_repos")
+    return out
+
+
+def _gh_repo_from_text(text: str) -> Tuple[str, str, str]:
+    raw = text or ""
+    m = re.search(
+        r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/(?:blob|tree)/[^/\s]+/([A-Za-z0-9_./-]+))?",
+        raw,
+        re.I,
+    )
+    if not m:
+        m = re.search(r"\b([A-Za-z0-9][A-Za-z0-9_.-]{0,38})/([A-Za-z0-9_.-]+)(?:/(?:blob|tree)/[^/\s]+/([A-Za-z0-9_./-]+))?", raw)
+        if m and "." in m.group(1):
+            m = None
+    if not m:
+        return "", "", ""
+    return _gh_part(m.group(1)), _gh_part(m.group(2)), _gh_path(m.group(3) or "")
+
+
+def live_capabilities_note(conns: Optional[List["McpConnection"]] = None, web: bool = True) -> str:
+    """Tell the model which apps are connected and that web search is available."""
+    parts: List[str] = []
+    apps: List[str] = []
+    tool_bits: List[str] = []
+    for conn in conns or []:
+        label = (conn.name or conn.slug or "").strip()
+        if label and label not in apps:
+            apps.append(label)
+        try:
+            tools = json.loads(conn.tools_cache or "[]")
+        except ValueError:
+            tools = []
+        for t in tools:
+            n = t.get("name") or ""
+            if not n:
+                continue
+            kind = "needs confirmation" if mcp_tool_is_destructive(t) else "read"
+            tool_bits.append(f"{n} ({kind})")
+    if apps:
+        parts.append(
+            "Connected apps for this user: " + ", ".join(apps) + ". "
+            "Those apps are available right now. Use CONNECTED APP RESULTS when present. "
+            "Never say you cannot access a connected app, its repositories, or its data. "
+            "Read tools may already have been run for this turn. "
+            "Create, update, delete, and comment actions wait for a confirmation card."
+        )
+        if tool_bits:
+            parts.append("Available connected-app tools: " + ", ".join(tool_bits[:28]) + ".")
+    if web:
+        parts.append(WEB_CAPABILITY_NOTE)
+    return "\n".join(parts)
+
+
 CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
     "github": [
         _connect_tool("github_list_repos", "List the signed-in user's GitHub repositories.", {"per_page": {"type": "integer"}}),
         _connect_tool("github_list_issues", "List GitHub issues. Pass owner and repo, or omit both to list the signed-in user's issues.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+        _connect_tool("github_list_prs", "List GitHub pull requests. Pass owner and repo, or omit both to list the signed-in user's pull requests.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+        _connect_tool("github_list_files", "List files in a GitHub repository, or read one file. Pass owner, repo, and optional path.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}}),
         _connect_tool("github_create_repo", "Create a GitHub repository for the signed-in user. Needs confirmation.",
                      {"name": {"type": "string"}, "description": {"type": "string"}, "private": {"type": "boolean"}}, read_only=False, destructive=True),
         _connect_tool("github_commit_file", "Create or update a file in a GitHub repository and commit it. Needs confirmation.",
@@ -11056,6 +11205,46 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
                 return "GitHub did not return issues."
             lines = [f"#{item.get('number')} {item.get('title')}" for item in body[:10] if isinstance(item, dict) and item.get("title")]
             return _connect_clip("\n".join(lines) or "No issues.")
+        if tool == "github_list_prs":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            if bool(owner) != bool(repo):
+                return "Pass both owner and repo, or neither."
+            if owner and repo:
+                status, body = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/pulls", headers=headers, params={"per_page": 10, "state": "open"})
+                items = body if isinstance(body, list) else []
+            else:
+                status, body = await connect_http("GET", "https://api.github.com/search/issues", headers=headers, params={"q": "is:pr author:@me", "per_page": 10})
+                items = (body.get("items") or []) if isinstance(body, dict) else []
+            if status != 200:
+                return "GitHub did not return pull requests."
+            lines = [f"#{item.get('number')} {item.get('title')}" for item in items[:10] if isinstance(item, dict) and item.get("title")]
+            return _connect_clip("\n".join(lines) or "No pull requests.")
+        if tool == "github_list_files":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            path = _gh_path(args.get("path"))
+            if not owner or not repo:
+                return "Pass owner and repo."
+            encoded = urllib.parse.quote(path, safe="/") if path else ""
+            url = f"https://api.github.com/repos/{owner}/{repo}/contents" + (f"/{encoded}" if encoded else "")
+            status, body = await connect_http("GET", url, headers=headers)
+            if status != 200:
+                return "GitHub did not return files."
+            if isinstance(body, list):
+                lines = []
+                for item in body[:40]:
+                    if isinstance(item, dict) and item.get("name"):
+                        lines.append(f"{item.get('type') or 'file'} {item.get('path') or item.get('name')}")
+                return _connect_clip("\n".join(lines) or "No files.")
+            if isinstance(body, dict):
+                name = body.get("path") or body.get("name") or path or "file"
+                if body.get("encoding") == "base64" and body.get("content"):
+                    try:
+                        raw = base64.b64decode(str(body.get("content")).encode()).decode("utf-8", "replace")
+                    except Exception:
+                        raw = "(binary file)"
+                    return _connect_clip(f"{name}\n{raw}")
+                return _connect_clip(str(body.get("html_url") or name))
+            return "GitHub did not return files."
         if tool == "github_create_repo":
             name = _gh_part(args.get("name"))
             if not name:
@@ -11173,6 +11362,28 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
         lines = [str(item.get("name")) for item in (body.get("files") or [])[:10] if isinstance(item, dict) and item.get("name")]
         return _connect_clip("\n".join(lines) or "No files.")
     return "Unknown tool."
+
+
+async def connect_run_github_reads(db: Session, user: "User", user_text: str, conn: McpConnection) -> List[Dict[str, Any]]:
+    """Call GitHub read tools for this prompt so the 1.2 answer does not depend on Groq tool_choice."""
+    names = github_read_tools_for(user_text)
+    owner, repo, path = _gh_repo_from_text(user_text)
+    results: List[Dict[str, Any]] = []
+    for tool in names:
+        args: Dict[str, Any] = {}
+        if tool in ("github_list_issues", "github_list_prs", "github_list_files"):
+            if owner and repo:
+                args = {"owner": owner, "repo": repo}
+            elif tool == "github_list_files":
+                continue
+            if tool == "github_list_files" and path:
+                args["path"] = path
+        try:
+            out = await connect_call_tool(db, user, "github", tool, args)
+        except Exception:
+            out = "That connected app couldn't complete the request. Please try again."
+        results.append({"server": conn.name or "GitHub", "tool": tool, "args": args, "out": out})
+    return results
 
 
 def _connect_page(ok: bool, msg: str) -> HTMLResponse:
@@ -13223,8 +13434,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
         self_contained = is_self_contained_problem(user_text)
-        should_run_rag = (not everyday) and complexity != "trivial" and not self_contained and not is_personal_or_account_query(user_text) and not pure_build_request and (
-            lookup_plan(user_text)["web"] or bool(allowed_urls) or "fact-check" in lowered_text or "fact check" in lowered_text
+        should_run_rag = should_use_web_tools(
+            user_text, complexity, everyday, self_contained, pure_build_request, extra_urls=bool(allowed_urls)
         )
 
         async def _opt_math():
@@ -13314,6 +13525,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
+        mcp_conns: List[McpConnection] = []
+        if mcp_allowed(user):
+            mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
+            if mcp_conns:
+                connect_sync_tool_cache(db, user)
+                mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
         if mcp_allowed(user) and not (everyday and mcp_resume is None):
             mcp_out = None
             mcp_state: Optional[Dict[str, Any]] = mcp_resume
@@ -13322,16 +13539,24 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 if mcp_resume is not None:
                     mcp_out = await mcp_run_tool_loop(db, user, mcp_resume, trace_log)
                 else:
-                    mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
-                    if mcp_conns:
-                        connect_sync_tool_cache(db, user)
-                        mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
                     mcp_picked = mcp_select_tools(user_text, mcp_conns) if mcp_conns else []
-                    if mcp_picked:
-                        mcp_state = {"picked": mcp_picked, "model": MODEL_PAID, "round": 0, "results": [], "queued": [], "user_text": user_text, "conv_id": conv.id,
+                    prefetch_results: List[Dict[str, Any]] = []
+                    gh_conn = next((c for c in mcp_conns if (c.slug or "") == "github"), None)
+                    if gh_conn and github_question(user_text):
+                        prefetch_results = await connect_run_github_reads(db, user, user_text, gh_conn)
+                        for r in prefetch_results:
+                            trace_log.append(f"Connect: {r['server']} · {r['tool']}")
+                    rest = [p for p in mcp_picked if p["tool"] not in {r["tool"] for r in prefetch_results}]
+                    need_loop = bool(rest) and (
+                        github_write_question(user_text) or any(p.get("destructive") for p in rest) or not prefetch_results
+                    )
+                    if need_loop:
+                        mcp_state = {"picked": rest, "model": MODEL_PAID, "round": 0, "results": list(prefetch_results), "queued": [], "user_text": user_text, "conv_id": conv.id,
                                      "convo": [{"role": "system", "content": "You can call the user's connected app tools. Call a tool only when it is needed to answer; otherwise reply with no tool call. Use the fewest calls possible."},
                                                {"role": "user", "content": user_text[:4000]}]}
                         mcp_out = await mcp_run_tool_loop(db, user, mcp_state, trace_log)
+                    elif prefetch_results:
+                        mcp_out = {"done": True, "results": prefetch_results}
             except Exception as e:
                 print(f"[mcp] tool loop failed: {type(e).__name__}: {_cap(e, 160)}")
                 if mcp_state and mcp_state.get("results"):
@@ -13347,6 +13572,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 mcp_used = True
                 should_run_rag = should_run_rag and bool(re.search(r"\b(?:news|latest|search the web|sources?|cite)\b", lowered_text))
             stage_times["mcp"] = round(time.monotonic() - t_mcp, 2)
+        if not everyday:
+            cap = live_capabilities_note(mcp_conns, web=True)
+            if cap:
+                messages.append({"role": "system", "content": cap})
         wants_run = bool(RUN_REQUEST.search(user_text))
         user_code_run = None
         if wants_run and re.search(r"```", user_text):
