@@ -564,7 +564,7 @@
       .code-actions { flex-wrap: wrap; }
       header { padding: var(--sp-2) var(--sp-3); }
       .header-right { gap: 6px; justify-content: flex-end; }
-      #logout-btn, #plans-btn, #apps-btn { padding: 5px 10px; font-size: 0.72rem; }
+      #share-chat-btn, #temp-chat-btn { padding: 5px 9px; font-size: 0.72rem; }
       .ld-upd-teaser { display: none; }
     }
     /* Landing: updates bar and panel */
@@ -639,14 +639,14 @@
     }
     @media (max-width: 480px) {
       header { flex-wrap: wrap; align-items: center; row-gap: 8px; column-gap: 8px; justify-content: flex-start; }
-      .header-left { display: contents; }
-      .header-right { order: 4; margin-left: auto; flex-wrap: wrap; row-gap: 4px; gap: 6px; }
+      .header-left { min-width: 0; flex: 1; }
+      .header-right { margin-left: auto; flex-wrap: nowrap; gap: 6px; }
       .brand-header .badge, #edit-name-btn { display: none; }
       #status { display: block; flex: 1 0 100%; order: 5; font-size: 0.72rem; line-height: 1.3; }
       .brand-header span { font-size: 0.95rem; }
-      #model-tabs-wrap { order: 5; width: 100%; justify-content: center; }
-      .model-tab-btn { flex: 1; justify-content: center; }
-      #logout-btn, #plans-btn, #apps-btn { padding: 5px 9px; }
+      #model-tabs-wrap { width: 100%; justify-content: flex-start; }
+      .model-tab-btn { flex: none; justify-content: center; }
+      #share-chat-btn, #temp-chat-btn { padding: 5px 8px; font-size: 0.7rem; }
       #message { font-size: 16px; }
       #message::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .um-text { font-size: 0.7rem; }
@@ -699,7 +699,7 @@
       .ld-hero picture { width: 140px; max-width: 42vw; }
       .ld-section { padding: 48px 0; }
       .auth-card { padding: 24px 18px; border-radius: 14px; }
-      #send-btn, #reset-btn, .icon-btn { min-height: 40px; min-width: 40px; }
+      #send-btn, .icon-btn { min-height: 40px; min-width: 40px; }
       .typing-status { padding-left: 0; }
       .msg.ai.streaming .body { min-height: 1.4em; }
     }
@@ -717,30 +717,84 @@
     .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
     .provider-row .off { color: #a1a1aa; font-size: 0.78rem; }
     .dev-confirm { margin-top: 12px; border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
-    /* Memory, chat org, export, feedback, temp chats, referrals. */
+    /* ChatGPT/Claude-style shell: collapsible sidebar, centered chat, hover actions. */
+    .sidebar-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 4px; }
+    .sidebar-brand .brand-header { font-size: 0.95rem; }
+    #sidebar-collapse {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-size: 1.1rem; line-height: 1;
+      display: none; align-items: center; justify-content: center; flex: none;
+    }
+    #sidebar-collapse:hover { color: var(--text); border-color: var(--border-strong); }
     .sidebar-top { display: flex; gap: 8px; }
     .sidebar-top #new-chat-btn { flex: 1; }
-    #temp-chat-btn { border-radius: 10px; border: 1px solid var(--border-strong); background: #111116; color: #c9c9d3; padding: 10px 10px; font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
-    #temp-chat-btn.on, #temp-chat-btn:hover { border-color: rgba(250,204,21,0.55); color: #fde68a; }
-    #conv-search { width: 100%; box-sizing: border-box; margin: 8px 10px 6px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.8rem; }
-    #conv-folders { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+    #conv-search { width: calc(100% - 20px); box-sizing: border-box; margin: 4px 10px 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.8rem; }
+    #conv-folders { display: none; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+    #conv-folders.show { display: flex; }
     .folder-chip { border: 1px solid var(--border); background: transparent; color: #9a9aa4; border-radius: 999px; padding: 3px 9px; font: inherit; font-size: 0.72rem; cursor: pointer; }
     .folder-chip.on, .folder-chip:hover { color: #fff; border-color: rgba(255,255,255,0.28); }
     .conv-item { display: flex; align-items: center; gap: 6px; }
     .conv-item .title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .conv-item .pin, .conv-item .more, .conv-item .del { background: transparent; border: none; color: #6e6e78; cursor: pointer; padding: 2px 5px; font-size: 0.82rem; }
-    .conv-item .pin.on, .conv-item.pinned .pin { color: #fde68a; }
+    .conv-item .more { background: transparent; border: none; color: #6e6e78; cursor: pointer; padding: 2px 6px; font-size: 0.9rem; opacity: 0; }
+    .conv-item:hover .more, .conv-item.active .more { opacity: 1; }
     .conv-item.temp .title-text::before { content: "⏱ "; }
     .conv-more { position: fixed; z-index: 90; background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 6px; min-width: 160px; box-shadow: 0 12px 40px rgba(0,0,0,0.45); }
     .conv-more button { display: block; width: 100%; text-align: left; background: transparent; border: none; color: #ececf1; padding: 7px 10px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 0.8rem; }
     .conv-more button:hover { background: rgba(255,255,255,0.06); }
-    .sidebar-foot { display: flex; flex-direction: column; gap: 8px; }
-    .sidebar-foot button { background: transparent; border: 1px solid var(--border); color: #c9c9d3; border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 0.78rem; cursor: pointer; text-align: left; }
-    .sidebar-foot button:hover { border-color: rgba(255,255,255,0.22); color: #fff; }
-    .msg-actions { display: flex; gap: 4px; margin-top: 6px; opacity: 0.55; }
+    .sidebar-foot { display: flex; flex-direction: column; gap: 8px; position: relative; padding: 10px 10px 14px; }
+    #account-btn {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+      background: transparent; border: 1px solid var(--border); color: #ececf1; border-radius: 10px;
+      padding: 8px 10px; font: inherit; font-size: 0.82rem; cursor: pointer; text-align: left;
+    }
+    #account-btn:hover, #account-btn[aria-expanded="true"] { border-color: rgba(255,255,255,0.22); }
+    #account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+    #account-btn #plan-badge { flex: none; margin: 0; cursor: default; }
+    .account-menu {
+      position: absolute; left: 10px; right: 10px; bottom: calc(100% - 6px); z-index: 92;
+      background: #111116; border: 1px solid var(--border-strong); border-radius: 10px; padding: 6px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+    }
+    .account-menu[hidden] { display: none !important; }
+    .account-menu button, .account-menu a {
+      display: block; width: 100%; text-align: left; background: transparent; border: none;
+      color: #ececf1; padding: 8px 10px; border-radius: 7px; cursor: pointer; font: inherit;
+      font-size: 0.82rem; text-decoration: none;
+    }
+    .account-menu button:hover, .account-menu a:hover { background: rgba(255,255,255,0.06); }
+    .account-menu #logout-btn, .account-menu #plans-btn, .account-menu #apps-btn, .account-menu #dev-btn,
+    .account-menu #routines-btn, .account-menu #admin-link, .account-menu #reset-btn, .account-menu #memory-btn,
+    .account-menu #invite-open, .account-menu #edit-name-btn {
+      display: block; width: 100%; max-width: none; height: auto; min-height: 0; background: transparent;
+      border: none; border-radius: 7px; padding: 8px 10px; color: #ececf1; font-size: 0.82rem; font-weight: 500;
+    }
+    .chat-title-wrap { min-width: 0; flex: 1; }
+    #chat-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; font-size: 0.95rem; }
+    #share-chat-btn, #temp-chat-btn {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      font-size: 0.74rem; padding: 5px 10px; border-radius: 8px; cursor: pointer; font-weight: 550;
+    }
+    #share-chat-btn:hover, #temp-chat-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    #temp-chat-btn.on { color: #fde68a; border-color: rgba(250,204,21,0.45); }
+    .composer-main { display: flex; align-items: flex-end; gap: 8px; width: 100%; }
+    .composer-tools { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 4px 0; overflow-x: auto; }
+    .input-row { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 10px; }
+    #model-tabs-wrap { background: transparent; border: none; padding: 0; gap: 4px; }
+    .model-tab-btn { padding: 4px 9px; font-size: 0.7rem; }
+    .msg-actions { display: flex; gap: 2px; margin-top: 6px; opacity: 0; transition: opacity .12s var(--ease); }
     .msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
-    .msg-actions button { background: transparent; border: 1px solid var(--border); color: #9a9aa4; border-radius: 7px; padding: 2px 8px; font: inherit; font-size: 0.72rem; cursor: pointer; }
-    .msg-actions button.on { color: #f4f4f6; border-color: rgba(255,255,255,0.28); }
+    .msg-actions button { background: transparent; border: none; color: #8e8e98; border-radius: 6px; padding: 3px 7px; font: inherit; font-size: 0.7rem; cursor: pointer; }
+    .msg-actions button:hover { background: rgba(255,255,255,0.06); color: #f4f4f6; }
+    .msg-actions button.on { color: #f4f4f6; }
+    @media (hover: none) { .msg-actions { opacity: 0.9; } .conv-item .more { opacity: 1; } }
+    @media (min-width: 721px) {
+      #sidebar-collapse { display: flex; }
+      #menu-btn { display: none; }
+      body.sidebar-collapsed #sidebar {
+        width: 0; min-width: 0; border-right-width: 0; overflow: hidden; pointer-events: none; opacity: 0;
+      }
+      body.sidebar-collapsed #menu-btn { display: flex; align-items: center; justify-content: center; }
+    }
     #memory-modal, #invite-modal, #routines-modal, #dev-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
     #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open { display: flex; }
     .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
@@ -924,42 +978,49 @@
     <div id="sidebar-overlay"></div>
     <div class="chat-body">
         <aside id="sidebar">
-        <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button><button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temp</button></div>
+        <div class="sidebar-brand">
+          <div class="brand-header">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g transform="translate(100,100) rotate(-28)" fill="#ffffff"><path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/><path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/><path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/><path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/><path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/><circle cx="58" cy="-22" r="8"/><circle cx="-58" cy="22" r="6.5"/></g></svg>
+            <span>Daedalus</span><span class="badge">web</span>
+          </div>
+          <button type="button" id="sidebar-collapse" title="Close sidebar" aria-label="Close sidebar">‹</button>
+        </div>
+        <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button></div>
         <input id="conv-search" type="search" placeholder="Search chats" autocomplete="off" />
         <div id="conv-folders"></div>
         <div id="conv-list"></div>
         <div class="sidebar-foot">
-          <button type="button" id="memory-btn">Memory</button>
-          <button type="button" id="invite-open">Invite a friend</button>
-          <a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a>
+          <button type="button" id="account-btn" aria-haspopup="menu" aria-expanded="false">
+            <span id="account-name">Account</span>
+            <span id="plan-badge">free</span>
+          </button>
+          <div id="account-menu" class="account-menu" hidden>
+            <button type="button" id="edit-name-btn"><span id="user-label"></span> <span>Rename</span></button>
+            <button type="button" id="memory-btn">Memory</button>
+            <button type="button" id="routines-btn">Routines</button>
+            <button type="button" id="dev-btn" style="display:none">Dev</button>
+            <button type="button" id="apps-btn" style="display:none">Connect Apps</button>
+            <button type="button" id="plans-btn">Plans</button>
+            <button type="button" id="invite-open">Invite a friend</button>
+            <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
+            <button type="button" id="reset-btn">Reset chat</button>
+            <button type="button" id="logout-btn">Log out</button>
+            <a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a>
+          </div>
         </div>
       </aside>
       <div class="main-col">
         <header>
           <div class="header-left">
-            <button type="button" id="menu-btn">☰</button>
-            <div class="brand-header">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g transform="translate(100,100) rotate(-28)" fill="#ffffff"><path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/><path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/><path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/><path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/><path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/><circle cx="58" cy="-22" r="8"/><circle cx="-58" cy="22" r="6.5"/></g></svg>
-              <span>Daedalus</span><span class="badge">web</span>
+            <button type="button" id="menu-btn" title="Open sidebar" aria-label="Open sidebar">☰</button>
+            <div class="brand-header chat-title-wrap">
+              <span id="chat-title">New chat</span>
             </div>
-            <button type="button" id="plan-badge">free</button>
-            <div id="model-tabs-wrap">
-              <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
-              <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1">Daedalus 1.1</button>
-              <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2">Daedalus 1.2</button>
-              <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol" style="display:none">Pilot</button>
-              <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra" style="display:none">Commander</button>
-            </div>
+            <span id="status">Ready</span>
           </div>
           <div class="header-right">
-            <span id="status">Ready</span>
-            <button type="button" id="edit-name-btn"><span id="user-label"></span> <span>✎</span></button>
-            <button type="button" id="apps-btn" style="display:none">Connect Apps</button>
-            <button type="button" id="dev-btn" style="display:none">Dev</button>
-            <button type="button" id="routines-btn">Routines</button>
-            <button type="button" id="plans-btn">Plans</button>
-            <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
-            <button type="button" id="logout-btn">Log out</button>
+            <button type="button" id="share-chat-btn" title="Copy a read-only share link">Share</button>
+            <button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary</button>
           </div>
         </header>
         <div id="chat"></div>
@@ -975,11 +1036,21 @@
             <div class="um-track"><div class="um-fill" id="um-fill"></div></div>
           </div>
           <div class="input-row" id="composer-row">
-            <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
-            <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
-            <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
-            <button type="button" class="btn" id="reset-btn">Reset</button>
-            <button type="button" class="btn" id="send-btn">Send ↑</button>
+            <div class="composer-main">
+              <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
+              <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
+              <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
+              <button type="button" class="btn" id="send-btn">Send ↑</button>
+            </div>
+            <div class="composer-tools" aria-label="Model">
+              <div id="model-tabs-wrap">
+                <button type="button" class="model-tab-btn active" id="tab-1-0" data-model="daedalus-1.0">Daedalus 1.0</button>
+                <button type="button" class="model-tab-btn locked" id="tab-1-1v" data-model="daedalus-1.1">Daedalus 1.1</button>
+                <button type="button" class="model-tab-btn locked" id="tab-1-1" data-model="daedalus-1.2">Daedalus 1.2</button>
+                <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol" style="display:none">Pilot</button>
+                <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra" style="display:none">Commander</button>
+              </div>
+            </div>
           </div>
           <div class="temp-banner" id="temp-banner">Temporary chat. Memory is not written. This chat is removed when you log out.</div>
           <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a><a href="/status" target="_blank" rel="noopener">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
@@ -1954,7 +2025,7 @@ window.previewHtmlArtifact = function(btn) {
     const obNext2 = document.getElementById("ob-next-2");
     if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
     if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; setStatus("Ready"); maybeShowWelcome(); }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; userLabel.textContent = shown; const accountName = document.getElementById("account-name"); if (accountName) accountName.textContent = shown || "Account"; setStatus("Ready"); maybeShowWelcome(); restoreSidebarPref(); }
     function setStatus(text, color) {
       const idle = !text || text === "Ready";
       statusEl.textContent = idle ? "" : text;
@@ -2025,7 +2096,7 @@ window.previewHtmlArtifact = function(btn) {
       refreshUsage();
       planBadge.textContent = userPlan || "free";
       canUploads = userPlan === "plus" || userPlan === "premium" || userPlan === "dev" || userPlan === "pilot" || userPlan === "commander";
-      if (devBtn) devBtn.style.display = (userPlan === "dev" || (window.__daedalusOwner)) ? "inline-flex" : "none";
+      if (devBtn) devBtn.style.display = (userPlan === "dev" || (window.__daedalusOwner)) ? "block" : "none";
       verifyBanner.style.display = emailVerified ? "none" : "flex";
 
       const allowed = modelsForPlan(userPlan);
@@ -2207,6 +2278,14 @@ window.previewHtmlArtifact = function(btn) {
       box.querySelector("img").src = src;
       box.classList.add("open");
     }
+    function copyMessageText(div) {
+      const body = div && div.querySelector(".body");
+      const text = (body && (body.innerText || body.textContent) || "").trim();
+      if (!text) return;
+      const done = () => setStatus("Copied", "var(--green)");
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(done);
+      else done();
+    }
     function addMessage(role, text, traceItems, scrollToStart, imageUrl, meta) {
       text = String(text || "").replace(/^<!--COMPUTER_USE-->\s*/, "");
       document.getElementById("starter-grid")?.remove(); document.getElementById("empty-hero")?.remove();
@@ -2242,6 +2321,9 @@ window.previewHtmlArtifact = function(btn) {
       if (info.id) div.dataset.mid = String(info.id);
       if (role === "user" || role === "ai") {
         const bar = document.createElement("div"); bar.className = "msg-actions";
+        const copyBtn = document.createElement("button"); copyBtn.type = "button"; copyBtn.textContent = "Copy";
+        copyBtn.addEventListener("click", () => copyMessageText(div));
+        bar.appendChild(copyBtn);
         if (role === "user") {
           const ed = document.createElement("button"); ed.type = "button"; ed.textContent = "Edit";
           ed.addEventListener("click", () => editUserMessage(div, text));
@@ -2318,8 +2400,33 @@ window.previewHtmlArtifact = function(btn) {
       selectedFile = null; fileInput.value = ""; preview.style.display = "none";
       previewImg.src = ""; previewImg.style.display = "none"; previewFileBadge.style.display = "none";
     }
-    function closeSidebar() { sidebar.classList.remove("open"); sidebarOverlay.classList.remove("open"); }
-    function openSidebar() { sidebar.classList.add("open"); sidebarOverlay.classList.add("open"); }
+    function isMobileNav() { return window.matchMedia("(max-width: 720px)").matches; }
+    function closeAccountMenu() {
+      const menu = document.getElementById("account-menu"), btn = document.getElementById("account-btn");
+      if (menu) menu.hidden = true;
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }
+    function closeSidebar() { sidebar.classList.remove("open"); sidebarOverlay.classList.remove("open"); closeAccountMenu(); }
+    function collapseSidebar() {
+      if (isMobileNav()) { closeSidebar(); return; }
+      document.body.classList.add("sidebar-collapsed");
+      try { localStorage.setItem("daed_sidebar", "collapsed"); } catch (e) {}
+    }
+    function expandSidebar() {
+      document.body.classList.remove("sidebar-collapsed");
+      try { localStorage.setItem("daed_sidebar", "open"); } catch (e) {}
+    }
+    function restoreSidebarPref() {
+      if (isMobileNav()) { document.body.classList.remove("sidebar-collapsed"); return; }
+      let pref = "open";
+      try { pref = localStorage.getItem("daed_sidebar") || "open"; } catch (e) {}
+      document.body.classList.toggle("sidebar-collapsed", pref === "collapsed");
+    }
+    function openSidebar() {
+      if (isMobileNav()) { sidebar.classList.add("open"); sidebarOverlay.classList.add("open"); }
+      else expandSidebar();
+    }
+    window.addEventListener("resize", () => { if (isMobileNav()) document.body.classList.remove("sidebar-collapsed"); });
 
     function setAuthMode(mode) {
       isRegister = mode === "register"; isForgot = mode === "forgot"; hideError();
@@ -2340,8 +2447,30 @@ window.previewHtmlArtifact = function(btn) {
     if (forgotLink) forgotLink.addEventListener("click", () => { setAuthMode(isForgot ? "login" : "forgot"); });
     menuBtn.addEventListener("click", openSidebar);
     sidebarOverlay.addEventListener("click", closeSidebar);
+    const sidebarCollapse = document.getElementById("sidebar-collapse");
+    if (sidebarCollapse) sidebarCollapse.addEventListener("click", collapseSidebar);
+    const accountBtn = document.getElementById("account-btn");
+    const accountMenu = document.getElementById("account-menu");
+    if (accountBtn && accountMenu) {
+      accountBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const open = accountMenu.hidden;
+        accountMenu.hidden = !open;
+        accountBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      accountMenu.addEventListener("click", (e) => {
+        if (e.target && e.target.closest("button, a")) closeAccountMenu();
+      });
+    }
+    document.addEventListener("click", (e) => {
+      if (accountMenu && !accountMenu.hidden && !e.target.closest("#account-btn, #account-menu")) closeAccountMenu();
+    });
     plansBtn.addEventListener("click", () => openPlansWithUpsell(""));
-    planBadge.addEventListener("click", () => openPlansWithUpsell(""));
+    const shareChatBtn = document.getElementById("share-chat-btn");
+    if (shareChatBtn) shareChatBtn.addEventListener("click", () => {
+      if (!currentConvId) { setStatus("Open a chat to share it", "var(--amber)"); return; }
+      shareConversation(currentConvId);
+    });
     plansClose.addEventListener("click", () => { plansModal.classList.remove("open"); cashappBox.style.display = "none"; stopCashappPolling(); });
 
     function signupDeviceId() {
@@ -2358,8 +2487,8 @@ window.previewHtmlArtifact = function(btn) {
     }
     function applyOwnerAdmin(data) {
       window.__daedalusOwner = !!(data && data.owner);
-      if (adminLink) adminLink.style.display = data && data.owner ? "inline-flex" : "none";
-      if (devBtn) devBtn.style.display = (userPlan === "dev" || window.__daedalusOwner) ? "inline-flex" : "none";
+      if (adminLink) adminLink.style.display = data && data.owner ? "block" : "none";
+      if (devBtn) devBtn.style.display = (userPlan === "dev" || window.__daedalusOwner) ? "block" : "none";
     }
     function showSiteBanner(text) {
       const el = document.getElementById("site-banner");
@@ -2457,7 +2586,10 @@ window.previewHtmlArtifact = function(btn) {
       const form = new FormData(); form.append("display_name", next.trim());
       const res = await fetch("/update-profile", { method: "POST", headers: authHeaders(), body: form });
       const data = await res.json();
-      if (!data.error) { localStorage.setItem("nebula_name", data.display_name); userLabel.textContent = data.display_name; }
+      if (!data.error) {
+        localStorage.setItem("nebula_name", data.display_name); userLabel.textContent = data.display_name;
+        const accountName = document.getElementById("account-name"); if (accountName) accountName.textContent = data.display_name;
+      }
     });
 
     function renderCodePill(codeText, copied) {
@@ -2593,12 +2725,17 @@ window.previewHtmlArtifact = function(btn) {
       const menu = document.createElement("div"); menu.className = "conv-more";
       const actions = [
         ["Rename", async () => { const t = prompt("Rename chat:", c.title || "New chat"); if (t && t.trim()) { await patchConversation(c.id, { title: t.trim() }); refreshConversations(); } }],
-        [c.pinned ? "Unpin" : "Pin", async () => { await patchConversation(c.id, { pinned: c.pinned ? "0" : "1" }); refreshConversations(); }],
         ["Move to folder", async () => { const f = prompt("Folder name (blank to remove):", c.folder || ""); if (f !== null) { await patchConversation(c.id, { folder: f.trim() }); refreshConversations(); } }],
         ["Copy share link", () => shareConversation(c.id)],
         ["Revoke share link", async () => { await fetch("/conversations/" + c.id + "/share", { method: "DELETE", headers: authHeaders() }); setStatus("Share link revoked", "var(--green)"); }],
         ["Export Markdown", () => exportConversation(c.id, "md")],
         ["Export PDF", () => exportConversation(c.id, "pdf")],
+        ["Delete", async () => {
+          if (!confirm("Delete this chat?")) return;
+          const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
+          const d = await r.json(); currentConvId = d.conversation_id; localStorage.setItem("nebula_conv", String(currentConvId));
+          refreshConversations(); loadHistory();
+        }],
       ];
       actions.forEach(([label, fn]) => {
         const b = document.createElement("button"); b.type = "button"; b.textContent = label;
@@ -2626,25 +2763,31 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId && list.length) { currentConvId = list[0].id; localStorage.setItem("nebula_conv", String(currentConvId)); }
       if (convFolders) {
         convFolders.innerHTML = "";
-        const all = document.createElement("button"); all.type = "button"; all.className = "folder-chip" + (!convFolder ? " on" : ""); all.textContent = "All";
-        all.addEventListener("click", () => { convFolder = ""; refreshConversations(); });
-        convFolders.appendChild(all);
-        (data.folders || []).forEach(name => {
-          const b = document.createElement("button"); b.type = "button"; b.className = "folder-chip" + (convFolder === name ? " on" : ""); b.textContent = name;
-          b.addEventListener("click", () => { convFolder = name; refreshConversations(); });
-          convFolders.appendChild(b);
-        });
+        const folders = data.folders || [];
+        convFolders.classList.toggle("show", folders.length > 0 || !!convFolder);
+        if (folders.length || convFolder) {
+          const all = document.createElement("button"); all.type = "button"; all.className = "folder-chip" + (!convFolder ? " on" : ""); all.textContent = "All";
+          all.addEventListener("click", () => { convFolder = ""; refreshConversations(); });
+          convFolders.appendChild(all);
+          folders.forEach(name => {
+            const b = document.createElement("button"); b.type = "button"; b.className = "folder-chip" + (convFolder === name ? " on" : ""); b.textContent = name;
+            b.addEventListener("click", () => { convFolder = name; refreshConversations(); });
+            convFolders.appendChild(b);
+          });
+        }
       }
+      const titleEl = document.getElementById("chat-title");
+      const active = list.find(c => c.id === currentConvId);
+      if (titleEl) titleEl.textContent = (active && active.title) || "New chat";
       list.forEach(c => {
         const item = document.createElement("div");
-        item.className = "conv-item" + (c.id === currentConvId ? " active" : "") + (c.pinned ? " pinned" : "") + (c.temporary ? " temp" : "");
+        item.className = "conv-item" + (c.id === currentConvId ? " active" : "") + (c.temporary ? " temp" : "");
         item.title = "Double-click to rename chat";
-        item.innerHTML = '<button type="button" class="pin" title="Pin">📌</button><span class="title-text"></span><button type="button" class="more" title="More">⋯</button><button type="button" class="del">×</button>';
+        item.innerHTML = '<span class="title-text"></span><button type="button" class="more" title="More">⋯</button>';
         item.querySelector(".title-text").textContent = c.title || "New chat";
-        item.querySelector(".pin").classList.toggle("on", !!c.pinned);
         item.addEventListener("click", (e) => {
-          if (e.target.classList.contains("del") || e.target.classList.contains("more") || e.target.classList.contains("pin")) return;
-          currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); closeSidebar(); refreshConversations(); loadHistory();
+          if (e.target.classList.contains("more")) return;
+          currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); if (isMobileNav()) closeSidebar(); refreshConversations(); loadHistory();
         });
         item.addEventListener("dblclick", async () => {
           const nextTitle = prompt("Rename chat:", c.title || "New chat");
@@ -2652,14 +2795,7 @@ window.previewHtmlArtifact = function(btn) {
           await patchConversation(c.id, { title: nextTitle.trim() });
           refreshConversations();
         });
-        item.querySelector(".pin").addEventListener("click", async (e) => { e.stopPropagation(); await patchConversation(c.id, { pinned: c.pinned ? "0" : "1" }); refreshConversations(); });
         item.querySelector(".more").addEventListener("click", (e) => openConvMenu(e.currentTarget, c, e));
-        item.querySelector(".del").addEventListener("click", async (e) => {
-          e.stopPropagation(); if (!confirm("Delete this chat?")) return;
-          const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
-          const d = await r.json(); currentConvId = d.conversation_id; localStorage.setItem("nebula_conv", String(currentConvId));
-          refreshConversations(); loadHistory();
-        });
         convList.appendChild(item);
       });
       syncTempBanner();
@@ -2676,7 +2812,7 @@ window.previewHtmlArtifact = function(btn) {
         if (res.status !== 200) return;
         const data = await res.json(); currentConvId = data.id; localStorage.setItem("nebula_conv", String(data.id)); emptyConvIds.add(data.id);
         chatEl.innerHTML = ""; renderStarterCards();
-        closeSidebar(); await refreshConversations();
+        if (isMobileNav()) closeSidebar(); await refreshConversations();
         syncTempBanner();
       })().finally(() => { creatingConv = null; });
       return creatingConv;
@@ -3552,7 +3688,7 @@ window.previewHtmlArtifact = function(btn) {
       const msgEl = document.getElementById("apps-msg"), searchEl = document.getElementById("apps-search"), btn = document.getElementById("apps-btn");
       const sheet = document.getElementById("apps-sheet"), sheetBody = document.getElementById("apps-sheet-body"), sheetErr = document.getElementById("apps-sheet-err");
       let state = { catalog: [], connections: [], unavailable: [] }, loaded = false;
-      window.setMcpEnabled = function (on) { if (btn) btn.style.display = on ? (getComputedStyle(document.getElementById("plans-btn")).display || "inline-block") : "none"; };
+      window.setMcpEnabled = function (on) { if (btn) btn.style.display = on ? "block" : "none"; };
       function say(t, ok) { msgEl.textContent = t || ""; msgEl.className = "apps-banner" + (t ? " show" : "") + (ok ? " ok" : ""); if (t && msgEl.scrollIntoView) msgEl.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
       function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
       function busy(b, on, label) { b.disabled = on; b.classList.toggle("loading", on); if (label) b.textContent = label; }
