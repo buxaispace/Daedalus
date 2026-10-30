@@ -1,0 +1,979 @@
+"""Run 5: text tool-call JSON, live capabilities, code sandbox, deep research.
+
+Imported by main.py. No new tables: daily caps reuse usage_counters period keys.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from sqlalchemy import text as sql_text
+
+
+_APP = None
+_MAIN = None
+
+TEXT_TOOL_MAX_STEPS = max(1, int(os.getenv("TEXT_TOOL_MAX_STEPS", "4") or "4"))
+SANDBOX_TIMEOUT_S = max(2, int(os.getenv("SANDBOX_TIMEOUT_S", "12") or "12"))
+SANDBOX_MEMORY_MB = max(64, int(os.getenv("SANDBOX_MEMORY_MB", "256") or "256"))
+SANDBOX_REPAIR_TRIES = max(1, int(os.getenv("SANDBOX_REPAIR_TRIES", "2") or "2"))
+DEEP_RESEARCH_MAX_SEARCHES = max(1, int(os.getenv("DEEP_RESEARCH_MAX_SEARCHES", "4") or "4"))
+DEEP_RESEARCH_MAX_READS = max(1, int(os.getenv("DEEP_RESEARCH_MAX_READS", "4") or "4"))
+DEEP_RESEARCH_MAX_CHARS = max(800, int(os.getenv("DEEP_RESEARCH_MAX_CHARS", "2800") or "2800"))
+
+_SANDBOX_FILES: Dict[str, Dict[str, Any]] = {}
+_SANDBOX_FILES_LOCK = threading.Lock()
+_SANDBOX_FILE_TTL = 3600.0
+
+_CODE_FENCE = re.compile(r"```(?:python|py|python3)\s*\n([\s\S]*?)```", re.I)
+_JS_FENCE = re.compile(r"```(?:javascript|js|node)\s*\n([\s\S]*?)```", re.I)
+_OWNER_REPO = re.compile(r"\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)\b")
+_GH_URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", re.I)
+
+GITHUB_READ_TOOLS = (
+    "github_list_repos", "github_list_issues", "github_list_files", "github_list_prs", "github_get_file",
+)
+GITHUB_WRITE_TOOLS = (
+    "github_create_repo", "github_commit_file", "github_create_pr", "github_create_issue", "github_comment_issue",
+)
+SANDBOX_TOOLS = ("run_python", "run_javascript")
+
+TOOL_ALIASES = {
+    "github_list_files": "github_list_files",
+    "list_files": "github_list_files",
+    "list_repo_files": "github_list_files",
+    "github_list_repo_files": "github_list_files",
+    "github_get_contents": "github_list_files",
+    "github_list_repos": "github_list_repos",
+    "list_repos": "github_list_repos",
+    "list_repositories": "github_list_repos",
+    "github_list_issues": "github_list_issues",
+    "list_issues": "github_list_issues",
+    "github_list_prs": "github_list_prs",
+    "github_list_pulls": "github_list_prs",
+    "github_list_pull_requests": "github_list_prs",
+    "list_prs": "github_list_prs",
+    "list_pull_requests": "github_list_prs",
+    "github_get_file": "github_get_file",
+    "github_read_file": "github_get_file",
+    "github_get_content": "github_get_file",
+    "github_create_repo": "github_create_repo",
+    "github_commit_file": "github_commit_file",
+    "github_create_pr": "github_create_pr",
+    "github_create_issue": "github_create_issue",
+    "github_comment_issue": "github_comment_issue",
+    "run_python": "run_python",
+    "execute_python": "run_python",
+    "python_sandbox": "run_python",
+    "run_javascript": "run_javascript",
+    "run_js": "run_javascript",
+    "execute_javascript": "run_javascript",
+}
+
+SANDBOX_DAILY = {"free": 3, "plus": 12, "premium": 40, "dev": 40, "pilot": 40, "commander": 40}
+RESEARCH_DAILY = {"free": 1, "plus": 3, "premium": 8, "dev": 8, "pilot": 8, "commander": 8}
+SANDBOX_TIMEOUT_BY_PLAN = {"free": 6, "plus": 10, "premium": 18, "dev": 18, "pilot": 18, "commander": 18}
+SANDBOX_MEMORY_BY_PLAN = {"free": 128, "plus": 256, "premium": 512, "dev": 512, "pilot": 512, "commander": 512}
+
+_GITHUB_TOPIC = re.compile(
+    r"\b(?:github|repos?|repositor(?:y|ies)|issues?|pull requests?|\bprs?\b|readme|source files?)\b",
+    re.I,
+)
+_GITHUB_WRITE = re.compile(
+    r"\b(?:create|open|commit|push|comment on|file an?|new)\b.{0,40}\b(?:repo|repository|issue|pull request|\bpr\b|file)\b",
+    re.I,
+)
+_CODE_INTENT = re.compile(
+    r"\b(?:run (?:this |the )?(?:code|script|program)|execute|python|javascript|\bjs\b|plot|chart|matplotlib|numpy|sandbox)\b",
+    re.I,
+)
+
+
+def bind_app(app, main_mod) -> None:
+    global _APP, _MAIN
+    _APP = app
+    _MAIN = main_mod
+
+
+def _env_map(name: str, defaults: Dict[str, int]) -> Dict[str, int]:
+    raw = (os.getenv(name) or "").strip()
+    out = dict(defaults)
+    if not raw:
+        return out
+    for part in raw.split(","):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        try:
+            out[k.strip().lower()] = max(0, int(v.strip()))
+        except ValueError:
+            continue
+    return out
+
+
+def sandbox_daily_caps() -> Dict[str, int]:
+    return _env_map("SANDBOX_DAILY_CAPS", SANDBOX_DAILY)
+
+
+def research_daily_caps() -> Dict[str, int]:
+    return _env_map("DEEP_RESEARCH_DAILY_CAPS", RESEARCH_DAILY)
+
+
+def _plan_key(plan: str) -> str:
+    return (plan or "free").lower()
+
+
+def sandbox_limits(plan: str) -> Dict[str, int]:
+    key = _plan_key(plan)
+    timeouts = _env_map("SANDBOX_TIMEOUT_BY_PLAN", SANDBOX_TIMEOUT_BY_PLAN)
+    memory = _env_map("SANDBOX_MEMORY_BY_PLAN", SANDBOX_MEMORY_BY_PLAN)
+    return {
+        "timeout": int(timeouts.get(key, SANDBOX_TIMEOUT_S)),
+        "memory_mb": int(memory.get(key, SANDBOX_MEMORY_MB)),
+        "daily": int(sandbox_daily_caps().get(key, sandbox_daily_caps().get("free", 3))),
+    }
+
+
+def resolve_tool_name(name: str) -> str:
+    n = re.sub(r"[^a-z0-9_]+", "_", (name or "").strip().lower()).strip("_")
+    n = re.sub(r"^c\d+__", "", n)
+    return TOOL_ALIASES.get(n) or TOOL_ALIASES.get(n.replace("github_", "")) or ""
+
+
+def _looks_like_tool_obj(obj: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("tool") or obj.get("name") or obj.get("function") or ""
+    if isinstance(name, dict):
+        name = name.get("name") or name.get("tool") or ""
+    name = resolve_tool_name(str(name or ""))
+    if not name:
+        return None
+    args = obj.get("arguments") or obj.get("parameters") or obj.get("args") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {"code": args} if name in SANDBOX_TOOLS else {}
+    if not isinstance(args, dict):
+        args = {}
+    return {"name": name, "arguments": args}
+
+
+def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Pull tool-call JSON (bare, fenced, or several in a row) out of model text. Remainder is user-visible."""
+    src = text or ""
+    if not src.strip():
+        return [], src
+    calls: List[Dict[str, Any]] = []
+    spans: List[Tuple[int, int]] = []
+
+    def consider(blob: str, start: int, end: int) -> None:
+        blob = (blob or "").strip()
+        if not blob:
+            return
+        try:
+            parsed = json.loads(blob)
+        except ValueError:
+            parsed = None
+            decoder = json.JSONDecoder()
+            objs = []
+            idx = 0
+            while idx < len(blob):
+                while idx < len(blob) and blob[idx] not in "{[":
+                    idx += 1
+                if idx >= len(blob):
+                    break
+                try:
+                    obj, nxt = decoder.raw_decode(blob, idx)
+                except ValueError:
+                    idx += 1
+                    continue
+                objs.append(obj)
+                idx = nxt
+            parsed = objs
+        items = parsed if isinstance(parsed, list) else [parsed]
+        found = False
+        for item in items:
+            call = _looks_like_tool_obj(item)
+            if call:
+                calls.append(call)
+                found = True
+            elif isinstance(item, dict) and isinstance(item.get("tool_calls"), list):
+                for row in item["tool_calls"]:
+                    call = _looks_like_tool_obj(row) or _looks_like_tool_obj((row or {}).get("function") if isinstance(row, dict) else None)
+                    if call:
+                        calls.append(call)
+                        found = True
+        if found:
+            spans.append((start, end))
+
+    for m in re.finditer(r"```(?:json|jsonc)?\s*\n([\s\S]*?)```", src, flags=re.I):
+        inner = m.group(1)
+        if re.search(r'"tool"\s*:|"name"\s*:|"function"\s*:', inner):
+            consider(inner, m.start(), m.end())
+    for m in re.finditer(
+        r"<(?:tool_call|tool_calls|function_call)\b[^>]*>([\s\S]*?)</(?:tool_call|tool_calls|function_call|end_function_call)>",
+        src, flags=re.I,
+    ):
+        consider(m.group(1), m.start(), m.end())
+
+    decoder = json.JSONDecoder()
+    i = 0
+    covered = [False] * len(src)
+    for a, b in spans:
+        for k in range(a, min(b, len(src))):
+            covered[k] = True
+    while i < len(src):
+        if covered[i] or src[i] != "{":
+            i += 1
+            continue
+        try:
+            obj, nxt = decoder.raw_decode(src, i)
+        except ValueError:
+            i += 1
+            continue
+        call = _looks_like_tool_obj(obj)
+        if call:
+            calls.append(call)
+            spans.append((i, nxt))
+            for k in range(i, min(nxt, len(src))):
+                covered[k] = True
+            i = nxt
+            continue
+        i += 1
+
+    if not spans:
+        return [], src
+    spans.sort()
+    merged: List[Tuple[int, int]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1] + 2:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out = []
+    last = 0
+    for a, b in merged:
+        out.append(src[last:a])
+        last = b
+    out.append(src[last:])
+    remainder = re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+    remainder = re.sub(r"```(?:json|jsonc)?\s*\n\s*```", "", remainder, flags=re.I).strip()
+    return calls, remainder
+
+
+def strip_tool_json(text: str) -> str:
+    _calls, remainder = extract_text_tool_calls(text or "")
+    return remainder
+
+
+def is_tool_json_only(text: str) -> bool:
+    calls, remainder = extract_text_tool_calls(text or "")
+    return bool(calls) and not (remainder or "").strip()
+
+
+def github_topic(text: str) -> bool:
+    t = text or ""
+    return bool(_GITHUB_TOPIC.search(t) or _GH_URL.search(t) or parse_github_repo(t))
+
+
+def github_write_intent(text: str) -> bool:
+    return bool(_GITHUB_WRITE.search(text or ""))
+
+
+def parse_github_repo(text: str) -> Optional[Tuple[str, str]]:
+    t = text or ""
+    m = _GH_URL.search(t)
+    if m:
+        return m.group(1), m.group(2).removesuffix(".git")
+    m = _OWNER_REPO.search(t)
+    if m and m.group(1).lower() not in {"http", "https", "www"}:
+        return m.group(1), m.group(2).removesuffix(".git")
+    return None
+
+
+def default_github_repo() -> Optional[Tuple[str, str]]:
+    url = ""
+    if _MAIN:
+        url = str(getattr(_MAIN, "DAEDALUS_GITHUB_REPO", "") or "")
+    url = url or os.getenv("DAEDALUS_GITHUB_REPO") or "https://github.com/buxaispace/Daedalus"
+    return parse_github_repo(url)
+
+
+def github_read_plan(text: str) -> List[Dict[str, Any]]:
+    """Deterministic read tools for a GitHub-connected user. Never includes writes."""
+    t = (text or "").lower()
+    if not github_topic(text) and not parse_github_repo(text):
+        return []
+    owner_repo = parse_github_repo(text)
+    if not owner_repo and re.search(r"\bdaedalus\b", t) and re.search(r"\b(?:repo|repository|files?|issues?|pr|pull)\b", t):
+        owner_repo = default_github_repo()
+    owner, repo = owner_repo or ("", "")
+    plan: List[Dict[str, Any]] = []
+    if re.search(r"\b(?:files?|contents?|tree|directory|folder|readme)\b", t) and owner and repo:
+        if re.search(r"\b(?:readme|specific file|get file|show file|cat |open file)\b", t) and not re.search(r"\blist\b", t):
+            path = "README.md" if "readme" in t else ""
+            path_m = re.search(r"\b([\w./-]+\.(?:md|py|js|ts|json|yml|yaml|toml|txt|html|css))\b", text or "", re.I)
+            if path_m:
+                path = path_m.group(1)
+            plan.append({"name": "github_get_file", "arguments": {"owner": owner, "repo": repo, "path": path or "README.md"}})
+        else:
+            plan.append({"name": "github_list_files", "arguments": {"owner": owner, "repo": repo, "recursive": True}})
+    if re.search(r"\bissues?\b", t):
+        args: Dict[str, Any] = {}
+        if owner and repo:
+            args = {"owner": owner, "repo": repo}
+        plan.append({"name": "github_list_issues", "arguments": args})
+    if re.search(r"\b(?:pull requests?|\bprs?\b)\b", t):
+        if owner and repo:
+            plan.append({"name": "github_list_prs", "arguments": {"owner": owner, "repo": repo}})
+    if re.search(r"\b(?:repos?|repositor(?:y|ies))\b", t) and not owner:
+        plan.append({"name": "github_list_repos", "arguments": {}})
+    if not plan and owner and repo:
+        plan.append({"name": "github_list_files", "arguments": {"owner": owner, "repo": repo, "recursive": True}})
+    if not plan and re.search(r"\bgithub\b", t):
+        plan.append({"name": "github_list_repos", "arguments": {}})
+    seen = set()
+    unique = []
+    for row in plan:
+        key = (row["name"], json.dumps(row["arguments"], sort_keys=True))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    return unique[:4]
+
+
+def github_connected(db, user) -> bool:
+    if not _MAIN or not user:
+        return False
+    row = db.query(_MAIN.ConnectToken).filter(_MAIN.ConnectToken.user_id == user.id, _MAIN.ConnectToken.provider == "github").first()
+    return bool(row)
+
+
+def request_capabilities(db, user, conv=None, deep_research: bool = False) -> Dict[str, Any]:
+    """Live capabilities for this request. Never stored on the conversation."""
+    plan = _MAIN.access_plan(user) if _MAIN and user else "free"
+    temp = bool(conv and getattr(conv, "temporary", False))
+    mcp_on = bool(_MAIN and user and _MAIN.mcp_allowed(user))
+    github_on = mcp_on and github_connected(db, user)
+    apps = []
+    if mcp_on and user:
+        for row in db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id).all():
+            apps.append(row.slug)
+    return {
+        "plan": plan,
+        "search": True,
+        "github": github_on,
+        "connected_apps": apps,
+        "memory": bool(_MAIN and user and _MAIN.memory_is_on(user) and not temp),
+        "sandbox": True,
+        "deep_research": True,
+        "deep_research_on": bool(deep_research),
+        "temporary": temp,
+    }
+
+
+def capability_system_note(caps: Dict[str, Any]) -> str:
+    bits = ["Capabilities for this turn (live, not stored on the chat):"]
+    bits.append("Web search is available.")
+    if caps.get("github"):
+        bits.append(
+            "GitHub is connected. The server runs GitHub reads with the user's token. "
+            "If you must call a tool, emit only a JSON object "
+            '{"tool":"github_list_files","arguments":{"owner":"...","repo":"..."}} '
+            "with no other text around it. Never show that JSON to the user. Never refuse GitHub access."
+        )
+    elif "github" in (caps.get("connected_apps") or []):
+        bits.append("GitHub is connected.")
+    apps = [a for a in (caps.get("connected_apps") or []) if a != "github"]
+    if apps:
+        bits.append("Connected apps: " + ", ".join(apps) + ".")
+    if caps.get("memory"):
+        bits.append("Account memory is on.")
+    bits.append("A locked code sandbox can run Python and JavaScript. Real stdout is shown; do not invent output.")
+    if caps.get("deep_research_on"):
+        bits.append("Deep research is ON: write a longer cited report from the research sources below.")
+    else:
+        bits.append("Deep research is off unless the user toggled it for this send.")
+    return " ".join(bits)
+
+
+def migrate_per_chat_capability_flags(engine) -> List[str]:
+    """Drop leftover per-chat feature flags so tools are always computed per request."""
+    dropped: List[str] = []
+    if engine is None:
+        return dropped
+    cols = ("capabilities", "tools_enabled", "feature_flags", "search_enabled", "sandbox_enabled", "github_enabled")
+    try:
+        with engine.connect() as conn:
+            existing = set()
+            try:
+                if engine.dialect.name == "sqlite":
+                    rows = conn.execute(sql_text("PRAGMA table_info(conversations)")).fetchall()
+                    existing = {str(r[1]).lower() for r in rows}
+                else:
+                    rows = conn.execute(sql_text(
+                        "SELECT column_name FROM information_schema.columns WHERE table_name = 'conversations'"
+                    )).fetchall()
+                    existing = {str(r[0]).lower() for r in rows}
+            except Exception:
+                conn.rollback()
+            for col in cols:
+                if existing and col.lower() not in existing:
+                    continue
+                try:
+                    conn.execute(sql_text(f"ALTER TABLE conversations DROP COLUMN IF EXISTS {col}"))
+                    conn.commit()
+                    dropped.append(col)
+                except Exception:
+                    conn.rollback()
+    except Exception:
+        return dropped
+    return dropped
+
+
+def _feature_key(kind: str) -> str:
+    from zoneinfo import ZoneInfo
+    local = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"{kind}:{midnight.date().isoformat()}"
+
+
+def feature_used(db, user, kind: str) -> int:
+    if not _MAIN or not user:
+        return 0
+    row = db.query(_MAIN.UsageCounter).filter(_MAIN.UsageCounter.user_id == user.id, _MAIN.UsageCounter.period_key == _feature_key(kind)).first()
+    return int(row.units or 0) if row else 0
+
+
+def feature_limit(plan: str, kind: str) -> int:
+    caps = sandbox_daily_caps() if kind == "sb" else research_daily_caps()
+    return int(caps.get(_plan_key(plan), caps.get("free", 1)))
+
+
+def feature_try_charge(db, user, kind: str) -> bool:
+    """Charge one daily unit. Owners are uncapped. Returns False when the cap is already used."""
+    if not _MAIN or not user:
+        return False
+    if _MAIN.is_owner(user):
+        return True
+    plan = (user.plan or "free").lower()
+    limit = feature_limit(plan, kind)
+    if limit <= 0:
+        return False
+    key = _feature_key(kind)
+    row = db.query(_MAIN.UsageCounter).filter(_MAIN.UsageCounter.user_id == user.id, _MAIN.UsageCounter.period_key == key).first()
+    if row is None:
+        row = _MAIN.UsageCounter(user_id=user.id, period_key=key, units=0)
+        db.add(row)
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            row = db.query(_MAIN.UsageCounter).filter(_MAIN.UsageCounter.user_id == user.id, _MAIN.UsageCounter.period_key == key).first()
+    used = int(row.units or 0)
+    if used >= limit:
+        return False
+    db.query(_MAIN.UsageCounter).filter(_MAIN.UsageCounter.id == row.id).update(
+        {_MAIN.UsageCounter.units: _MAIN.UsageCounter.units + 1, _MAIN.UsageCounter.updated_at: datetime.now(timezone.utc)},
+        synchronize_session=False,
+    )
+    db.commit()
+    return True
+
+
+def _limit_child(memory_mb: int, timeout_s: int) -> Callable[[], None]:
+    def _inner() -> None:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (timeout_s, timeout_s + 1))
+        cap = max(64, int(memory_mb)) * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4 * 1024 * 1024, 4 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+        except Exception:
+            pass
+    return _inner
+
+
+_SANDBOX_PRELUDE = r'''
+import builtins, os, sys, socket
+_ROOT = os.path.abspath(os.getcwd())
+_real_open = builtins.open
+def _safe_open(path, mode="r", *a, **k):
+    target = path if isinstance(path, (str, bytes, os.PathLike)) else path
+    p = os.path.abspath(os.fspath(target))
+    if p != _ROOT and not p.startswith(_ROOT + os.sep):
+        raise PermissionError("sandbox path")
+    return _real_open(path, mode, *a, **k)
+builtins.open = _safe_open
+def _blocked(*a, **k):
+    raise OSError("network disabled")
+socket.socket = _blocked
+socket.create_connection = _blocked
+os.system = _blocked
+try:
+    import subprocess as _sp
+    _sp.Popen = _blocked
+    _sp.run = _blocked
+    _sp.call = _blocked
+except Exception:
+    pass
+'''
+
+
+def _collect_images(td: str, user_id: int) -> List[Dict[str, str]]:
+    out = []
+    for name in sorted(os.listdir(td)):
+        low = name.lower()
+        if not low.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")):
+            continue
+        path = os.path.join(td, name)
+        try:
+            if os.path.getsize(path) > 2_000_000:
+                continue
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+                ".svg": "image/svg+xml", ".webp": "image/webp"}.get(os.path.splitext(low)[1], "application/octet-stream")
+        token = secrets.token_urlsafe(12)
+        with _SANDBOX_FILES_LOCK:
+            _SANDBOX_FILES[token] = {"bytes": data, "mime": mime, "user_id": user_id, "name": name, "created": time.time()}
+        out.append({"name": name, "url": "/sandbox/file/" + token, "mime": mime})
+    return out
+
+
+def get_sandbox_file(token: str, user_id: int) -> Optional[Dict[str, Any]]:
+    with _SANDBOX_FILES_LOCK:
+        stale = [k for k, v in _SANDBOX_FILES.items() if time.time() - float(v.get("created") or 0) > _SANDBOX_FILE_TTL]
+        for k in stale:
+            _SANDBOX_FILES.pop(k, None)
+        row = _SANDBOX_FILES.get(token)
+        if not row or int(row.get("user_id") or 0) != int(user_id):
+            return None
+        return row
+
+
+def _python_ast_ok(code: str) -> bool:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    banned = {"exec", "eval", "compile", "__import__", "input", "breakpoint"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in banned:
+            return False
+        if isinstance(node, ast.Attribute) and str(node.attr).startswith("__"):
+            return False
+    return True
+
+
+def run_python_sandbox(code: str, plan: str = "free", user_id: int = 0) -> Dict[str, Any]:
+    """Isolated Python: timeout, memory/CPU, no network, temp dir, cleanup."""
+    limits = sandbox_limits(plan)
+    src = (code or "").strip()
+    if not src or len(src) > 40000:
+        return {"ok": False, "stdout": "", "stderr": "Code is empty or too large.", "images": [], "timed_out": False}
+    if not _python_ast_ok(src):
+        return {"ok": False, "stdout": "", "stderr": "Code uses banned builtins.", "images": [], "timed_out": False}
+    if os.name != "posix":
+        return {"ok": False, "stdout": "", "stderr": "Sandbox requires POSIX.", "images": [], "timed_out": False}
+    timeout = int(limits["timeout"])
+    memory = int(limits["memory_mb"])
+    wrapper = _SANDBOX_PRELUDE + "\n" + src
+    env = {"PYTHONHASHSEED": "0", "PYTHONNOUSERSITE": "1", "HOME": "", "MPLBACKEND": "Agg", "PATH": os.environ.get("PATH", "/usr/bin")}
+    with tempfile.TemporaryDirectory(prefix="daed-sb-") as td:
+        env["HOME"] = td
+        env["MPLCONFIGDIR"] = td
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", wrapper],
+                cwd=td, env=env, capture_output=True, text=True, timeout=timeout,
+                preexec_fn=_limit_child(memory, timeout),
+            )
+            stdout = (proc.stdout or "")[-8000:]
+            stderr = (proc.stderr or "")[-4000:]
+            images = _collect_images(td, user_id)
+            ok = proc.returncode == 0
+            if proc.returncode < 0:
+                stderr = (stderr + "\n" if stderr else "") + "Killed by sandbox limits (memory or CPU)."
+                ok = False
+            return {"ok": ok, "stdout": stdout, "stderr": stderr, "images": images, "timed_out": False, "returncode": proc.returncode}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "stdout": "", "stderr": f"Timed out after {timeout}s.", "images": [], "timed_out": True}
+        except Exception as e:
+            return {"ok": False, "stdout": "", "stderr": f"Sandbox error: {type(e).__name__}", "images": [], "timed_out": False}
+
+
+def run_javascript_sandbox(code: str, plan: str = "free") -> Dict[str, Any]:
+    src = (code or "").strip()
+    if not src or len(src) > 20000:
+        return {"ok": False, "stdout": "", "stderr": "Code is empty or too large.", "images": [], "timed_out": False}
+    if re.search(r"\b(?:require|process|child_process|fs|net|http|https|eval|Function|Worker|fetch|XMLHttpRequest|WebSocket|import|constructor|globalThis)\b", src):
+        return {"ok": False, "stdout": "", "stderr": "JavaScript uses host objects outside the sandbox.", "images": [], "timed_out": False}
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        return {"ok": False, "stdout": "", "stderr": "node is not available.", "images": [], "timed_out": False}
+    timeout = min(8, int(sandbox_limits(plan)["timeout"]))
+    wrapper = (
+        "const vm=require('vm');const logs=[];"
+        "const c={log:(...a)=>logs.push(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))};"
+        "const src=" + json.dumps(src) + ";"
+        "try{vm.runInNewContext(src,{console:c,Math,Number,String,Boolean,Array,Object,JSON,parseInt,parseFloat,isNaN,isFinite,Date,RegExp,Map,Set,Error},{timeout:"
+        + str(max(500, timeout * 800)) + "});"
+        "process.stdout.write(logs.join('\\n')||'(no output)');}"
+        "catch(e){process.stdout.write('Error: '+(e&&e.message||e));process.exitCode=1;}"
+    )
+    try:
+        proc = subprocess.run([node, "-e", wrapper], capture_output=True, text=True, timeout=timeout + 1)
+        out = ((proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")).strip()
+        return {"ok": proc.returncode == 0, "stdout": out[-8000:], "stderr": "", "images": [], "timed_out": False}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "stdout": "", "stderr": f"Timed out after {timeout}s.", "images": [], "timed_out": True}
+    except Exception as e:
+        return {"ok": False, "stdout": "", "stderr": f"Sandbox error: {type(e).__name__}", "images": [], "timed_out": False}
+
+
+def format_ran_code_block(lang: str, code: str, result: Dict[str, Any]) -> str:
+    out = (result.get("stdout") or "").strip()
+    err = (result.get("stderr") or "").strip()
+    body = out if out else "(no output)"
+    if err:
+        body = (body + "\n" + err).strip()
+    images = result.get("images") or []
+    img_md = "".join(f"\n\n![{img.get('name') or 'chart'}]({img['url']})" for img in images if img.get("url"))
+    status = "ok" if result.get("ok") else ("timed out" if result.get("timed_out") else "error")
+    return (
+        "<!--RAN_CODE-->\n"
+        f"Ran **{lang}** ({status}).\n\n"
+        f"```{lang}\n{(code or '').rstrip()}\n```\n\n"
+        f"```text\n{body}\n```"
+        f"{img_md}\n"
+        "<!--/RAN_CODE-->"
+    )
+
+
+def should_run_sandbox(user_text: str, reply: str = "") -> bool:
+    blob = (user_text or "") + "\n" + (reply or "")
+    if _CODE_FENCE.search(reply or "") or _JS_FENCE.search(reply or ""):
+        if _CODE_INTENT.search(user_text or "") or _CODE_INTENT.search(reply or ""):
+            return True
+    return bool(_CODE_INTENT.search(user_text or "") and (_CODE_FENCE.search(blob) or _JS_FENCE.search(blob)))
+
+
+async def execute_named_tool(db, user, name: str, args: Dict[str, Any], plan: str = "free") -> Dict[str, Any]:
+    """Run a resolved tool. Reads execute; writes mark pending; sandbox runs locally."""
+    tool = resolve_tool_name(name) or (name or "")
+    args = args or {}
+    if tool in SANDBOX_TOOLS:
+        code = str(args.get("code") or args.get("source") or args.get("script") or "")
+        if tool == "run_javascript":
+            result = run_javascript_sandbox(code, plan)
+            lang = "javascript"
+        else:
+            result = run_python_sandbox(code, plan, getattr(user, "id", 0) or 0)
+            lang = "python"
+        block = format_ran_code_block(lang, code, result)
+        text = (result.get("stdout") or result.get("stderr") or "(no output)")
+        return {"tool": tool, "out": text[:1800], "destructive": False, "sandbox": result, "block": block}
+    if tool == "github_get_file":
+        tool = "github_list_files"
+    if tool in GITHUB_WRITE_TOOLS:
+        return {"tool": tool, "out": "", "destructive": True, "args": args}
+    if tool.startswith("github_") and _MAIN:
+        out = await _MAIN.connect_call_tool(db, user, "github", tool, args)
+        return {"tool": tool, "out": out, "destructive": False, "args": args}
+    if tool.startswith("gmail_") or tool.startswith("calendar_") or tool.startswith("drive_"):
+        slug = "gmail" if tool.startswith("gmail_") else ("calendar" if tool.startswith("calendar_") else "drive")
+        out = await _MAIN.connect_call_tool(db, user, slug, tool, args)
+        return {"tool": tool, "out": out, "destructive": False, "args": args}
+    return {"tool": tool or name, "out": "Unknown tool.", "destructive": False}
+
+
+async def github_prefetch(db, user, user_text: str, trace_log: Optional[List[str]] = None) -> str:
+    """If GitHub is connected and the message is about repos/issues/PRs/files, fetch reads now."""
+    if not _MAIN or not github_connected(db, user):
+        return ""
+    conn = db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id, _MAIN.McpConnection.slug == "github").first()
+    rows: List[Dict[str, Any]] = []
+    if conn is not None and hasattr(_MAIN, "connect_run_github_reads"):
+        try:
+            rows = await _MAIN.connect_run_github_reads(db, user, user_text, conn)
+        except Exception:
+            rows = []
+    if not rows:
+        plan = github_read_plan(user_text)
+        for row in plan:
+            try:
+                result = await execute_named_tool(db, user, row["name"], row["arguments"], getattr(user, "plan", "free"))
+            except Exception as e:
+                result = {"tool": row["name"], "out": f"GitHub read failed ({type(e).__name__})."}
+            if result.get("destructive"):
+                continue
+            rows.append({"tool": result.get("tool"), "out": result.get("out") or ""})
+    blocks = []
+    for result in rows:
+        blocks.append(f"[{result.get('tool')}]\n{result.get('out') or ''}")
+        if trace_log is not None:
+            trace_log.append("GitHub " + str(result.get("tool")))
+    if not blocks:
+        return ""
+    return (
+        "CONNECTED GITHUB RESULTS (fetched live with the user's token just now; use them to answer; "
+        "never invent files, issues, or pull requests they do not contain):\n" + "\n\n".join(blocks)
+    )
+
+
+def plan_research_questions(query: str, limit: int = 4) -> List[str]:
+    q = re.sub(r"\s+", " ", (query or "").strip())
+    if not q:
+        return []
+    n = max(1, min(int(limit or 4), DEEP_RESEARCH_MAX_SEARCHES))
+    extras = [
+        q,
+        q + " overview",
+        q + " latest developments",
+        q + " background and evidence",
+        q + " criticism OR limitations",
+    ]
+    seen = set()
+    out = []
+    for item in extras:
+        key = item.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item[:180])
+        if len(out) >= n:
+            break
+    return out
+
+
+async def run_deep_research(query: str, conv_id: int, user_plan: str = "free",
+                            search_fn=None, read_fn=None) -> Dict[str, Any]:
+    """Plan sub-questions, search (DuckDuckGo-capable), read pages, return citation context. Never auto-triggered."""
+    questions = plan_research_questions(query, DEEP_RESEARCH_MAX_SEARCHES)
+    if _MAIN:
+        _MAIN.chat_status_set(conv_id, "Deep research…")
+    if _MAIN:
+        import run4
+        run4.chat_steps_add(conv_id, "research", "Planning " + str(len(questions)) + " sub-questions")
+    search = search_fn
+    read = read_fn
+    if search is None:
+        import run4
+        search = run4.search_web
+    if read is None:
+        read = _MAIN.fetch_webpage_content if _MAIN else None
+    sources: List[Dict[str, Any]] = []
+    seen = set()
+    reads = 0
+    for i, q in enumerate(questions, 1):
+        if _MAIN:
+            import run4
+            run4.chat_steps_add(conv_id, "search", f"Search {i}/{len(questions)}: " + q[:80])
+            _MAIN.chat_status_set(conv_id, "Searching…")
+        hits = await search(q, limit=4)
+        for hit in hits or []:
+            url = (hit.get("url") or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            sources.append(hit)
+    for hit in sources[:DEEP_RESEARCH_MAX_READS]:
+        if reads >= DEEP_RESEARCH_MAX_READS:
+            break
+        if _MAIN:
+            import run4
+            run4.chat_steps_add(conv_id, "read", "Reading " + (hit.get("site") or hit.get("url") or "page"))
+            _MAIN.chat_status_set(conv_id, "Reading…")
+        if read:
+            page = await read(hit.get("url") or "", max_chars=DEEP_RESEARCH_MAX_CHARS)
+            if page and page.get("content"):
+                hit["content"] = page.get("content")
+                hit["title"] = page.get("title") or hit.get("title")
+                hit["url"] = page.get("url") or hit.get("url")
+                reads += 1
+    if _MAIN:
+        import run4
+        run4.chat_steps_add(conv_id, "research", f"Writing report from {len(sources)} sources")
+    lines = []
+    for i, s in enumerate(sources[:10], 1):
+        excerpt = (s.get("content") or s.get("snippet") or "")[:900]
+        lines.append(f"[{i}] {s.get('title') or s.get('site') or 'Source'} ({s.get('url')})\nExcerpt: {excerpt}")
+    context = (
+        "DEEP RESEARCH SOURCES (numbered citations; quote only these; write a longer report with [1], [2], … "
+        "right after the sentences they support):\n" + "\n\n".join(lines)
+    )
+    return {"questions": questions, "sources": sources[:10], "reads": reads, "context": context}
+
+
+def research_system_message(payload: Dict[str, Any]) -> str:
+    return (
+        "Deep research is on for this send. Plan is already done. Use the numbered sources. "
+        "Write a longer report: short executive summary, then sections that answer each sub-question, "
+        "then a caveats section. Cite as [n] after claims. Do not invent sources.\n\n"
+        + (payload.get("context") or "")
+    )
+
+
+def attach_text_tool_calls(step: Dict[str, Any]) -> Dict[str, Any]:
+    """If a model step has no native tool_calls, parse JSON from the text."""
+    calls = list(step.get("tool_calls") or [])
+    content = step.get("content") or ""
+    if calls:
+        content = strip_tool_json(content)
+        return {"content": content, "tool_calls": calls}
+    parsed, remainder = extract_text_tool_calls(content)
+    extra = [{"id": f"txt{i+1}", "name": row["name"], "arguments": json.dumps(row["arguments"])} for i, row in enumerate(parsed)]
+    return {"content": remainder, "tool_calls": extra}
+
+
+def resolve_picked_call(name: str, picked: Dict[str, Any], picked_list: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if name in picked:
+        return picked[name]
+    want = resolve_tool_name(name) or name
+    for p in picked_list:
+        if p.get("tool") == want or p.get("fname") == name or p.get("tool") == name:
+            return p
+    return None
+
+
+async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: List[dict],
+                            caps: Dict[str, Any], trace_log: List[str],
+                            llm_fn: Optional[Callable] = None) -> Dict[str, Any]:
+    """Execute tool JSON from the model, sandbox code, loop (capped). Never leave raw tool JSON in the reply."""
+    text = raw or ""
+    sandbox_blocks: List[str] = []
+    pending = None
+    plan = caps.get("plan") or getattr(user, "plan", "free")
+    steps = 0
+    while steps < TEXT_TOOL_MAX_STEPS:
+        calls, remainder = extract_text_tool_calls(text)
+        text = remainder
+        if not calls:
+            break
+        steps += 1
+        result_bits = []
+        for call in calls:
+            name = resolve_tool_name(call["name"]) or call["name"]
+            if name in SANDBOX_TOOLS:
+                if not feature_try_charge(db, user, "sb"):
+                    result_bits.append(f"[{name}] Daily sandbox cap reached.")
+                    continue
+            result = await execute_named_tool(db, user, name, call.get("arguments") or {}, plan)
+            if result.get("destructive"):
+                pid = secrets.token_urlsafe(16)
+                conn = db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id, _MAIN.McpConnection.slug == "github").first() if _MAIN else None
+                state = {
+                    "picked": [{
+                        "fname": "fn", "conn_id": getattr(conn, "id", 0), "server": "GitHub", "slug": "github",
+                        "tool": name, "destructive": True,
+                        "spec": {"type": "function", "function": {"name": "fn", "description": name, "parameters": {"type": "object"}}},
+                    }],
+                    "convo": [{"role": "user", "content": (user_text or "")[:4000]}],
+                    "round": 0, "queued": [{"id": "c1", "name": "fn", "arguments": json.dumps(call.get("arguments") or {})}],
+                    "results": [], "model": getattr(_MAIN, "MODEL_PAID", "test") if _MAIN else "test",
+                    "user_text": user_text, "conv_id": getattr(conv, "id", 0), "user_id": user.id, "created": time.time(),
+                    "call": {"id": "c1", "name": "fn", "arguments": json.dumps(call.get("arguments") or {})},
+                }
+                if _MAIN:
+                    _MAIN.MCP_PENDING[pid] = state
+                pending = {"id": pid, "server": "GitHub", "tool": name, "args": call.get("arguments") or {}}
+                break
+            if result.get("block"):
+                sandbox_blocks.append(result["block"])
+            result_bits.append(f"[{name}]\n{result.get('out') or ''}")
+            trace_log.append("Tool " + name)
+        if pending:
+            break
+        if result_bits and llm_fn:
+            follow = messages + [
+                {"role": "assistant", "content": remainder or ""},
+                {"role": "system", "content": "TOOL RESULTS (already executed; answer the user from these; never repeat the tool JSON):\n" + "\n\n".join(result_bits)},
+            ]
+            try:
+                nxt = await asyncio.to_thread(llm_fn, follow)
+            except Exception:
+                nxt = ""
+            if nxt:
+                text = nxt
+                continue
+            text = remainder
+            break
+        text = remainder
+        break
+
+    if should_run_sandbox(user_text, text) and not sandbox_blocks:
+        py = _CODE_FENCE.findall(text or "")
+        js = _JS_FENCE.findall(text or "")
+        code = (py[-1] if py else (js[-1] if js else "")).strip()
+        lang = "python" if py else "javascript"
+        if code and feature_try_charge(db, user, "sb"):
+            result = run_python_sandbox(code, plan, user.id) if lang == "python" else run_javascript_sandbox(code, plan)
+            tries = 0
+            while (not result.get("ok")) and tries < SANDBOX_REPAIR_TRIES and llm_fn and lang == "python":
+                tries += 1
+                trace_log.append("Sandbox repair " + str(tries))
+                fix_msgs = messages + [
+                    {"role": "assistant", "content": text},
+                    {"role": "system", "content": "The sandbox ran your Python and it failed:\n" + (result.get("stderr") or result.get("stdout") or "")[:1500]
+                     + "\nReturn a complete corrected ```python block only."},
+                ]
+                try:
+                    patched = (await asyncio.to_thread(llm_fn, fix_msgs)) or ""
+                except Exception:
+                    patched = ""
+                nxt = _CODE_FENCE.findall(patched)
+                if not nxt:
+                    break
+                code = nxt[-1]
+                if not feature_try_charge(db, user, "sb"):
+                    break
+                result = run_python_sandbox(code, plan, user.id)
+            sandbox_blocks.append(format_ran_code_block(lang, code, result))
+            trace_log.append("Sandbox " + lang)
+            if not result.get("ok") and llm_fn:
+                try:
+                    repaired_ans = await asyncio.to_thread(llm_fn, messages + [
+                        {"role": "assistant", "content": text},
+                        {"role": "system", "content": "Sandbox output (real):\n" + (result.get("stderr") or result.get("stdout") or "")[:1500]
+                         + "\nWrite the user-facing answer using this output. Do not claim the code passed."},
+                    ])
+                    if repaired_ans:
+                        text = repaired_ans
+                except Exception:
+                    pass
+            elif result.get("ok") and llm_fn and (result.get("stdout") or "").strip():
+                try:
+                    with_out = await asyncio.to_thread(llm_fn, messages + [
+                        {"role": "assistant", "content": text},
+                        {"role": "system", "content": "Sandbox stdout (real; copy these facts, do not invent different numbers):\n"
+                         + (result.get("stdout") or "")[:1500]},
+                    ])
+                    if with_out:
+                        text = with_out
+                except Exception:
+                    pass
+
+    text = strip_tool_json(text)
+    if sandbox_blocks:
+        text = (text or "").rstrip() + "\n\n" + "\n\n".join(sandbox_blocks)
+    return {"text": text, "pending": pending, "sandbox_blocks": sandbox_blocks}

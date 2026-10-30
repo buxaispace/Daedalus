@@ -87,6 +87,26 @@ Register these callback URLs on the OAuth apps. This site uses `APP_URL`, so pro
 - `https://astrovect.online/connect/github/callback`
 - `https://astrovect.online/connect/google/callback`
 
-GitHub is asked for `read:user` and `repo`. `repo` is only so private repositories can be read. Daedalus lists repositories and issues. It does not push, merge, or open pull requests. Google is asked for `gmail.readonly`, `gmail.compose`, `calendar.readonly`, and `drive.readonly`. One Google sign-in covers Gmail, Calendar, and Drive. Send, reply, and forward stay blocked.
+GitHub is asked for `read:user` and `repo`. `repo` is so private repositories can be read and so confirmed writes can run with the user's token. Reads (repos, files, issues, pull requests) run automatically. Creates, commits, comments, and pull requests wait on a confirm card. Daedalus does not merge. Google is asked for `gmail.readonly`, `gmail.compose`, `calendar.readonly`, and `drive.readonly`. One Google sign-in covers Gmail, Calendar, and Drive. Send, reply, and forward stay blocked.
 
 Google's OAuth app is in testing mode. Only Google accounts added as test users in the Google Cloud console can connect. The Gmail, Calendar, and Drive tiles say so.
+
+## Code sandbox and deep research
+
+No new apt packages or Render build steps. Python and JavaScript run in a subprocess with CPU, memory, and file-size limits, no network, a temp directory, and cleanup. Charts are PNG/SVG files written in that directory.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TEXT_TOOL_MAX_STEPS` | 4 | Cap on parsing and executing tool-call JSON from model text |
+| `SANDBOX_TIMEOUT_S` | 12 | Fallback sandbox wall-clock timeout in seconds |
+| `SANDBOX_MEMORY_MB` | 256 | Fallback address-space cap in megabytes |
+| `SANDBOX_TIMEOUT_BY_PLAN` | `free:6,plus:10,premium:18,dev:18,pilot:18,commander:18` | Per-plan timeouts |
+| `SANDBOX_MEMORY_BY_PLAN` | `free:128,plus:256,premium:512,dev:512,pilot:512,commander:512` | Per-plan memory |
+| `SANDBOX_DAILY_CAPS` | `free:3,plus:12,premium:40,dev:40,pilot:40,commander:40` | Sandbox runs per user per New York day |
+| `SANDBOX_REPAIR_TRIES` | 2 | How many times the model may fix failing sandbox code |
+| `DEEP_RESEARCH_DAILY_CAPS` | `free:1,plus:3,premium:8,dev:8,pilot:8,commander:8` | Deep research sends per user per New York day |
+| `DEEP_RESEARCH_MAX_SEARCHES` | 4 | Sub-question searches per deep research run |
+| `DEEP_RESEARCH_MAX_READS` | 4 | Pages fetched per deep research run |
+| `DEEP_RESEARCH_MAX_CHARS` | 2800 | Max extracted text per page |
+
+Deep research is a manual composer toggle (off by default) and is never auto-started. Search still falls through to DuckDuckGo when SearXNG and Brave are unset. Capabilities (search, GitHub, other apps, memory, sandbox, deep research) are computed on each request and are not stored on a chat.

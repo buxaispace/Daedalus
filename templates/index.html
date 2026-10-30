@@ -777,6 +777,24 @@
     #temp-chat-btn.on { color: #fde68a; }
     .composer-main { display: flex; align-items: flex-end; gap: 8px; width: 100%; }
     .composer-tools { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 4px 0; overflow-x: auto; }
+    .deep-toggle {
+      background: transparent; border: 1px solid var(--border-strong); color: var(--muted);
+      font-size: 0.7rem; font-weight: 600; border-radius: 999px; padding: 4px 10px; cursor: pointer;
+      white-space: nowrap; font-family: inherit;
+    }
+    .deep-toggle:hover { color: var(--text); border-color: rgba(255,255,255,0.28); }
+    .deep-toggle[aria-pressed="true"] { background: #fff; color: #050507; border-color: #fff; }
+    details.ran-code {
+      margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: #0c0c10; padding: 0;
+    }
+    details.ran-code > summary {
+      cursor: pointer; list-style: none; padding: 8px 12px; font-size: 0.78rem; color: #ececf1; font-weight: 600;
+    }
+    details.ran-code > summary::-webkit-details-marker { display: none; }
+    details.ran-code > summary::before { content: "▸ "; color: #9a9aa4; }
+    details.ran-code[open] > summary::before { content: "▾ "; }
+    details.ran-code .ran-body { padding: 0 12px 10px; }
+    .sandbox-img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin: 8px 0; background: #000; }
     .input-row { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px 10px; }
     #model-tabs-wrap { background: transparent; border: none; padding: 0; gap: 4px; }
     .model-tab-btn { padding: 4px 9px; font-size: 0.7rem; }
@@ -1089,6 +1107,7 @@
                 <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol" style="display:none">Pilot</button>
                 <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra" style="display:none">Commander</button>
               </div>
+              <button type="button" id="deep-research-btn" class="deep-toggle" aria-pressed="false" title="Deep research is off by default. When on, Daedalus plans searches, reads pages, and writes a cited report.">Deep research</button>
             </div>
           </div>
           <div class="temp-banner" id="temp-banner">Temporary chat. Memory is not written. This chat is removed when you log out.</div>
@@ -1886,7 +1905,13 @@ window.previewHtmlArtifact = function(btn) {
             return '<div class="code-block-wrap user-code"><div class="code-block-header"><span class="code-lang-label">' + ((lang || "code").trim() || "code") + '</span></div><pre class="code-block-pre"><code>' + code.replace(/\n$/, "") + '</code></pre></div>';
           });
       }
-      let t = text.trim();
+      const ranPlaceholders = [];
+      let t = String(text || "").replace(/<!--RAN_CODE-->\s*([\s\S]*?)<!--\/RAN_CODE-->/g, function(_, inner) {
+        const idx = ranPlaceholders.length;
+        ranPlaceholders.push(inner);
+        return "@@RANBLOCK_" + idx + "@@";
+      });
+      t = t.trim();
       const fc = (t.match(/```/g) || []).length;
       if (fc % 2 === 1) t += "\n```";
       else if (fc === 0 && /^(?:<!DOCTYPE\s+html|<html\b)/i.test(t)) t = "```html\n" + t + "\n```";
@@ -1917,6 +1942,7 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/^##\s+(.+)$/gm, '<span class="md-h2">$1</span>')
         .replace(/^#\s+(.+)$/gm, '<span class="md-h1">$1</span>')
         .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
+        .replace(/!\[([^\]]*)\]\((\/sandbox\/file\/[A-Za-z0-9_-]+)\)/g, '<img class="sandbox-img" alt="$1" src="$2" />')
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+|\/[^\s\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$1 ↗</a>')
         .replace(/(^|[\s\n(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$2 ↗</a>')
         .replace(/\*\*\[\s+([^*]+?)\s+\]\*\*/g, '<span class="ans-box">$1</span>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -1946,7 +1972,11 @@ window.previewHtmlArtifact = function(btn) {
         if (/^<(?:code|a |span)/.test(seg)) return seg;
         return renderParenSubscripts(seg);
       }).join("");
-      return escaped.replace(/\n*[ \t]*@@CODEBLOCK_(\d+)@@[ \t]*\n*/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "");
+      return escaped.replace(/\n*[ \t]*@@CODEBLOCK_(\d+)@@[ \t]*\n*/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "")
+        .replace(/@@RANBLOCK_(\d+)@@/g, function(_, idx) {
+          const inner = ranPlaceholders[parseInt(idx, 10)] || "";
+          return '<details class="ran-code"><summary>Ran code</summary><div class="ran-body">' + formatLinksAndMarkdown(inner, false) + '</div></details>';
+        });
     }
 
     (function() {
@@ -2270,6 +2300,19 @@ window.previewHtmlArtifact = function(btn) {
       selectedModel = m;
       localStorage.setItem("daedalus_selected_model", m);
       return m;
+    }
+    const deepResearchBtn = document.getElementById("deep-research-btn");
+    function deepResearchOn() {
+      return !!(deepResearchBtn && deepResearchBtn.getAttribute("aria-pressed") === "true");
+    }
+    function setDeepResearch(on) {
+      if (!deepResearchBtn) return;
+      deepResearchBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      try { sessionStorage.setItem("daedalus_deep_research", on ? "1" : "0"); } catch (e) {}
+    }
+    if (deepResearchBtn) {
+      try { if (sessionStorage.getItem("daedalus_deep_research") === "1") setDeepResearch(true); } catch (e) {}
+      deepResearchBtn.addEventListener("click", function () { setDeepResearch(!deepResearchOn()); });
     }
 
     let emptyGreetingPick = null;
@@ -3103,6 +3146,7 @@ window.previewHtmlArtifact = function(btn) {
       setTimeout(refreshConversations, 600);
       try {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
+        if (deepResearchOn()) form.append("deep_research", "1");
         if (desktopBridge()) form.append("desktop_app", "1");
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         let data = null;
@@ -3169,6 +3213,7 @@ window.previewHtmlArtifact = function(btn) {
     }
 
     async function sendChatForm(form) {
+      if (deepResearchOn()) form.append("deep_research", "1");
       if (desktopBridge()) form.append("desktop_app", "1");
       const sentConvId = currentConvId;
       setStatus("Thinking…"); showTyping();
@@ -4002,6 +4047,7 @@ window.previewHtmlArtifact = function(btn) {
           try {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
+            if (deepResearchOn()) form.append("deep_research", "1");
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
             else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
