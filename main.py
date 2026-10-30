@@ -51,6 +51,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 import signup_guard
 import run4
+import run5
 
 app = FastAPI(title="Daedalus")
 
@@ -3842,6 +3843,7 @@ class MessageFeedback(Base):
 
 run4.register_models(Base)
 run4.bind_app(app, sys.modules[__name__])
+run5.bind_app(app, sys.modules[__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -4213,6 +4215,7 @@ def on_startup():
                     conn.commit()
                 except Exception:
                     conn.rollback()
+        run5.migrate_per_chat_capability_flags(engine)
     except Exception:
         pass
 
@@ -5432,6 +5435,7 @@ def strip_tex_leaks(text: str) -> str:
 
 
 def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
+    text = run5.strip_tool_json(text or "")
     text = drop_leak_paragraphs(strip_planning_paragraphs(strip_thinking_and_tool_tags(text or "")))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
     text = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", text))
@@ -5702,10 +5706,10 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     while i < len(rows):
         m = rows[i]
         if m.role == "user" and (i + 1) < len(rows) and rows[i + 1].role == "assistant":
-            if is_false_refusal(rows[i + 1].content) or "<tool_call>" in rows[i + 1].content:
+            if is_false_refusal(rows[i + 1].content) or "<tool_call>" in rows[i + 1].content or run5.is_tool_json_only(rows[i + 1].content):
                 i += 2
                 continue
-        if m.role == "assistant" and (is_false_refusal(m.content) or "<tool_call>" in m.content):
+        if m.role == "assistant" and (is_false_refusal(m.content) or "<tool_call>" in m.content or run5.is_tool_json_only(m.content)):
             i += 1
             continue
         cleaned_rows.append(m)
@@ -5719,6 +5723,8 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     used = 0
     for rev_idx, m in enumerate(reversed(cleaned_rows)):
         raw_c = strip_message_thumb(strip_computer_use_mark(m.content)).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
+        if m.role == "assistant":
+            raw_c = run5.strip_tool_json(raw_c)
         if rev_idx < 2:
             c = raw_c[:6500]
         else:
@@ -10574,7 +10580,7 @@ def mcp_llm_step(model: str, messages: List[dict], tools: List[dict]) -> Dict[st
                                                              temperature=0.1, max_tokens=700, **_model_kwargs(model, "low"))
             msg = comp.choices[0].message
             calls = [{"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments or "{}"} for tc in (msg.tool_calls or [])]
-            return {"content": msg.content or "", "tool_calls": calls}
+            return run5.attach_text_tool_calls({"content": msg.content or "", "tool_calls": calls})
         except Exception as e:
             last = e
             if _is_rate_limit(e):
@@ -10593,6 +10599,7 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
     while state["round"] < MCP_MAX_TOOL_ROUNDS:
         if not state.get("queued"):
             step = await asyncio.to_thread(mcp_llm_step, state["model"], convo, specs)
+            step = run5.attach_text_tool_calls(step)
             if not step["tool_calls"]:
                 break
             state["round"] += 1
@@ -10601,13 +10608,21 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
             state["queued"] = step["tool_calls"]
         while state["queued"]:
             c = state["queued"][0]
-            p = picked.get(c["name"])
+            p = run5.resolve_picked_call(c["name"], picked, state["picked"])
             try:
                 args = json.loads(c["arguments"] or "{}")
             except ValueError:
                 args = {}
             if p is None:
-                out = "Unknown tool."
+                resolved = run5.resolve_tool_name(c.get("name") or "")
+                if resolved == "github_get_file":
+                    resolved = "github_list_files"
+                if resolved and resolved.startswith("github_"):
+                    p = {"fname": c.get("name"), "conn_id": 0, "server": "GitHub", "slug": "github", "tool": resolved,
+                         "destructive": resolved in run5.GITHUB_WRITE_TOOLS}
+            out = "Unknown tool."
+            if p is None:
+                pass
             elif (p.get("slug") == "gmail" or str(p.get("server") or "").lower() == "gmail") and mcp_gmail_would_send(p["tool"], args):
                 out = "Daedalus does not send email. It can read, search, and save drafts only."
                 trace_log.append(f"MCP: {p['server']} · {p['tool']} blocked")
@@ -10622,8 +10637,18 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
                     MCP_PENDING[pid] = dict(state, user_id=user.id, created=time.time(), call=c)
                     return {"done": False, "pending": {"id": pid, "server": p["server"], "tool": p["tool"], "args": args}}
             else:
-                conn = db.query(McpConnection).filter(McpConnection.id == p["conn_id"], McpConnection.user_id == user.id).first()
-                if conn is None:
+                conn = db.query(McpConnection).filter(McpConnection.id == p["conn_id"], McpConnection.user_id == user.id).first() if p.get("conn_id") else None
+                if conn is None and p.get("slug"):
+                    conn = db.query(McpConnection).filter(McpConnection.user_id == user.id, McpConnection.slug == p["slug"]).first()
+                if conn is None and p.get("slug") in CONNECT_OAUTH_SLUGS:
+                    try:
+                        out = await connect_call_tool(db, user, p["slug"], p["tool"], args or {})
+                        trace_log.append(f"Connect: {p['server']} · {p['tool']}")
+                    except Exception as e:
+                        print(f"[mcp] {p['server']} {p['tool']} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+                        out = "That connected app couldn't complete the request. Please try again."
+                        trace_log.append(f"MCP: {p['server']} · {p['tool']} failed")
+                elif conn is None:
                     out = "Connection removed."
                 else:
                     try:
@@ -11018,6 +11043,8 @@ def github_question(text: str) -> bool:
         return False
     if re.search(r"\bgithub(?:\.com)?\b", t):
         return True
+    if _gh_repo_from_text(text)[0]:
+        return True
     if re.search(r"\b(?:repos?|repositor(?:y|ies))\b", t) and re.search(
         r"\b(?:my|mine|our|i have|do i have|show me|list|connected)\b", t
     ):
@@ -11041,7 +11068,8 @@ def github_read_tools_for(text: str) -> List[str]:
     t = (text or "").lower()
     wants_issues = bool(re.search(r"\bissues?\b", t))
     wants_prs = bool(re.search(r"\b(?:pull requests?|\bprs?\b)\b", t))
-    wants_files = bool(re.search(r"\b(?:files?|contents?|readme)\b", t) and re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t))
+    owner, repo, _path = _gh_repo_from_text(text)
+    wants_files = bool(re.search(r"\b(?:files?|contents?|readme)\b", t) and (re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t) or (owner and repo)))
     wants_repos = bool(re.search(r"\b(?:repos?|repositor(?:y|ies)|github)\b", t))
     out: List[str] = []
     if wants_repos:
@@ -13388,8 +13416,16 @@ async def chat_live_status(conversation_id: int, user: User = Depends(get_curren
     return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id)}
 
 
+@app.get("/sandbox/file/{token}")
+async def sandbox_file(token: str, user: User = Depends(get_current_user)):
+    row = run5.get_sandbox_file(token, user.id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return Response(content=row["bytes"], media_type=row.get("mime") or "application/octet-stream", headers={"Cache-Control": "private, max-age=600"})
+
+
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
@@ -13502,6 +13538,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
+        caps = run5.request_capabilities(db, user, conv, deep_research=_form_flag(deep_research))
         if everyday:
             messages.append({"role": "system", "content": EVERYDAY_DIRECTIVE})
         lowered_text = user_text.lower()
@@ -13648,8 +13685,24 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             stage_times["mcp"] = round(time.monotonic() - t_mcp, 2)
         if not everyday:
             cap = live_capabilities_note(mcp_conns, web=True)
-            if cap:
-                messages.append({"role": "system", "content": cap})
+            extra = run5.capability_system_note(caps)
+            blob = "\n".join(part for part in (cap, extra) if part)
+            if blob:
+                messages.append({"role": "system", "content": blob})
+        research_sources: List[Dict[str, Any]] = []
+        if caps.get("deep_research_on"):
+            if not run5.feature_try_charge(db, user, "dr"):
+                return JSONResponse({
+                    "error": "You've used today's deep research runs on this plan. Turn the toggle off to send a normal message, or try again tomorrow.",
+                    "deep_research_limit": True, "limit_reached": True, "usage": usage_status(db, user),
+                }, status_code=429)
+            research = await run5.run_deep_research(user_text, conv.id, user_plan)
+            research_sources = list(research.get("sources") or [])
+            if research.get("context"):
+                messages.append({"role": "system", "content": run5.research_system_message(research)})
+                allowed_urls.extend(s.get("url") for s in research_sources if s.get("url"))
+                should_run_rag = False
+                trace_log.append(f"Deep Research ({len(research_sources)} sources)")
         wants_run = bool(RUN_REQUEST.search(user_text))
         user_code_run = None
         if wants_run and re.search(r"```", user_text):
@@ -13678,7 +13731,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             should_run_rag = False
         if should_run_rag and live_telemetry and not re.search(r"\b(?:news|why|explain|history|compare|analysis|article|opinion|forecast)\b", lowered_text):
             should_run_rag = False
-        cited_sources: List[Dict[str, Any]] = []
+        cited_sources: List[Dict[str, Any]] = [s for s in research_sources if s.get("url")]
         hub_src: List[Dict[str, Any]] = []
         if hf_block or named_repos:
             try:
@@ -13786,6 +13839,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 except Exception:
                     pass
         trace_log.append(f"Route: {complexity}")
+        def _tool_llm(msgs: List[dict]) -> str:
+            return call_llm_with_failover(active_model, msgs, 0.1, min(int(max_out or 1200), 2048), False, "low") or ""
+        tool_follow = await run5.follow_text_tools(db, user, conv, raw or "", user_text, messages, caps, trace_log, _tool_llm)
+        if tool_follow.get("pending"):
+            pend = tool_follow["pending"]
+            return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
+                                 "mcp_confirm": pend, "title": conv.title, "trace": trace_log})
+        raw = tool_follow.get("text") or raw
         raw = repair_html_code_blocks(fence_bare_html(raw or ""))
         # Typographic spaces (em, thin, narrow no-break) after part labels hide the labels from the part, box and dedupe checks.
         raw = "".join(x if x.startswith("```") else re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", x) for x in re.split(r"(```[\s\S]*?```)", raw))
