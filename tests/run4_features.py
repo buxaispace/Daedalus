@@ -1,4 +1,5 @@
 """Search provider, Dev coding providers, routines, pricing, usage grace, self-improve."""
+import asyncio
 import os
 import sys
 import tempfile
@@ -58,14 +59,96 @@ def main_check():
     check("landing keeps Plus $4", "$4<span>/mo</span>" in page)
     check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
     check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
+    check("dev panel is a bounded sheet", 'class="sheet-card dev-sheet"' in page and "dev-sheet-body" in page and 'id="dev-title"' in page)
+    sheet_css = page[page.find("#dev-modal .dev-sheet"):page.find("#dev-modal .dev-sheet") + 500]
+    body_css = page[page.find("#dev-modal .dev-sheet-body"):page.find("#dev-modal .dev-sheet-body") + 280]
+    check("dev sheet max-height is viewport relative", "max-height: min(86dvh" in sheet_css and "overflow: hidden" in sheet_css)
+    check("dev sheet body scrolls internally", "overflow-y: auto" in body_css and "overflow-x: hidden" in body_css)
+    check("dev launch fields keep ids", 'id="dev-launch-provider"' in page and 'id="dev-launch-repo"' in page and 'id="dev-launch-prompt"' in page and 'id="dev-launch"' in page and 'id="dev-close"' in page)
+    check("dev provider cards have tidy actions", "provider-head" in page and "provider-actions" in page and "provider-status" in page)
     check("routines UI", 'id="routines-modal"' in page and 'id="routine-add"' in page)
     check("live agent steps UI", 'id="agent-steps"' in page and "renderAgentSteps" in page)
     check("self-improve admin", "/admin/improve" in src)
     check("first-month uniqueness copy", "once per account and once per Cash App handle" in page)
     check("self-check is recorded", "Self-check passed" in src or "self_check" in src)
+    add_src = page[page.find("function addMessage"):page.find("function showTyping")]
+    check("chat does not render route or provider chips", "trace-pill" not in page and "trace-hud" not in page and "traceItems.map" not in add_src)
+    check("chat shows one muted model label", 'class="model-label"' in add_src and ".model-label" in page and "#8a8a93" in page)
+    check("model label is not a green check chip", "✓ " not in add_src and "#a7f3d0" not in page[page.find(".model-label"):page.find(".model-label") + 220])
+    check("chat still receives traces from the server", "data.trace" in page and "data.model" in page and "displayModelName" in page)
     checks = run4.cheap_self_checks()
     failed = [n for n, ok, d in checks if not ok]
     check("cheap self-check suite", not failed, str(failed))
+
+    saved_searx, saved_brave = run4.SEARXNG_URL, run4.BRAVE_SEARCH_API_KEY
+    run4.SEARXNG_URL = ""
+    run4.BRAVE_SEARCH_API_KEY = ""
+    try:
+        check("duckduckgo is used when searxng and brave are unset", run4.search_provider_name() == "duckduckgo")
+
+        async def no_hits(*_a, **_k):
+            return []
+
+        async def ddg_hits(query, limit=8):
+            return [{"title": "Starship update", "url": "https://example.com/starship", "snippet": "Flight 11", "site": "example.com", "provider": "duckduckgo"}]
+
+        async def fake_read(url, max_chars=4000):
+            return {"title": "Starship update", "url": url, "content": "Starship completed Flight 11.", "site": "example.com"}
+
+        saved_search = (run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.read_page)
+        run4.search_searxng = no_hits
+        run4.search_brave = no_hits
+        run4.search_duckduckgo = ddg_hits
+        run4.read_page = fake_read
+        try:
+            hits = asyncio.run(run4.search_web("latest SpaceX news"))
+            sources = asyncio.run(run4.agent_research("latest SpaceX news", 1, "premium"))
+        finally:
+            run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.read_page = saved_search
+        check("search_web falls back to duckduckgo", hits and hits[0]["provider"] == "duckduckgo" and "Starship" in hits[0]["title"])
+        check("run4 agent loop searches then reads pages", sources and "Flight 11" in (sources[0].get("content") or "") and sources[0].get("url") == "https://example.com/starship")
+        note = main.live_capabilities_note([], web=True)
+        check("prompt says it can search via duckduckgo", "duckduckgo" in note.lower() and "never say you cannot browse the web" in note.lower())
+        check("base prompt forbids claiming no web search", "cannot search the web" in main.BASE_SYSTEM_PROMPT.lower())
+        web_q = "Cite sources for the latest SpaceX news."
+        check(
+            "standard route uses web tools with duckduckgo-only config",
+            main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), False, False, False) is True
+            and main.everyday_route(web_q)["everyday"] is False,
+        )
+        check(
+            "starship duckduckgo hits stay relevant to spacex news",
+            main.source_is_relevant(sources[0], web_q) is True,
+        )
+        kept = main.filter_live_web_sources([hits, sources], web_q)
+        index_msg, cited = main.live_web_index_payload(kept, web_q)
+        check(
+            "duckduckgo results reach the model with citations",
+            kept
+            and cited
+            and index_msg.startswith("LIVE WEB INDEX")
+            and "[1]" in index_msg
+            and "https://example.com/starship" in index_msg
+            and "SOURCES (cite only these numbers)" in index_msg
+            and "Flight 11" in index_msg,
+        )
+        check("false refusal detector catches cannot-search", main.is_false_refusal("I can't search the web."))
+        href_first = run4._ddg_hits_from_html(
+            '<a href="https://example.com/starship" class="result-link">Starship Flight</a>'
+            '<td class="result-snippet">Flight 11</td>',
+            4,
+        )
+        check("duckduckgo parser accepts href before class", href_first and href_first[0]["url"] == "https://example.com/starship" and href_first[0]["provider"] == "duckduckgo")
+        check("captcha html is not treated as results", run4._ddg_hits_from_html('<div class="anomaly-modal"><a class="result-link" href="https://example.com/x">X</a></div>', 4) == [])
+        instant = run4._ddg_hits_from_instant(
+            {"Heading": "SpaceX", "AbstractURL": "https://en.wikipedia.org/wiki/SpaceX", "AbstractText": "Launch provider.", "RelatedTopics": []},
+            4,
+        )
+        check("duckduckgo instant answer is usable when lite is blocked", instant and instant[0]["url"].endswith("/wiki/SpaceX"))
+        check("empty web note still lets the model search", "you can search the web" in main.empty_live_note("web").lower() and "cannot search" not in main.empty_live_note("web").lower())
+    finally:
+        run4.SEARXNG_URL = saved_searx
+        run4.BRAVE_SEARCH_API_KEY = saved_brave
 
     with TestClient(main.app) as client:
         home = client.get("/")

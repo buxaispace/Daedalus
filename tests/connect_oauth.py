@@ -52,12 +52,20 @@ async def fake_http(method, url, headers=None, data=None, json_body=None, params
         if method == "POST":
             return 201, {"full_name": "ada/new-repo", "html_url": "https://github.com/ada/new-repo"}
         return 200, [{"full_name": "ada/demo", "private": False}]
-    if "api.github.com" in url and "/contents/" in url:
+    if url.startswith("https://api.github.com/search/issues"):
+        return 200, {"items": [{"number": 7, "title": "Mine PR", "pull_request": {}}]}
+    if "api.github.com" in url and "/contents" in url:
         if method == "PUT":
             return 201, {"commit": {"html_url": "https://github.com/ada/demo/commit/abc", "sha": "abc"}}
+        if url.rstrip("/").endswith("/contents"):
+            return 200, [{"name": "README.md", "type": "file", "path": "README.md"}, {"name": "src", "type": "dir", "path": "src"}]
+        if url.rstrip("/").endswith("/contents/LICENSE"):
+            return 200, {"name": "LICENSE", "path": "LICENSE", "type": "file", "encoding": "base64", "content": "TUlU"}
         return 404, {"message": "Not Found"}
-    if "api.github.com" in url and url.rstrip("/").endswith("/pulls") and method == "POST":
-        return 201, {"html_url": "https://github.com/ada/demo/pull/1"}
+    if "api.github.com" in url and url.rstrip("/").endswith("/pulls"):
+        if method == "POST":
+            return 201, {"html_url": "https://github.com/ada/demo/pull/1"}
+        return 200, [{"number": 2, "title": "Add login", "html_url": "https://github.com/ada/demo/pull/2"}]
     if "api.github.com" in url and "/issues/" in url and url.rstrip("/").endswith("/comments") and method == "POST":
         return 201, {"html_url": "https://github.com/ada/demo/issues/3#issuecomment-1"}
     if "api.github.com" in url and url.rstrip("/").endswith("/issues"):
@@ -136,11 +144,13 @@ def main_check():
         check("github callback stores an encrypted token", "connected" in done.text and "gho_test" not in (row.secret_enc or "") and secret.get("access_token") == "gho_test" and secret.get("refresh_token") == "ghr_test")
         db.rollback()
         conn = db.query(main.McpConnection).filter(main.McpConnection.user_id == user.id, main.McpConnection.slug == "github").one()
-        check("github connection lists read tools", "github_list_repos" in (conn.tools_cache or "") and conn.secret_enc is None)
+        check("github connection lists read tools", "github_list_repos" in (conn.tools_cache or "") and "github_list_prs" in (conn.tools_cache or "") and "github_list_files" in (conn.tools_cache or "") and conn.secret_enc is None)
         write_names = ("github_create_repo", "github_commit_file", "github_create_pr", "github_create_issue", "github_comment_issue")
         check("github connection lists write tools", all(name in (conn.tools_cache or "") for name in write_names))
         write_tools = {t["name"]: t for t in main.CONNECT_TOOLS["github"]}
         check("github write tools need confirmation", all(main.mcp_tool_is_destructive(write_tools[name]) for name in write_names))
+        read_tools = {t["name"]: t for t in main.CONNECT_TOOLS["github"]}
+        check("github read tools are not destructive", not any(main.mcp_tool_is_destructive(read_tools[name]) for name in ("github_list_repos", "github_list_issues", "github_list_prs", "github_list_files")))
 
         async def boom(*_a, **_k):
             raise RuntimeError("mcp should not run")
@@ -184,6 +194,31 @@ def main_check():
         steps["n"] = 0
         pending = asyncio.run(main.mcp_run_tool_loop(db, user, write_state, []))
         check("github write waits for a confirm card", pending.get("done") is False and pending.get("pending", {}).get("tool") == "github_create_issue")
+
+        repo_q = "list my repos"
+        picked_repos = main.mcp_select_tools(repo_q, [conn])
+        check("repo question offers github_list_repos without saying github", any(p["tool"] == "github_list_repos" for p in picked_repos))
+        check("repo question does not offer write tools", not any(p.get("destructive") for p in picked_repos))
+        pr_q = "show my pull requests in ada/demo"
+        picked_prs = main.mcp_select_tools(pr_q, [conn])
+        check("pr question offers github_list_prs", any(p["tool"] == "github_list_prs" for p in picked_prs))
+        file_q = "list files in the ada/demo repo"
+        picked_files = main.mcp_select_tools(file_q, [conn])
+        check("file question offers github_list_files", any(p["tool"] == "github_list_files" for p in picked_files))
+        prefetched = asyncio.run(main.connect_run_github_reads(db, user, "list my github repositories", conn))
+        check("github reads are actually called for a repo question", any(r["tool"] == "github_list_repos" and "ada/demo" in r["out"] for r in prefetched))
+        prs = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_prs", {"owner": "ada", "repo": "demo"}))
+        files = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_files", {"owner": "ada", "repo": "demo"}))
+        license_txt = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_files", {"owner": "ada", "repo": "demo", "path": "LICENSE"}))
+        check("prs and files reads use the github token", "Add login" in prs and "README.md" in files and "MIT" in license_txt and CALLS[-1]["headers"].get("Authorization") == "Bearer gho_test")
+        cap = main.live_capabilities_note([conn], web=True)
+        check("prompt names github and forbids claiming no access", "GitHub" in cap and "github_list_repos" in cap and "never say you cannot access a connected app" in cap.lower())
+        check("prompt says web search is available", "search the web" in cap.lower() and "duckduckgo" in cap.lower() and "never say you cannot browse the web" in cap.lower())
+        check("base prompt forbids claiming no access when connected", "never claim you cannot access a connected app" in main.BASE_SYSTEM_PROMPT.lower())
+        web_q = "What is the latest SpaceX news?"
+        check("standard web question uses search and the page reader", main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), main.everyday_route(web_q)["everyday"], False, False) is True)
+        check("short news is not a personal query", main.is_personal_or_account_query("latest news") is False)
+        check("repo question is not treated as personal chat", main.is_personal_or_account_query("list my repos") is False)
 
         removed = client.delete("/mcp/connections/" + str(conn.id), headers=headers)
         db.rollback()

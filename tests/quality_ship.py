@@ -156,6 +156,12 @@ def test_live():
     check("pure math skips the web", math_q["web"] is False)
     news = main.lookup_plan("Cite sources for the latest SpaceX news.")
     check("cite and news use the web", news["web"] is True and "news" in news["kinds"])
+    web_q = "What is the latest SpaceX news?"
+    check(
+        "standard web questions are not skipped",
+        main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), main.everyday_route(web_q)["everyday"], False, False) is True,
+    )
+    check("connected-app prompt exists", "connected app" in main.BASE_SYSTEM_PROMPT.lower() and "search the web" in main.WEB_CAPABILITY_NOTE.lower())
     now = 1_800_000_000.0
     check("fresh headline passes", main.news_item_fresh(now - 3600, "latest news today", now=now))
     check("old headline fails a today question", not main.news_item_fresh(now - 10 * 86400, "latest news today", now=now))
@@ -453,6 +459,7 @@ def test_hemisphere_and_news():
 
     q = "Cite sources for the latest SpaceX news today"
     check("a real SpaceX headline stays relevant", main.source_is_relevant({"title": "SpaceX to attempt Starship catch", "snippet": ""}, q))
+    check("a starship headline counts for spacex news", main.source_is_relevant({"title": "Starship update", "snippet": "Flight 11"}, q))
     check("a headline without the topic is dropped", not main.source_is_relevant({"title": "NASA announces a budget hearing", "snippet": "committee"}, q))
     check("news focus keeps the proper noun", main.news_focus_query(q) == "SpaceX")
 

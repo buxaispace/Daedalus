@@ -373,25 +373,105 @@ async def search_brave(query: str, limit: int = 8) -> List[Dict[str, Any]]:
         return []
 
 
-async def search_duckduckgo(query: str, limit: int = 8) -> List[Dict[str, Any]]:
-    http = _MAIN.get_shared_http()
+def _ddg_unwrap_url(raw_u: str) -> str:
+    u = (raw_u or "").strip()
+    if "uddg=" in u:
+        u = urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("uddg", [u])[0]
+    return u
+
+
+def _ddg_hits_from_html(html: str, limit: int) -> List[Dict[str, Any]]:
+    if not html or "anomaly-modal" in html:
+        return []
+    links: List[Tuple[str, str]] = []
+    for attrs, title in re.findall(r"<a\b([^>]*)>(.*?)</a>", html, re.I | re.S):
+        cls = re.search(r'class=["\']([^"\']+)["\']', attrs, re.I)
+        href = re.search(r'href=["\']([^"\']+)["\']', attrs, re.I)
+        if not cls or not href:
+            continue
+        classes = cls.group(1).lower()
+        if "result-link" not in classes and "result__a" not in classes:
+            continue
+        links.append((href.group(1), title))
+    snips = re.findall(r'<(?:td|a|div)[^>]+class=[\'"][^\'"]*(?:result-snippet|result__snippet)[^\'"]*[\'"][^>]*>(.*?)</(?:td|a|div)>', html, re.I | re.S)
     out: List[Dict[str, Any]] = []
+    for i, (raw_u, raw_t) in enumerate(links[:limit]):
+        snippet = _MAIN.clean_html(snips[i], 360) if i < len(snips) else ""
+        hit = _norm_hit(_MAIN.clean_html(raw_t, 110), _ddg_unwrap_url(raw_u), snippet)
+        if hit:
+            hit["provider"] = "duckduckgo"
+            out.append(hit)
+    return out
+
+
+def _ddg_hits_from_instant(payload: Dict[str, Any], limit: int) -> List[Dict[str, Any]]:
+    rows: List[Tuple[str, str, str]] = []
+    abstract_url = (payload.get("AbstractURL") or "").strip()
+    abstract = (payload.get("AbstractText") or payload.get("Abstract") or "").strip()
+    if abstract_url and (abstract or payload.get("Heading")):
+        rows.append((payload.get("Heading") or abstract_url, abstract_url, abstract))
+    for row in payload.get("Results") or []:
+        if isinstance(row, dict) and row.get("FirstURL"):
+            rows.append((row.get("Text") or row.get("FirstURL"), row["FirstURL"], row.get("Text") or ""))
+    stack = list(payload.get("RelatedTopics") or [])
+    while stack and len(rows) < limit:
+        item = stack.pop(0)
+        if not isinstance(item, dict):
+            continue
+        if item.get("Topics"):
+            stack[0:0] = list(item.get("Topics") or [])
+            continue
+        if item.get("FirstURL"):
+            rows.append((item.get("Text") or item["FirstURL"], item["FirstURL"], item.get("Text") or ""))
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for title, url, snippet in rows:
+        if url in seen:
+            continue
+        hit = _norm_hit(title, url, snippet)
+        if not hit:
+            continue
+        hit["provider"] = "duckduckgo"
+        seen.add(url)
+        out.append(hit)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def search_duckduckgo(query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """DuckDuckGo lite HTML, then the HTML endpoint, then Instant Answer. No SearXNG/Brave required."""
+    http = _MAIN.get_shared_http()
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    for method, url, kwargs in (
+        ("post", "https://lite.duckduckgo.com/lite/", {"data": {"q": q}}),
+        ("get", "https://lite.duckduckgo.com/lite/", {"params": {"q": q}}),
+        ("post", "https://html.duckduckgo.com/html/", {"data": {"q": q}}),
+    ):
+        try:
+            dr = await getattr(http, method)(url, timeout=4.0, **kwargs)
+            if dr.status_code == 200:
+                hits = _ddg_hits_from_html(dr.text, limit)
+                if hits:
+                    return hits[:limit]
+        except Exception:
+            pass
     try:
-        dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": query}, timeout=4.0)
-        if dr.status_code == 200:
-            links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', dr.text, re.I | re.S)
-            snips = re.findall(r'<td[^>]+class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', dr.text, re.I | re.S)
-            for i in range(min(len(links), max(len(snips), 1), limit)):
-                raw_u, raw_t = links[i]
-                u = urllib.parse.parse_qs(urllib.parse.urlparse(raw_u).query).get("uddg", [raw_u])[0] if "uddg=" in raw_u else raw_u
-                snippet = _MAIN.clean_html(snips[i], 360) if i < len(snips) else ""
-                hit = _norm_hit(_MAIN.clean_html(raw_t, 110), u, snippet)
-                if hit:
-                    hit["provider"] = "duckduckgo"
-                    out.append(hit)
+        ir = await http.get(
+            "https://api.duckduckgo.com/",
+            params={"q": q, "format": "json", "no_html": "1", "skip_disambig": "1"},
+            timeout=4.0,
+        )
+        if ir.status_code == 200:
+            payload = ir.json()
+            hits = _ddg_hits_from_instant(payload if isinstance(payload, dict) else {}, limit)
+            if hits:
+                return hits[:limit]
     except Exception:
         pass
-    return out[:limit]
+    return []
 
 
 async def search_web(query: str, limit: int = 8) -> List[Dict[str, Any]]:
@@ -402,9 +482,12 @@ async def search_web(query: str, limit: int = 8) -> List[Dict[str, Any]]:
     cached = _MAIN.cache_get(f"search4:{q.lower()}", 90.0)
     if cached:
         return cached[:limit]
-    hits = await search_searxng(q, limit)
-    used = "searxng" if hits else ""
-    if not hits:
+    hits: List[Dict[str, Any]] = []
+    used = ""
+    if SEARXNG_URL:
+        hits = await search_searxng(q, limit)
+        used = "searxng" if hits else ""
+    if not hits and BRAVE_SEARCH_API_KEY:
         hits = await search_brave(q, limit)
         used = "brave" if hits else used
     if not hits:
