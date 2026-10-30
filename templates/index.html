@@ -689,8 +689,12 @@
       #landing { padding-bottom: env(safe-area-inset-bottom); }
       header { padding-top: max(var(--sp-2), env(safe-area-inset-top)); }
       .ld-nav .ld-wrap { height: 54px; padding-left: 16px; padding-right: 16px; }
-      .ld-btn { padding: 9px 14px; min-height: 40px; }
+      .ld-links { display: none; }
+      .ld-btn { padding: 9px 14px; min-height: 40px; white-space: nowrap; }
+      .ld-hero .ld-cta { width: 100%; }
       .ld-hero .ld-cta .ld-btn { width: 100%; }
+      .ld-hero .ld-cta .ld-btn svg { display: none; }
+      .ld-hero picture { width: 140px; max-width: 42vw; }
       .ld-section { padding: 48px 0; }
       .auth-card { padding: 24px 18px; border-radius: 14px; }
       #send-btn, #reset-btn, .icon-btn { min-height: 40px; min-width: 40px; }
@@ -1804,7 +1808,7 @@ window.previewHtmlArtifact = function(btn) {
     const obNext2 = document.getElementById("ob-next-2");
     if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
     if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; maybeShowWelcome(); }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); userLabel.textContent = name || localStorage.getItem("nebula_name") || ""; setStatus("Ready"); maybeShowWelcome(); }
     function setStatus(text, color) {
       const idle = !text || text === "Ready";
       statusEl.textContent = idle ? "" : text;
