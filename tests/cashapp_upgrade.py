@@ -86,14 +86,14 @@ def main_check():
         prem_headers = {"Authorization": "Bearer " + premium_user.json()["token"]}
         prem_checkout = client.post("/create-checkout", data={"plan": "premium"}, headers=prem_headers)
         prem_paid = prem_checkout.json()
-        check("Premium checkout is $8", prem_checkout.status_code == 200 and prem_paid.get("amount") == 8 and str(prem_paid.get("code", "")).startswith("DAED-PREM-"), str(prem_paid)[:240])
+        check("Premium first-month checkout is $4.50", prem_checkout.status_code == 200 and float(prem_paid.get("amount") or 0) == 4.5 and "PREMI" in str(prem_paid.get("code")), str(prem_paid)[:240])
         receipt["body"] = "Alex sent you $4.00 for {code}. Available balance $80.00"
         short = client.post("/verify-cashapp", headers=prem_headers).json()
         still = client.get("/me", headers=prem_headers).json()
         check("a $4 receipt does not unlock Premium", short.get("verified") is not True and still.get("plan") == "free", str(short)[:240])
-        receipt["body"] = "Alex sent you $8.00 for {code}. Balance $3.00"
+        receipt["body"] = "Alex ($AlexPay) sent you $4.50 for {code}. Balance $3.00"
         full = client.post("/verify-cashapp", headers=prem_headers).json()
-        check("an $8 receipt unlocks unlimited Premium", full.get("verified") is True and full.get("plan") == "premium" and (full.get("usage") or {}).get("unlimited") is True, str(full)[:300])
+        check("a $4.50 intro receipt unlocks unlimited Premium", full.get("verified") is True and full.get("plan") == "premium" and (full.get("usage") or {}).get("unlimited") is True, str(full)[:300])
         prem_me = client.get("/me", headers=prem_headers).json()
         check("Premium includes 1.2", "daedalus-1.2" in (prem_me.get("allowed_models") or []), str(prem_me.get("allowed_models")))
 

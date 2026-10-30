@@ -50,6 +50,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 import signup_guard
+import run4
 
 app = FastAPI(title="Daedalus")
 
@@ -598,7 +599,9 @@ HIGHER_PAID_PLANS = ("pilot", "commander")
 
 def _plan_tier(plan: str) -> str:
     p = (plan or "free").lower()
-    return "premium" if p in HIGHER_PAID_PLANS else p
+    if p == "dev" or p in HIGHER_PAID_PLANS:
+        return "premium"
+    return p
 
 
 # Per-plan budgets for the OpenRouter agent models. Prices are USD per million tokens.
@@ -629,7 +632,7 @@ AGENT_PLAN_CONFIG = {
 }
 AGENT_SLUG_TO_PLAN = {cfg["slug"]: name for name, cfg in AGENT_PLAN_CONFIG.items()}
 AGENT_VERSION_BY_SLUG = {"daedalus-sol": "sol", "daedalus-astra": "astra"}
-_SUBSCRIPTION_PLANS = ("plus", "premium", "pilot", "commander")
+_SUBSCRIPTION_PLANS = ("plus", "premium", "dev", "pilot", "commander")
 
 
 def normalize_model_slug(requested: Optional[str]) -> Optional[str]:
@@ -3012,7 +3015,7 @@ def extract_math_portion(user_text: str) -> str:
 def route_math_sandbox(user_text: str, plan: str) -> bool:
     """Paid tiers run the math sandbox whenever a computable quantity remains after live-data phrases are removed.
     A simulator request does not veto that: the numeric half is still checked and the pill is shown only when the sandbox returns values."""
-    if (plan or "").lower() not in ("plus", "premium", "pilot", "commander"):
+    if (plan or "").lower() not in ("plus", "premium", "dev", "pilot", "commander"):
         return False
     portion = extract_math_portion(user_text or "")
     if not portion or not needs_deterministic_math_sandbox(portion):
@@ -3777,6 +3780,8 @@ class User(Base):
     memory_enabled = Column(Boolean, default=False)
     referral_code = Column(String(16), unique=True, index=True, nullable=True)
     referred_by_id = Column(Integer, nullable=True, index=True)
+    intro_deal_used = Column(Boolean, default=False)
+    cashapp_handle = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
 
@@ -3824,6 +3829,10 @@ class MessageFeedback(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     rating = Column(String(8), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+run4.register_models(Base)
+run4.bind_app(app, sys.modules[__name__])
 
 
 # ---------------------------------------------------------------------------
@@ -3886,9 +3895,7 @@ def usage_window(plan: str, now: Optional[datetime] = None) -> Optional[Dict[str
     plan = (plan or "free").lower()
     local = (now or datetime.now(timezone.utc)).astimezone(_usage_tz())
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    if plan == "premium":
-        return None
-    if plan in AGENT_PLAN_CONFIG:
+    if plan in ("premium", "dev") or plan in AGENT_PLAN_CONFIG:
         return None
     if plan == "plus":
         start = midnight - timedelta(days=local.weekday())
@@ -4066,7 +4073,7 @@ def usage_limit_response(db: Session, user: User) -> JSONResponse:
         msg = f"You've used this week's Plus pool of {st['limit']} messages. It refills {st['resets_label']}. Premium has no message limit."
     else:
         msg = f"You've used today's {st['limit']} free messages. They reset {st['resets_label']}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
-    return JSONResponse({"error": msg, "limit_reached": True, "usage": st}, status_code=429)
+    return JSONResponse({"error": msg, "limit_reached": True, "upgrade": True, "usage": st}, status_code=429)
 
 
 _BURST_LOG: Dict[str, List[float]] = {}
@@ -4148,6 +4155,7 @@ def on_startup():
     if not signup_guard.turnstile_configured():
         state = "one of TURNSTILE_SITE_KEY or TURNSTILE_SECRET_KEY is missing" if signup_guard.turnstile_partial() else "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are not set"
         print(f"[signup] {state}; bot check is off and database rate limits are the flood protection.", flush=True)
+    run4.start_background_jobs()
     if not engine:
         return
     try:
@@ -4170,6 +4178,8 @@ def on_startup():
                 ("users", "memory_enabled", "BOOLEAN"),
                 ("users", "referral_code", "VARCHAR(16)"),
                 ("users", "referred_by_id", "INTEGER"),
+                ("users", "intro_deal_used", "BOOLEAN"),
+                ("users", "cashapp_handle", "VARCHAR(80)"),
                 ("conversations", "chat_memory", "TEXT"),
                 ("conversations", "pinned", "BOOLEAN"),
                 ("conversations", "folder", "VARCHAR(80)"),
@@ -4291,6 +4301,7 @@ PLAN_MODEL_ACCESS = {
     "free": ("daedalus-1.0",),
     "plus": ("daedalus-1.0", "daedalus-1.1"),
     "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
+    "dev": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
     "pilot": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
     "commander": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
 }
@@ -4323,7 +4334,7 @@ def enforce_model_access(plan: str, requested_model: Optional[str]) -> Tuple[str
 
 def resolve_model_for_user(plan: str, requested_model: Optional[str] = None) -> str:
     user_plan = (plan or "free").lower()
-    if user_plan not in ("plus", "premium", "pilot", "commander"):
+    if user_plan not in ("plus", "premium", "dev", "pilot", "commander"):
         return MODEL_FREE
     if normalize_model_slug(requested_model) == "daedalus-1.0":
         return MODEL_FREE
@@ -8083,34 +8094,43 @@ def pending_checkout_public(user: "User") -> Optional[Dict[str, Any]]:
         return None
     plan = (user.pending_plan or "").lower()
     is_prorated = "UPG4-" in code
+    intro = "PREMI-" in code or "DEVI-" in code
     if plan == "pilot":
-        amount = 29
+        amount = 29.0
     elif plan == "commander":
-        amount = 99
+        amount = 99.0
+    elif plan == "plus" or is_prorated:
+        amount = 4.0
+    elif plan == "dev":
+        amount = run4.DEV_INTRO_PRICE if intro else run4.DEV_PRICE
     else:
-        amount = 4 if (plan == "plus" or is_prorated) else 8
+        amount = run4.PREMIUM_INTRO_PRICE if intro else run4.PREMIUM_PRICE
     clean_tag = CASHAPP_TAG.lstrip("$") if CASHAPP_TAG else ""
+    shown = run4.format_money(amount)
     return {
         "code": code,
         "plan": plan,
         "amount": amount,
+        "amount_label": shown,
+        "intro": intro,
         "cashtag": f"${clean_tag}" if clean_tag else "",
-        "cashapp_url": f"https://cash.app/${clean_tag}/{amount}?note={urllib.parse.quote(code)}" if clean_tag else "",
+        "cashapp_url": run4.cashapp_url(clean_tag, amount, code),
         "is_prorated_upgrade": is_prorated,
     }
 
 
-def user_public(user: User) -> dict:
+def user_public(user: User, db: Optional[Session] = None) -> dict:
     plan = subscription_plan(user)
     days_left = get_days_left_on_plan(user)
     is_active_plus = plan == "plus" and (days_left is None or days_left > 0)
+    intro_on = not bool(getattr(user, "intro_deal_used", False))
     return {
         "email": user.email,
         "display_name": user.display_name,
         "birthday": user.birthday.isoformat() if user.birthday else None,
         "plan": plan,
         "days_left": days_left,
-        "upgrade_to_premium_price": 4 if is_active_plus else 8,
+        "upgrade_to_premium_price": 4 if is_active_plus else (4.5 if intro_on else 8),
         "email_verified": bool(user.email_verified),
         "can_images": can_use_uploads(plan),
         "mcp_enabled": mcp_allowed(user),
@@ -8119,7 +8139,10 @@ def user_public(user: User) -> dict:
         "models": list(PUBLIC_MODEL_SLUGS),
         "allowed_models": list(allowed_models_for_plan(plan)),
         "model_required_plan": MODEL_REQUIRED_PLAN,
-        "can_switch_models": plan in ("plus", "premium", "pilot", "commander"),
+        "can_switch_models": plan in ("plus", "premium", "dev", "pilot", "commander"),
+        "dev_enabled": run4.coding_allowed(user),
+        "intro_deal_used": bool(getattr(user, "intro_deal_used", False)),
+        "prices": run4.public_plan_prices(user, db),
         "agent_enabled": plan in AGENT_PLAN_CONFIG,
         "agent_model": (AGENT_PLAN_CONFIG.get(plan) or {}).get("model"),
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
@@ -8164,23 +8187,24 @@ def cashapp_paid_amount(text: str) -> Optional[float]:
     return None if best is None else best[1]
 
 
-def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
+def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, min_expected_dollars) -> Optional[str]:
     """The plan the user checked out, only when the receipt shows they paid at least that plan's amount."""
     code = (payment_code or "").lower().strip()
     expected = (expected_plan or "").lower().strip()
     if not code or not text or code not in text.lower():
         return None
-    if expected not in ("plus", "premium", "pilot", "commander"):
+    if expected not in ("plus", "premium", "dev", "pilot", "commander"):
         return None
     if not any(phrase in text.lower() for phrase in _CASHAPP_PHRASES):
         return None
     paid = cashapp_paid_amount(text)
     if paid is None or paid + 1e-9 < float(min_expected_dollars):
         return None
+    run4.set_last_cashapp_handle(run4.cashapp_sender_handle(text))
     return expected
 
 
-def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars: int) -> Optional[str]:
+def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars) -> Optional[str]:
     if not EMAIL_USER or not EMAIL_APP_PASSWORD or not payment_code:
         return None
     mail = None
@@ -8225,6 +8249,7 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                         continue
                     plan = cashapp_plan_from_receipt(combined, payment_code, expected_plan, min_expected_dollars)
                     if plan:
+                        run4.set_last_cashapp_handle(run4.cashapp_sender_handle(combined))
                         return plan
     except Exception:
         pass
@@ -9220,6 +9245,11 @@ async def universal_web_and_entity_search(queries: List[str], max_total: int = 8
         vec_out: List[Dict[str, Any]] = []
         q_enc = urllib.parse.quote_plus(q_clean)
         try:
+            primary = await run4.search_web(q_clean, limit=5)
+            vec_out.extend(primary)
+        except Exception:
+            pass
+        try:
             dr = await http.post("https://lite.duckduckgo.com/lite/", data={"q": q_clean}, timeout=4.0)
             if dr.status_code == 200:
                 links = re.findall(r'<a[^>]+class=[\'"]result-link[\'"][^>]+href=[\'"]([^\'"]+)[\'"][^>]*>(.*?)</a>', dr.text, re.I | re.S)
@@ -9605,6 +9635,11 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
     sources: List[Dict[str, Any]] = []
     q_low = query.lower()
     http = get_shared_http()
+    try:
+        primary = await run4.search_web(query, limit=min(8, max(4, int(max_sources or 4))))
+        sources.extend(primary)
+    except Exception:
+        pass
     newsish = _query_is_news(query)
     feed_n = 8 if newsish else 5
 
@@ -9934,7 +9969,8 @@ class McpConnection(Base):
 
 
 def mcp_allowed(user: "User") -> bool:
-    return MCP_ENABLED and (is_owner(user) or (user.plan or "free").lower() in MCP_TIERS)
+    plan = (user.plan or "free").lower()
+    return MCP_ENABLED and (is_owner(user) or plan in MCP_TIERS or _plan_tier(plan) in MCP_TIERS)
 
 
 def _mcp_require(user: "User") -> None:
@@ -11413,7 +11449,7 @@ def _legal_refund() -> str:
     return f"""
 <p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
 <h2>Cash App passes</h2>
-<p>Plus ($4) and Premium ($8) are paid with Cash App. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
+<p>Plus ($4), Premium ($8, or $4.50 the first month), and Dev ($15, or $7.50 the first month) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
 <h2>Moving from Plus to Premium</h2>
 <p>If you already have Plus, you can move to Premium by paying the $4 difference. Premium then lasts until the same end date. There is nothing to refund on the Plus portion.</p>
 <h2>How to cancel or ask a billing question</h2>
@@ -11729,9 +11765,10 @@ _ADMIN_NAV = (
     ("/admin/announcements", "Announcements"),
     ("/admin/abuse", "Abuse watch"),
     ("/admin/feedback", "Feedback"),
+    ("/admin/improve", "Self-improve"),
 )
-_ADMIN_PLANS = ("free", "plus", "premium", "pilot", "commander")
-_ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "pilot": 29, "commander": 99}
+_ADMIN_PLANS = ("free", "plus", "premium", "dev", "pilot", "commander")
+_ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "dev": 15, "pilot": 29, "commander": 99}
 
 
 def _require_owner(user: User) -> None:
@@ -11812,7 +11849,7 @@ async def admin_users_page():
           var tr = document.createElement("tr");
           tr.innerHTML = "<td>" + u.email + "<br><span style='color:#9a9aa6'>" + (u.display_name || "") + " · #" + u.id + "</span></td><td class='plan'></td><td>" + (u.banned ? "banned" : (u.email_verified ? "verified" : "unverified")) + "</td><td class='acts'></td>";
           var sel = document.createElement("select");
-          ["free","plus","premium","pilot","commander"].forEach(function (p) { var o = document.createElement("option"); o.value = p; o.textContent = p; if (p === u.plan) o.selected = true; sel.appendChild(o); });
+          ["free","plus","premium","dev","pilot","commander"].forEach(function (p) { var o = document.createElement("option"); o.value = p; o.textContent = p; if (p === u.plan) o.selected = true; sel.appendChild(o); });
           tr.querySelector(".plan").appendChild(sel);
           function act(label, path, extra) {
             var b = document.createElement("button"); b.type = "button"; b.textContent = label;
@@ -11953,7 +11990,7 @@ async def admin_errors_page():
       if (!res.ok) return fail();
       var h = res.d.health || {};
       msg.textContent = "Health is " + (h.status || "unknown") + ".";
-      [["Status", h.status || ""], ["Database", h.database || ""], ["Version", h.version || ""]].forEach(function (pair) {
+      [["Status", h.status || ""], ["Database", h.database || ""], ["Version", h.version || ""], ["Daily self-check", h.self_check || "pending"]].forEach(function (pair) {
         var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
       });
       var body = document.querySelector("#table tbody");
@@ -11984,7 +12021,15 @@ async def admin_errors_data(user: User = Depends(get_current_user), db: Session 
             errors = [{"ts": r["ts"], "route": r["route"], "error": r["error"], "model": r["model"]} for r in rows]
         except Exception:
             db.rollback()
-    return JSONResponse({"health": health_body, "errors": errors[:100]})
+    suite = run4.latest_health(db)
+    if suite:
+        health_body["self_check"] = "pass" if suite.get("ok") else "fail"
+        health_body["self_check_passed"] = suite.get("passed")
+        health_body["self_check_failed"] = suite.get("failed")
+        health_body["self_check_at"] = suite.get("finished_at")
+    else:
+        health_body["self_check"] = "pending"
+    return JSONResponse({"health": health_body, "errors": errors[:100], "self_check": suite})
 
 
 @app.get("/admin/usage", response_class=HTMLResponse)
@@ -12145,6 +12190,64 @@ async def admin_feedback_data(user: User = Depends(get_current_user), db: Sessio
     return JSONResponse({"feedback": out})
 
 
+@app.get("/admin/improve", response_class=HTMLResponse)
+async def admin_improve_page():
+    markup = '<p>Suggested fixes from thumbs-down replies and recent errors. Confirming launches a Cursor cloud agent on the Daedalus repo. It opens a pull request and never merges.</p><table hidden id="table"><thead><tr><th>Kind</th><th>When</th><th>Note</th><th></th></tr></thead><tbody></tbody></table>'
+    script = r"""
+  fetch("/admin/improve/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+    .then(function (res) {
+      if (!res.ok) return fail();
+      msg.textContent = (res.d.suggestions || []).length + " suggested fixes · repo " + (res.d.repo || "");
+      var body = document.querySelector("#table tbody");
+      (res.d.suggestions || []).forEach(function (row) {
+        var tr = document.createElement("tr");
+        ["kind","created_at","snippet"].forEach(function (k) { var td = document.createElement("td"); td.textContent = row[k] || ""; tr.appendChild(td); });
+        var td = document.createElement("td");
+        var b = document.createElement("button"); b.type = "button"; b.textContent = "Launch Cursor run";
+        b.onclick = function () {
+          if (!confirm("Launch a Cursor cloud agent on the Daedalus repo? It will open a pull request and will not merge.")) return;
+          var fd = new FormData(); fd.append("prompt", row.prompt || "");
+          fetch("/admin/improve/launch", { method: "POST", headers: hdr(), body: fd }).then(function (r) { return r.json(); }).then(function (d) {
+            msg.textContent = d.error || ("Launched " + (d.remote_id || "") + (d.pr_url ? " · " + d.pr_url : ""));
+          });
+        };
+        td.appendChild(b); tr.appendChild(td); body.appendChild(tr);
+      });
+      document.getElementById("table").hidden = false;
+    }).catch(fail);
+"""
+    return _admin_shell("Self-improve", markup, script)
+
+
+@app.get("/admin/improve/data")
+async def admin_improve_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse({"suggestions": run4.suggested_fixes(db), "repo": run4.DAEDALUS_GITHUB_REPO})
+
+
+@app.post("/admin/improve/launch")
+async def admin_improve_launch(prompt: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    try:
+        return JSONResponse(await run4.owner_self_improve_launch(db, user, prompt))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": friendly_client_error(str(e), "The Cursor run could not be started.")}, status_code=502)
+
+
+@app.get("/admin/health-suite/data")
+async def admin_health_suite_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse(run4.latest_health(db) or {"ok": None, "summary": "No run yet."})
+
+
+@app.post("/admin/health-suite/run")
+async def admin_health_suite_run(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_owner(user)
+    return JSONResponse(run4.run_health_suite(db))
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {
@@ -12163,6 +12266,9 @@ async def home(request: Request):
         "turnstile_site_key": signup_guard.site_key_for_page(),
         "contact_email": CONTACT_EMAIL,
         "referral_plus_days": REFERRAL_PLUS_DAYS,
+        "premium_intro_price": run4.PREMIUM_INTRO_PRICE,
+        "dev_price": run4.DEV_PRICE,
+        "dev_intro_price": run4.DEV_INTRO_PRICE,
     })
 
 
@@ -12467,7 +12573,7 @@ async def reset_password_submit(token: str = Form(...), password: str = Form(...
 async def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     note_return(db, user)
     allocate_referral_code(db, user)
-    data = user_public(user)
+    data = user_public(user, db)
     data["usage"] = usage_status(db, user)
     return JSONResponse(data)
 
@@ -12475,6 +12581,109 @@ async def me(user: User = Depends(get_current_user), db: Session = Depends(get_d
 @app.get("/usage")
 async def usage(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return JSONResponse(usage_status(db, user))
+
+
+def _require_dev(user: User) -> None:
+    if not run4.coding_allowed(user):
+        raise HTTPException(status_code=403, detail="Coding providers are included with the Dev plan.")
+
+
+@app.get("/dev/providers")
+async def dev_providers(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    return JSONResponse({"providers": run4.list_coding_providers(db, user), "plan": subscription_plan(user)})
+
+
+@app.post("/dev/providers/{provider}")
+async def dev_provider_save(provider: str, key: str = Form(""), label: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    try:
+        return JSONResponse(run4.save_coding_key(db, user, (provider or "").strip().lower(), key, label))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/dev/providers/{provider}/delete")
+async def dev_provider_delete(provider: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    run4.delete_coding_key(db, user, (provider or "").strip().lower())
+    return JSONResponse({"ok": True})
+
+
+@app.post("/dev/launch")
+async def dev_launch(provider: str = Form(...), repo: str = Form(...), prompt: str = Form(...), branch: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    try:
+        pending = run4.queue_launch(user, (provider or "").strip().lower(), repo, prompt, branch)
+        return JSONResponse({"confirm": pending, "message": pending["warning"]})
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.post("/dev/confirm")
+async def dev_confirm(decision_id: str = Form(...), approve: str = Form("0"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    pending = run4.pop_launch(decision_id, user.id)
+    if not pending:
+        return JSONResponse({"error": "That confirmation expired. Start the launch again."}, status_code=400)
+    if str(approve).strip().lower() not in ("1", "true", "yes", "on"):
+        return JSONResponse({"ok": True, "cancelled": True})
+    try:
+        return JSONResponse(await run4.execute_launch(db, user, pending))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": friendly_client_error(str(e), "The coding agent could not be launched.")}, status_code=502)
+
+
+@app.get("/dev/launches")
+async def dev_launches(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    _require_dev(user)
+    rows = db.query(run4.CodingLaunch).filter(run4.CodingLaunch.user_id == user.id).order_by(run4.CodingLaunch.id.desc()).limit(20).all()
+    return JSONResponse({"launches": [{"id": r.id, "provider": r.provider, "repo": r.repo, "status": r.status, "pr_url": r.pr_url, "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]})
+
+
+@app.get("/routines")
+async def routines_list(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    return JSONResponse({"routines": run4.list_routines(db, user), "cap": run4.routine_cap(subscription_plan(user)), "plan": subscription_plan(user)})
+
+
+@app.post("/routines")
+async def routines_create(title: str = Form(""), prompt: str = Form(...), interval_hours: str = Form("24"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    try:
+        hours = int(str(interval_hours or "24").strip() or "24")
+    except ValueError:
+        hours = 24
+    try:
+        return JSONResponse(run4.create_routine(db, user, title, prompt, hours))
+    except ValueError as e:
+        return JSONResponse({"error": str(e), "cap": run4.routine_cap(subscription_plan(user))}, status_code=400)
+
+
+@app.post("/routines/{routine_id}/pause")
+async def routines_pause(routine_id: int, paused: str = Form("1"), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = run4.update_routine(db, user, routine_id, paused=str(paused).strip().lower() in ("1", "true", "yes", "on"))
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(row)
+
+
+@app.post("/routines/{routine_id}/delete")
+async def routines_delete(routine_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = run4.update_routine(db, user, routine_id, delete=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(row)
 
 
 @app.post("/update-profile")
@@ -12894,7 +13103,7 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
 @app.get("/chat/status")
 async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_user_conversation(db, user, conversation_id)
-    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id)}
+    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id)}
 
 
 @app.post("/chat")
@@ -12928,6 +13137,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
     STREAM_CONV.set(conversation_id)
+    run4.chat_steps_clear(conversation_id)
+    run4.chat_steps_add(conversation_id, "think", "Thinking…")
     chat_status_set(conversation_id, "Thinking…")
     try:
         db.refresh(user)
@@ -12995,7 +13206,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
         active_model = route_model_for_task(user_plan, model, complexity)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
-        if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "pilot", "commander"):
+        if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             max_out = max(max_out, 16384)
         effort = adjust_effort_for_codegen(get_reasoning_effort_for_task(user_plan, complexity), user_text)
         if served_version(user_plan, model) == "1.2":
@@ -13039,8 +13250,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
         if should_run_rag or resource_q or (not everyday):
             chat_status_set(conv.id, "Searching…")
+            run4.chat_steps_add(conv.id, "search", "Searching the web…")
         elif route_math_sandbox(user_text, user_plan):
             chat_status_set(conv.id, "Checking math…")
+            run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
             fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
@@ -13065,7 +13278,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if math_pill:
             trace_log.append("Verified Math Sandbox")
 
-        if stem_mode and user_plan in ("plus", "premium", "pilot", "commander"):
+        if stem_mode and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
 
         if live_telemetry:
@@ -13194,13 +13407,17 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 focus = news_focus_query(user_text)
                 if focus:
                     queries = [focus] + [q for q in queries if q.lower() != focus.lower()]
-            max_src = 8 if user_plan in ("premium", "pilot", "commander") else (6 if user_plan == "plus" else 3)
-            if news_q and user_plan in ("plus", "premium", "pilot", "commander"):
+            max_src = 8 if user_plan in ("premium", "dev", "pilot", "commander") else (6 if user_plan == "plus" else 3)
+            if news_q and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
                 max_src = max(max_src, 8)
             per_query = 8 if news_q else 4
             crawl_n = 2 if news_q else 1
-            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=per_query, deep_niche=(user_plan in ("plus", "premium", "pilot", "commander")), crawl_count=crawl_n) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), return_exceptions=True)
-            batches = [batches[-1], batches[-2]] + list(batches[:-2])
+            run4.chat_steps_add(conv.id, "search", "Gathering sources")
+            batches = await asyncio.gather(*(execute_python_rag(q, max_sources=per_query, deep_niche=(user_plan in ("plus", "premium", "dev", "pilot", "commander")), crawl_count=crawl_n) for q in queries[:2]), wiki_entity_sources(user_text), nobel_sources(user_text), run4.agent_research(queries[0], conv.id, user_plan), return_exceptions=True)
+            agent_batch = batches[-1]
+            batches = [batches[-2], batches[-3]] + list(batches[:-3])
+            if isinstance(agent_batch, list):
+                batches.append(agent_batch)
             live_sources, seen = [], set()
             for b in batches:
                 if isinstance(b, list):
@@ -13429,7 +13646,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 print(f"[physics] mismatches={len(bad_facts)} fixed={raw is fixed_pf}", flush=True)
 
         server_ran = False
-        if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
+        if cached is None and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, stem_mode)
             if render_info.get("checked"):
                 audit_needed = False
@@ -13591,10 +13808,25 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         charged = charge_preview_extra(db, user, user.plan, final, charged)
+        check_info = run4.self_check_answer(final, cited_sources, user_text)
+        if check_info.get("issues"):
+            trace_log.append("Self-check: " + ", ".join(check_info["issues"]))
+        else:
+            trace_log.append("Self-check passed")
+        run4.chat_steps_add(conv.id, "check", "Self-check passed" if check_info.get("ok") else "Self-check notes: " + ", ".join(check_info.get("issues") or []))
         asst = Message(conversation_id=conv.id, role="assistant", content=final)
         db.add(asst)
         conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
-        return JSONResponse({"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_status(db, user), "message_id": asst.id})
+        usage_now = usage_status(db, user)
+        body = {"reply": final, "title": conv.title, "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "usage": usage_now, "message_id": asst.id, "steps": run4.chat_steps_get(conv.id), "self_check": check_info}
+        if not usage_now.get("unlimited") and int(usage_now.get("remaining") or 0) <= 0:
+            body["limit_reached_after"] = True
+            body["upgrade"] = True
+            if usage_now.get("plan") == "plus":
+                body["limit_notice"] = f"You've used this week's Plus pool of {usage_now.get('limit')} messages. It refills {usage_now.get('resets_label')}. Premium has no message limit."
+            else:
+                body["limit_notice"] = f"You've used today's {usage_now.get('limit')} free messages. They reset {usage_now.get('resets_label')}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
+        return JSONResponse(body)
     except AgentModelError as e:
         usage_refund(db, user, charged)
         print(f"[chat] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
@@ -13612,6 +13844,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         STREAM_CONV.set(0)
         chat_partial_set(conversation_id, "")
         chat_status_set(conversation_id, "")
+        run4.chat_steps_clear(conversation_id)
 
 
 PDF_UPLOAD_ERRORS = {
@@ -13808,7 +14041,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
     require_verified(user)
     user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
-        return JSONResponse({"error": "File and image uploads require Plus ($4/mo) or Premium ($8/mo)."}, status_code=403)
+        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
         return burst_response()
     ok, charged = usage_charge(db, user, request_cost(user_plan, caption or ""))
@@ -13949,7 +14182,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "model": served_brand(version, served_models),
                                      "model_requested": normalize_model_slug(model), "trace": ["Busy: no full-size model available"], "busy": True})
 
-        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "pilot", "commander"):
+        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             audit_needed, reason = needs_self_audit(raw, is_coding=True)
             if audit_needed:
                 healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
@@ -14013,8 +14246,8 @@ STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "").strip()
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 STRIPE_API_BASE = os.getenv("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/")
 STRIPE_WEBHOOK_TOLERANCE = 300
-STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800, "pilot": 2900, "commander": 9900}
-STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium", "pilot": "Daedalus Pilot", "commander": "Daedalus Commander"}
+STRIPE_PLAN_PRICES_CENTS = {"plus": 400, "premium": 800, "dev": 1500, "pilot": 2900, "commander": 9900}
+STRIPE_PLAN_NAMES = {"plus": "Daedalus Plus", "premium": "Daedalus Premium", "dev": "Daedalus Dev", "pilot": "Daedalus Pilot", "commander": "Daedalus Commander"}
 
 
 class StripeEvent(Base):
@@ -14216,21 +14449,14 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     require_verified(user)
     check_and_enforce_plan_expiration(db, user)
     target_plan = plan.strip().lower()
-    if target_plan not in ("plus", "premium", "pilot", "commander") or not CASHAPP_TAG:
+    if target_plan not in ("plus", "premium", "dev", "pilot", "commander") or not CASHAPP_TAG:
         return JSONResponse({"error": "Invalid plan or missing CASHAPP_TAG"}, status_code=400)
 
     current_plan = (user.plan or "free").lower()
     days_left = get_days_left_on_plan(user)
     is_active_plus_upgrade = (current_plan == "plus" and target_plan == "premium" and (days_left is None or days_left > 0))
 
-    if target_plan == "pilot":
-        amount, prefix = 29, "PILOT"
-    elif target_plan == "commander":
-        amount, prefix = 99, "CMDR"
-    else:
-        amount = 4 if (target_plan == "plus" or is_active_plus_upgrade) else 8
-        prefix = "UPG4" if is_active_plus_upgrade else ("PLUS" if target_plan == "plus" else "PREM")
-
+    amount, prefix, intro = run4.checkout_amount(user, target_plan, is_active_plus_upgrade, db)
     user.payment_code = f"DAED-{prefix}-{user.id}-{secrets.token_hex(2).upper()}"
     user.pending_plan = target_plan
     db.commit()
@@ -14239,10 +14465,12 @@ async def create_checkout(plan: str = Form(...), user: User = Depends(get_curren
     return JSONResponse({
         "cashtag": f"${clean_tag}",
         "amount": amount,
+        "amount_label": run4.format_money(amount),
         "plan": target_plan,
+        "intro": intro,
         "is_prorated_upgrade": is_active_plus_upgrade,
         "code": user.payment_code,
-        "cashapp_url": f"https://cash.app/${clean_tag}/{amount}?note={urllib.parse.quote(user.payment_code)}",
+        "cashapp_url": run4.cashapp_url(clean_tag, amount, user.payment_code),
     })
 
 
@@ -14257,15 +14485,27 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
 
     target_plan = (user.pending_plan or "plus").lower()
     is_prorated_upg = "UPG4-" in (user.payment_code or "")
+    intro_code = "PREMI-" in (user.payment_code or "") or "DEVI-" in (user.payment_code or "")
     if target_plan == "pilot":
         min_dollars = 29
     elif target_plan == "commander":
         min_dollars = 99
+    elif target_plan == "plus" or is_prorated_upg:
+        min_dollars = 4
+    elif target_plan == "dev":
+        min_dollars = run4.DEV_INTRO_PRICE if intro_code else run4.DEV_PRICE
     else:
-        min_dollars = 4 if (target_plan == "plus" or is_prorated_upg) else 8
+        min_dollars = run4.PREMIUM_INTRO_PRICE if intro_code else run4.PREMIUM_PRICE
 
     matched = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, min_dollars)
-    if matched == target_plan and matched in ("plus", "premium", "pilot", "commander"):
+    if matched == target_plan and matched in ("plus", "premium", "dev", "pilot", "commander"):
+        handle = run4.last_cashapp_handle()
+        if intro_code and not run4.intro_available(db, user, handle):
+            full_price = run4.DEV_PRICE if target_plan == "dev" else run4.PREMIUM_PRICE
+            full = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, full_price)
+            if full != target_plan:
+                return JSONResponse({"verified": False, "error": "That first-month price was already used on this account or Cash App handle. Send the regular price with a new checkout code."}, status_code=400)
+            intro_code = False
         now_utc = datetime.now(timezone.utc)
         keep_expiry = False
         if is_prorated_upg and target_plan == "premium" and user.plan_expires_at:
@@ -14282,13 +14522,18 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
 
         user.payment_code = None
         user.pending_plan = None
-        db.commit()
+        if intro_code:
+            run4.record_intro_deal(db, user, handle, target_plan)
+        else:
+            db.commit()
         note_upgrade(db)
         days = get_days_left_on_plan(user)
         if target_plan == "premium":
             message = f"Premium is unlocked for {days} days. There is no message cap."
         elif target_plan == "plus":
             message = f"Plus is unlocked for {days} days. Your weekly pool of {PLUS_WEEKLY_LIMIT} messages applies now."
+        elif target_plan == "dev":
+            message = f"Dev is unlocked for {days} days. Connect your coding providers to launch pull requests on your repos."
         else:
             message = f"Upgraded to {target_plan.upper()}!"
         return JSONResponse({

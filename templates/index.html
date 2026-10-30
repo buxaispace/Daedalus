@@ -151,12 +151,12 @@
     }
     #edit-name-btn:hover { color: var(--text); background: var(--elevated); }
     #user-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #logout-btn, #plans-btn, #apps-btn, #admin-link {
+    #logout-btn, #plans-btn, #apps-btn, #dev-btn, #routines-btn, #admin-link {
       background: var(--elevated); border: 1px solid var(--border); color: var(--text);
       font-size: 0.74rem; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 500;
       text-decoration: none; display: inline-flex; align-items: center;
     }
-    #logout-btn:hover, #plans-btn:hover, #apps-btn:hover, #admin-link:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
+    #logout-btn:hover, #plans-btn:hover, #apps-btn:hover, #dev-btn:hover, #routines-btn:hover, #admin-link:hover { background: var(--elevated-hover); border-color: var(--border-strong); }
     #site-banner {
       display: none; background: #1e1b4b; color: #c7d2fe; padding: 10px 16px; font-size: 0.84rem;
       border-bottom: 1px solid #312e81; text-align: center;
@@ -424,7 +424,8 @@
     .ld-prompt { text-align: left; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 16px 18px; background: transparent; color: #e4e4e7; cursor: pointer; font-family: inherit; font-size: 0.9rem; line-height: 1.5; }
     .ld-prompt:hover { border-color: #fff; background: rgba(255,255,255,0.04); }
     .ld-prompt b { display: block; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: #8e8e98; margin-bottom: 6px; }
-    .ld-pricing { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 36px; }
+    .ld-pricing { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 36px; }
+    .ld-price .ld-intro { display: block; font-size: 0.72rem; font-weight: 500; color: #9a9aa4; margin-top: 4px; }
     .ld-plan { border: 1px solid rgba(255,255,255,0.12); border-radius: 20px; padding: 26px; display: flex; flex-direction: column; }
     .ld-plan.featured { border-color: #fff; box-shadow: 0 0 0 1px #fff inset; }
     .ld-plan h3 { font-size: 1.05rem; }
@@ -706,6 +707,16 @@
       .msg.ai.streaming .body::after { animation: none; }
       .msg { animation: none; }
     }
+    /* Dev providers, routines, live agent steps. */
+    .agent-steps { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px 25px; }
+    .agent-steps .as-line { font-size: 0.76rem; color: #9a9aa4; }
+    .agent-steps .as-line b { color: #ececf1; font-weight: 650; margin-right: 6px; text-transform: capitalize; }
+    .provider-row, .routine-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 8px 0; background: #111116; }
+    .provider-row h3, .routine-row h3 { font-size: 0.92rem; margin: 0 0 4px; }
+    .provider-row p, .routine-row p { font-size: 0.78rem; color: #9a9aa4; margin: 0 0 8px; line-height: 1.45; }
+    .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
+    .provider-row .off { color: #a1a1aa; font-size: 0.78rem; }
+    .dev-confirm { margin-top: 12px; border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
     /* Memory, chat org, export, feedback, temp chats, referrals. */
     .sidebar-top { display: flex; gap: 8px; }
     .sidebar-top #new-chat-btn { flex: 1; }
@@ -730,8 +741,8 @@
     .msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
     .msg-actions button { background: transparent; border: 1px solid var(--border); color: #9a9aa4; border-radius: 7px; padding: 2px 8px; font: inherit; font-size: 0.72rem; cursor: pointer; }
     .msg-actions button.on { color: #f4f4f6; border-color: rgba(255,255,255,0.28); }
-    #memory-modal, #invite-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
-    #memory-modal.open, #invite-modal.open { display: flex; }
+    #memory-modal, #invite-modal, #routines-modal, #dev-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
+    #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open { display: flex; }
     .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
     .sheet-card h2 { font-size: 1.1rem; font-weight: 650; }
     .sheet-card p { color: #9a9aa4; font-size: 0.86rem; line-height: 1.55; margin: 8px 0 14px; }
@@ -823,8 +834,8 @@
     <section class="ld-section" id="ld-pricing">
       <div class="ld-wrap">
         <div class="ld-kicker">Pricing</div>
-        <h2>Free, Plus, Premium</h2>
-        <p class="ld-sub">Pay in Cash App for 30 days at a time. Premium is the top public paid plan.</p>
+        <h2>Free, Plus, Premium, Dev</h2>
+        <p class="ld-sub">Pay in Cash App for 30 days at a time. First-month prices are once per account and once per Cash App handle.</p>
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
@@ -832,11 +843,14 @@
           <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span>/mo</span></div>
             <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 keeps a checklist and a review pass on top of 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and auto-repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
-          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span></div>
+          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span>/mo</span><span class="ld-intro">$4.50 first month</span></div>
             <ul><li>Unlimited messages</li><li>Daedalus 1.2, plus 1.0 and 1.1</li><li>Checklist, verified math, and render check with repair</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
+          <div class="ld-plan"><h3>Dev</h3><div class="ld-price">$15<span>/mo</span><span class="ld-intro">$7.50 first month</span></div>
+            <ul><li>Everything in Premium</li><li>Coding providers: Cursor Cloud Agents and GitHub Copilot</li><li>Connect your own API keys (stored encrypted)</li><li>Launches open a pull request on your repo, never a merge</li><li>Every coding action sits behind a confirm card</li></ul>
+            <button type="button" class="ld-btn" data-auth="register">Get Dev</button></div>
         </div>
-        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium is the highest plan shown here. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. First-month Premium and Dev prices are once per account and once per Cash App handle. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -844,12 +858,12 @@
       <div class="ld-wrap">
         <h2>FAQ</h2>
         <div class="ld-faq">
-          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus and Premium: a deeper pass than 1.0, with a checklist and a review of anything the draft missed. 1.2 is included with Premium. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Premium is the top public paid plan.</p></details>
+          <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus, Premium, and Dev: a deeper pass than 1.0, with a checklist and a review of anything the draft missed. 1.2 is included with Premium and Dev. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Dev adds coding providers on top of Premium.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus and Premium. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
-          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus or Premium in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium is the top public paid plan.</p></details>
-          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium has no message limit. The app shows how much you have left.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium’s first month is $4.50, then $8. Dev’s first month is $7.50, then $15. Those first-month prices are once per account and once per Cash App handle.</p></details>
+          <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>The desktop app is not publicly released. Computer use is not included with Free, Plus, or Premium.</p></details>
         </div>
       </div>
@@ -941,6 +955,8 @@
             <span id="status">Ready</span>
             <button type="button" id="edit-name-btn"><span id="user-label"></span> <span>✎</span></button>
             <button type="button" id="apps-btn" style="display:none">Connect Apps</button>
+            <button type="button" id="dev-btn" style="display:none">Dev</button>
+            <button type="button" id="routines-btn">Routines</button>
             <button type="button" id="plans-btn">Plans</button>
             <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
             <button type="button" id="logout-btn">Log out</button>
@@ -1024,6 +1040,7 @@
           <div>
             <h3>Premium</h3>
             <div class="price" id="premium-price-label">$8/mo</div>
+            <p class="intro-note" id="premium-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">$4.50 first month, once per account and Cash App handle.</p>
             <ul>
               <li>• Unlimited messages</li>
               <li>• Daedalus 1.2 (checks the draft, verifies math, repairs failures)</li>
@@ -1033,6 +1050,19 @@
             </ul>
           </div>
           <button type="button" id="btn-premium">Upgrade to Premium</button>
+        </div>
+        <div class="plan-box" id="dev-plan-box">
+          <div>
+            <h3>Dev</h3>
+            <div class="price" id="dev-price-label">$15/mo</div>
+            <ul>
+              <li>• Everything in Premium</li>
+              <li>• Coding providers (Cursor Cloud Agents, GitHub Copilot)</li>
+              <li>• Your API keys, stored encrypted</li>
+              <li>• Pull requests only — never merges</li>
+            </ul>
+          </div>
+          <button type="button" id="btn-dev">Upgrade to Dev</button>
         </div>
       </div>
       <div id="cashapp-checkout-box">
@@ -1082,6 +1112,38 @@
       </div>
     </div>
   </div>
+  <div id="routines-modal">
+    <div class="sheet-card" style="max-width:520px">
+      <h2>Routines</h2>
+      <p>Scheduled prompts, with a cap on your plan. Pause or delete any time.</p>
+      <p id="routines-cap" style="font-size:0.8rem;color:#9a9aa4"></p>
+      <div id="routines-list"></div>
+      <h3 style="font-size:0.95rem;margin-top:14px">New routine</h3>
+      <input id="routine-title" placeholder="Title" maxlength="120" />
+      <textarea id="routine-prompt" rows="3" placeholder="Prompt to run on a schedule"></textarea>
+      <label style="font-size:0.8rem;color:#9a9aa4">Every <input id="routine-hours" type="number" min="1" max="720" value="24" style="width:72px;display:inline-block"> hours</label>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="routine-add">Create</button>
+        <button type="button" class="sheet-ghost" id="routines-close">Close</button>
+      </div>
+    </div>
+  </div>
+  <div id="dev-modal">
+    <div class="sheet-card" style="max-width:560px">
+      <h2>Coding providers</h2>
+      <p>Connect your own keys. Keys are stored encrypted. Launches work on a GitHub repo you own, sit behind a confirm card, and open a pull request — never a merge.</p>
+      <div id="dev-providers"></div>
+      <h3 style="font-size:0.95rem;margin-top:16px">Launch a coding agent</h3>
+      <select id="dev-launch-provider" style="width:100%;margin:6px 0;padding:8px 10px;border-radius:8px;background:#0c0c10;color:#ececf1;border:1px solid var(--border);font:inherit"></select>
+      <input id="dev-launch-repo" placeholder="https://github.com/you/your-repo" />
+      <textarea id="dev-launch-prompt" rows="3" placeholder="What should it change? It will open a pull request."></textarea>
+      <div id="dev-confirm-slot"></div>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="dev-launch">Request launch</button>
+        <button type="button" class="sheet-ghost" id="dev-close">Close</button>
+      </div>
+    </div>
+  </div>
   <div id="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
     <div class="welcome-card">
       <div class="ob-dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
@@ -1091,8 +1153,8 @@
         <button type="button" class="ob-next" id="ob-next-1">Next</button>
       </div>
       <div class="ob-step" data-step="1" hidden>
-        <h2>Three plans</h2>
-        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days, with no message cap, and includes Daedalus 1.2. Upgrades are Cash App only, from Plans.</p>
+        <h2>Four plans</h2>
+        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days ($4.50 the first month), with no message cap, and includes Daedalus 1.2. <strong>Dev</strong> is $15 ($7.50 the first month) and adds coding providers. Upgrades are Cash App only, from Plans.</p>
         <button type="button" class="ob-next" id="ob-next-2">Next</button>
       </div>
       <div class="ob-step" data-step="2" hidden>
@@ -1828,7 +1890,10 @@ window.previewHtmlArtifact = function(btn) {
     const plansBtn = document.getElementById("plans-btn"), plansModal = document.getElementById("plans-modal");
     const plansUpsellBanner = document.getElementById("plans-upsell-banner"), premiumPriceLabel = document.getElementById("premium-price-label");
     const plansClose = document.getElementById("plans-close"), btnPlus = document.getElementById("btn-plus");
-    const btnPremium = document.getElementById("btn-premium"), btnFree = document.getElementById("btn-free");
+    const btnPremium = document.getElementById("btn-premium"), btnFree = document.getElementById("btn-free"), btnDev = document.getElementById("btn-dev");
+    const devBtn = document.getElementById("dev-btn"), routinesBtn = document.getElementById("routines-btn");
+    const routinesModal = document.getElementById("routines-modal"), devModal = document.getElementById("dev-modal");
+    const premiumIntroNote = document.getElementById("premium-intro-note"), devPriceLabel = document.getElementById("dev-price-label");
     const btnPilot = document.getElementById("btn-pilot"), btnCommander = document.getElementById("btn-commander");
     const cashappBox = document.getElementById("cashapp-checkout-box"), cashappTitle = document.getElementById("cashapp-title");
     const cashappTagLabel = document.getElementById("cashapp-tag-label"), cashappCodePill = document.getElementById("cashapp-code-pill");
@@ -1959,7 +2024,8 @@ window.previewHtmlArtifact = function(btn) {
     function applyPlanUI() {
       refreshUsage();
       planBadge.textContent = userPlan || "free";
-      canUploads = userPlan === "plus" || userPlan === "premium" || userPlan === "pilot" || userPlan === "commander";
+      canUploads = userPlan === "plus" || userPlan === "premium" || userPlan === "dev" || userPlan === "pilot" || userPlan === "commander";
+      if (devBtn) devBtn.style.display = (userPlan === "dev" || (window.__daedalusOwner)) ? "inline-flex" : "none";
       verifyBanner.style.display = emailVerified ? "none" : "flex";
 
       const allowed = modelsForPlan(userPlan);
@@ -1985,14 +2051,18 @@ window.previewHtmlArtifact = function(btn) {
       localStorage.setItem("daedalus_selected_model", selectedModel);
 
       const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
-      const rank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[userPlan] || 0;
+      const rank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[userPlan] || 0;
       if (userPlan === "plus") {
         premiumPriceLabel.innerHTML = '+$4 upgrade <span class="price-sub">Pay just the $4 difference for your current month</span>';
+        if (premiumIntroNote) premiumIntroNote.style.display = "none";
       } else {
         premiumPriceLabel.innerHTML = "$8/mo";
+        if (premiumIntroNote) premiumIntroNote.style.display = "";
       }
+      if (devPriceLabel) devPriceLabel.innerHTML = '$15/mo <span class="price-sub">$7.50 first month</span>';
       function setTierButton(btn, planName, upgradeText) {
-        const planRank = { free: 0, plus: 1, premium: 2, pilot: 3, commander: 4 }[planName] || 0;
+        if (!btn) return;
+        const planRank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[planName] || 0;
         if (userPlan === planName) {
           btn.disabled = true; btn.textContent = "Current plan" + (planName === "free" ? "" : daysSuffix);
         } else if (planRank < rank) {
@@ -2007,7 +2077,8 @@ window.previewHtmlArtifact = function(btn) {
         btnFree.disabled = true; btnFree.textContent = "Included";
       }
       setTierButton(btnPlus, "plus", "Upgrade to Plus ($4)");
-      setTierButton(btnPremium, "premium", userPlan === "plus" ? "Upgrade to Premium ($4)" : "Upgrade to Premium ($8)");
+      setTierButton(btnPremium, "premium", userPlan === "plus" ? "Upgrade to Premium ($4)" : "Upgrade to Premium ($4.50 first month, then $8)");
+      if (btnDev) setTierButton(btnDev, "dev", "Upgrade to Dev ($7.50 first month, then $15)");
       if (btnPilot) setTierButton(btnPilot, "pilot", "Current plan");
       if (btnCommander) setTierButton(btnCommander, "commander", "Current plan");
     }
@@ -2016,6 +2087,7 @@ window.previewHtmlArtifact = function(btn) {
       free: ["daedalus-1.0"],
       plus: ["daedalus-1.0", "daedalus-1.1"],
       premium: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2"],
+      dev: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2"],
       pilot: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"],
       commander: ["daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"]
     };
@@ -2198,8 +2270,23 @@ window.previewHtmlArtifact = function(btn) {
 
     function showTyping() {
       const div = document.createElement("div"); div.className = "msg ai"; div.id = "typing";
-      div.innerHTML = '<div class="role">Daedalus</div><div class="typing-status" aria-live="polite"><div class="ts-line on">Thinking…</div></div><div class="typing"><span></span><span></span><span></span></div>';
+      div.innerHTML = '<div class="role">Daedalus</div><div class="typing-status" aria-live="polite"><div class="ts-line on">Thinking…</div></div><div class="agent-steps" id="agent-steps"></div><div class="typing"><span></span><span></span><span></span></div>';
       chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
+    }
+    function renderAgentSteps(steps, status) {
+      const host = document.getElementById("agent-steps") || document.querySelector("#typing .agent-steps");
+      if (!host || !steps) return;
+      host.innerHTML = "";
+      steps.forEach(function (row) {
+        const line = document.createElement("div");
+        line.className = "as-line";
+        const kind = document.createElement("b");
+        kind.textContent = row.kind || "step";
+        line.appendChild(kind);
+        line.appendChild(document.createTextNode(row.text || ""));
+        host.appendChild(line);
+      });
+      if (status) setStatus(status, "var(--amber)");
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
     function applyStreamPartial(text) {
@@ -2270,7 +2357,9 @@ window.previewHtmlArtifact = function(btn) {
       } catch (e) { return ""; }
     }
     function applyOwnerAdmin(data) {
+      window.__daedalusOwner = !!(data && data.owner);
       if (adminLink) adminLink.style.display = data && data.owner ? "inline-flex" : "none";
+      if (devBtn) devBtn.style.display = (userPlan === "dev" || window.__daedalusOwner) ? "inline-flex" : "none";
     }
     function showSiteBanner(text) {
       const el = document.getElementById("site-banner");
@@ -2283,11 +2372,11 @@ window.previewHtmlArtifact = function(btn) {
       const pend = data && data.pending_checkout;
       if (!pend || !pend.code) return;
       currentPaymentCode = pend.code;
-      cashappTitle.textContent = "Send $" + pend.amount + " to " + (pend.cashtag || "") + " (" + String(pend.plan || "").toUpperCase() + ")";
+      cashappTitle.textContent = "Send $" + (pend.amount_label || pend.amount) + " to " + (pend.cashtag || "") + " (" + String(pend.plan || "").toUpperCase() + ")";
       cashappTagLabel.textContent = pend.cashtag || "";
       renderCodePill(currentPaymentCode, false);
       cashappPayLink.href = pend.cashapp_url || "#";
-      cashappPayLink.textContent = "Pay $" + pend.amount + " on Cash App ↗";
+      cashappPayLink.textContent = "Pay $" + (pend.amount_label || pend.amount) + " on Cash App ↗";
       cashappStatusMsg.style.color = "var(--amber)";
       cashappStatusMsg.textContent = "Waiting for the Cash App payment. We check for the receipt automatically.";
       cashappBox.style.display = "block";
@@ -2413,34 +2502,37 @@ window.previewHtmlArtifact = function(btn) {
     });
 
     async function startCheckout(plan) {
-      if (plan !== "plus" && plan !== "premium") return;
+      if (plan !== "plus" && plan !== "premium" && plan !== "dev") return;
       const form = new FormData(); form.append("plan", plan);
       const res = await fetch("/create-checkout", { method: "POST", headers: authHeaders(), body: form });
       const data = await res.json();
       if (data.error) { alert(data.error); return; }
       currentPaymentCode = data.code || "";
       const titleSuffix = data.is_prorated_upgrade ? " (Plus → Premium $4 Upgrade)" : " (" + plan.toUpperCase() + " · 30 Days)";
-      cashappTitle.textContent = "Send $" + data.amount + " to " + data.cashtag + titleSuffix;
+      cashappTitle.textContent = "Send $" + (data.amount_label || data.amount) + " to " + data.cashtag + titleSuffix;
       cashappTagLabel.textContent = data.cashtag;
       renderCodePill(currentPaymentCode, false);
       cashappPayLink.href = data.cashapp_url || "#";
-      cashappPayLink.textContent = "Pay $" + data.amount + " on Cash App ↗";
+      cashappPayLink.textContent = "Pay $" + (data.amount_label || data.amount) + " on Cash App ↗";
       const next = document.getElementById("cashapp-next");
       if (next) {
         const unlock = data.is_prorated_upgrade
           ? "Premium unlocks until the end of your current Plus period, with no message cap."
-          : (data.plan === "premium"
+          : (data.plan === "dev"
+            ? "Dev unlocks for 30 days, with Premium features and coding providers."
+            : (data.plan === "premium"
             ? "Premium unlocks for 30 days, with no message cap."
-            : "Plus unlocks for 30 days and your weekly message pool starts right away.");
+            : "Plus unlocks for 30 days and your weekly message pool starts right away."));
         next.textContent = "After Cash App's receipt matches this code, " + unlock + " This page refreshes on its own. If nothing changes after a few minutes, email {{ contact_email }} with the code.";
       }
       cashappStatusMsg.style.color = "var(--amber)";
-      cashappStatusMsg.textContent = "Waiting for the $" + data.amount + " Cash App payment. We check for the receipt automatically.";
+      cashappStatusMsg.textContent = "Waiting for the $" + (data.amount_label || data.amount) + " Cash App payment. We check for the receipt automatically.";
       cashappBox.style.display = "block"; copyPaymentCode();
       stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
     }
     btnPlus.addEventListener("click", () => startCheckout("plus"));
     btnPremium.addEventListener("click", () => startCheckout("premium"));
+    if (btnDev) btnDev.addEventListener("click", () => startCheckout("dev"));
     if (btnPilot) btnPilot.addEventListener("click", () => {});
     if (btnCommander) btnCommander.addEventListener("click", () => {});
 
@@ -2646,6 +2738,7 @@ window.previewHtmlArtifact = function(btn) {
           if (!r.ok) return;
           const d = await r.json();
           if (d && d.partial) applyStreamPartial(d.partial);
+          if (d && d.steps && d.steps.length) renderAgentSteps(d.steps, d.status);
           if (d && d.status) { sawBusyStatus = true; setStatus(d.status, "var(--amber)"); }
           else if (sawBusyStatus) setStatus("Thinking…", "var(--amber)");
         } catch (e) {}
@@ -2828,6 +2921,7 @@ window.previewHtmlArtifact = function(btn) {
           const reply = readableFailure(data) || "I couldn't complete that reply. Please try again.";
           addMessage("ai", reply, data.trace, true, "", { id: data.message_id });
           if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId);
+          if (data.limit_reached_after) showLimitNotice({ error: data.limit_notice || "You've reached your limit. New messages are paused until it resets.", limit_reached: true, usage: data.usage });
         }
         if (data && data.usage) renderUsage(data.usage); else refreshUsage();
         await refreshConversations();
@@ -2975,6 +3069,125 @@ window.previewHtmlArtifact = function(btn) {
       if (!url) return;
       try { await navigator.clipboard.writeText(url); setStatus("Invite link copied", "var(--green)"); }
       catch (e) { prompt("Invite link:", url); }
+    });
+    async function loadRoutines() {
+      const r = await fetch("/routines", { headers: authHeaders() });
+      if (!r.ok) return;
+      const d = await r.json();
+      const cap = document.getElementById("routines-cap");
+      if (cap) cap.textContent = (d.routines || []).length + " of " + (d.cap || 0) + " routines on " + (d.plan || userPlan) + ".";
+      const list = document.getElementById("routines-list");
+      if (!list) return;
+      list.innerHTML = "";
+      (d.routines || []).forEach(function (row) {
+        const box = document.createElement("div"); box.className = "routine-row";
+        box.innerHTML = "<h3></h3><p></p>";
+        box.querySelector("h3").textContent = row.title + (row.paused ? " (paused)" : "");
+        box.querySelector("p").textContent = "Every " + row.interval_hours + "h · next " + (row.next_run_at || "—");
+        const pause = document.createElement("button"); pause.type = "button"; pause.className = "sheet-ghost"; pause.textContent = row.paused ? "Resume" : "Pause";
+        pause.onclick = async function () {
+          const f = new FormData(); f.append("paused", row.paused ? "0" : "1");
+          await fetch("/routines/" + row.id + "/pause", { method: "POST", headers: authHeaders(), body: f });
+          loadRoutines();
+        };
+        const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Delete";
+        del.onclick = async function () {
+          await fetch("/routines/" + row.id + "/delete", { method: "POST", headers: authHeaders() });
+          loadRoutines();
+        };
+        box.appendChild(pause); box.appendChild(del); list.appendChild(box);
+      });
+    }
+    if (routinesBtn) routinesBtn.addEventListener("click", () => { if (routinesModal) routinesModal.classList.add("open"); loadRoutines(); });
+    const routinesClose = document.getElementById("routines-close");
+    if (routinesClose) routinesClose.addEventListener("click", () => routinesModal && routinesModal.classList.remove("open"));
+    const routineAdd = document.getElementById("routine-add");
+    if (routineAdd) routineAdd.addEventListener("click", async () => {
+      const f = new FormData();
+      f.append("title", (document.getElementById("routine-title") || {}).value || "");
+      f.append("prompt", (document.getElementById("routine-prompt") || {}).value || "");
+      f.append("interval_hours", (document.getElementById("routine-hours") || {}).value || "24");
+      const r = await fetch("/routines", { method: "POST", headers: authHeaders(), body: f });
+      const d = await r.json();
+      if (!r.ok) { alert(d.error || "Could not create that routine."); return; }
+      document.getElementById("routine-title").value = "";
+      document.getElementById("routine-prompt").value = "";
+      loadRoutines();
+    });
+    async function loadDevProviders() {
+      const host = document.getElementById("dev-providers");
+      const sel = document.getElementById("dev-launch-provider");
+      if (!host) return;
+      const r = await fetch("/dev/providers", { headers: authHeaders() });
+      if (r.status === 403) { host.innerHTML = "<p>Coding providers are included with the Dev plan.</p>"; return; }
+      if (!r.ok) return;
+      const d = await r.json();
+      host.innerHTML = "";
+      if (sel) sel.innerHTML = "";
+      (d.providers || []).forEach(function (p) {
+        const box = document.createElement("div"); box.className = "provider-row";
+        const h = document.createElement("h3"); h.textContent = p.name + (p.connected ? " · connected" : "");
+        const desc = document.createElement("p"); desc.textContent = p.hint || "";
+        box.appendChild(h); box.appendChild(desc);
+        if (!p.enabled) {
+          const off = document.createElement("div"); off.className = "off"; off.textContent = "Disabled until this API is confirmed.";
+          box.appendChild(off);
+        } else {
+          const key = document.createElement("input"); key.type = "password"; key.placeholder = p.needs === "github_token" ? "GitHub token" : "API key";
+          const save = document.createElement("button"); save.type = "button"; save.className = "sheet-go"; save.textContent = p.connected ? "Replace key" : "Connect";
+          save.onclick = async function () {
+            const f = new FormData(); f.append("key", key.value); f.append("label", p.name);
+            const res = await fetch("/dev/providers/" + p.slug, { method: "POST", headers: authHeaders(), body: f });
+            const body = await res.json();
+            if (!res.ok) { alert(body.error || "Could not save that key."); return; }
+            loadDevProviders();
+          };
+          box.appendChild(key); box.appendChild(save);
+          if (p.connected) {
+            const drop = document.createElement("button"); drop.type = "button"; drop.className = "sheet-ghost"; drop.textContent = "Disconnect";
+            drop.onclick = async function () {
+              await fetch("/dev/providers/" + p.slug + "/delete", { method: "POST", headers: authHeaders() });
+              loadDevProviders();
+            };
+            box.appendChild(drop);
+            if (sel) { const o = document.createElement("option"); o.value = p.slug; o.textContent = p.name; sel.appendChild(o); }
+          }
+        }
+        host.appendChild(box);
+      });
+    }
+    if (devBtn) devBtn.addEventListener("click", () => { if (devModal) devModal.classList.add("open"); loadDevProviders(); });
+    const devClose = document.getElementById("dev-close");
+    if (devClose) devClose.addEventListener("click", () => devModal && devModal.classList.remove("open"));
+    const devLaunch = document.getElementById("dev-launch");
+    if (devLaunch) devLaunch.addEventListener("click", async () => {
+      const f = new FormData();
+      f.append("provider", (document.getElementById("dev-launch-provider") || {}).value || "");
+      f.append("repo", (document.getElementById("dev-launch-repo") || {}).value || "");
+      f.append("prompt", (document.getElementById("dev-launch-prompt") || {}).value || "");
+      const r = await fetch("/dev/launch", { method: "POST", headers: authHeaders(), body: f });
+      const d = await r.json();
+      const slot = document.getElementById("dev-confirm-slot");
+      if (!slot) return;
+      slot.innerHTML = "";
+      if (!r.ok) { slot.textContent = d.error || "Could not start that launch."; return; }
+      const card = document.createElement("div"); card.className = "dev-confirm";
+      card.innerHTML = "<strong>Confirm launch</strong><p></p>";
+      card.querySelector("p").textContent = (d.confirm && d.confirm.warning) || d.message || "This opens a pull request. It will not merge.";
+      const yes = document.createElement("button"); yes.type = "button"; yes.className = "sheet-go"; yes.textContent = "Confirm — open a PR";
+      const no = document.createElement("button"); no.type = "button"; no.className = "sheet-ghost"; no.textContent = "Cancel";
+      yes.onclick = async function () {
+        const cf = new FormData(); cf.append("decision_id", d.confirm.id); cf.append("approve", "1");
+        const done = await fetch("/dev/confirm", { method: "POST", headers: authHeaders(), body: cf });
+        const body = await done.json();
+        slot.textContent = body.error || body.message || (body.pr_url ? ("Opened " + body.pr_url) : "Launched.");
+      };
+      no.onclick = async function () {
+        const cf = new FormData(); cf.append("decision_id", d.confirm.id); cf.append("approve", "0");
+        await fetch("/dev/confirm", { method: "POST", headers: authHeaders(), body: cf });
+        slot.textContent = "Cancelled.";
+      };
+      card.appendChild(yes); card.appendChild(no); slot.appendChild(card);
     });
     sendBtn.addEventListener("click", sendText);
     resetBtn.addEventListener("click", async () => {
