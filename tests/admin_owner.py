@@ -37,7 +37,25 @@ def main_check():
         check("accounts exist", stranger.status_code == 200 and owner.status_code == 200)
         sam_headers = {"Authorization": "Bearer " + stranger.json()["token"]}
         owner_headers = {"Authorization": "Bearer " + owner.json()["token"]}
-        check("owner flag is on /me", client.get("/me", headers=owner_headers).json().get("owner") is True)
+        me0 = client.get("/me", headers=owner_headers).json()
+        check("owner flag is on /me", me0.get("owner") is True)
+        check("owner defaults to Dev", me0.get("plan") == "dev", str(me0)[:240])
+        listed_owner = client.get("/admin/users/data?q=owner", headers=owner_headers)
+        owner_rows = listed_owner.json().get("users") or []
+        owner_id = next(u["id"] for u in owner_rows if u["email"] == "owner@gmail.com")
+        switched = client.post("/admin/users/%d/plan" % owner_id, data={"plan": "plus"}, headers=owner_headers)
+        check("owner can switch their own plan", switched.status_code == 200 and switched.json().get("plan") == "plus", str(switched.json())[:240])
+        me1 = client.get("/me", headers=owner_headers).json()
+        check("owner plus is not reset to premium", me1.get("plan") == "plus", str(me1)[:240])
+        me2 = client.get("/me", headers=owner_headers).json()
+        check("owner plan survives the next request", me2.get("plan") == "plus")
+        back = client.post("/admin/users/%d/plan" % owner_id, data={"plan": "dev"}, headers=owner_headers)
+        check("owner can switch back to Dev", back.status_code == 200 and back.json().get("plan") == "dev")
+        commander = client.post("/admin/users/%d/plan" % owner_id, data={"plan": "commander"}, headers=owner_headers)
+        check("owner can switch to commander", commander.status_code == 200 and commander.json().get("plan") == "commander")
+        relog = client.post("/login", data={"email": "owner@gmail.com", "password": "secret12"})
+        check("login does not rewrite the owner plan", relog.status_code == 200 and relog.json().get("plan") == "commander", str(relog.json())[:240])
+        client.post("/admin/users/%d/plan" % owner_id, data={"plan": "dev"}, headers=owner_headers)
         hidden = client.get("/admin/users/data", headers=sam_headers)
         check("non-owners cannot read admin data", hidden.status_code == 404)
         for path in ("/admin/users", "/admin/payments", "/admin/errors", "/admin/usage", "/admin/announcements", "/admin/abuse"):

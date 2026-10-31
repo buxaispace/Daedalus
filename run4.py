@@ -39,17 +39,22 @@ PLUS_PREMIUM_UPGRADE = 4.0
 
 ROUTINE_CAPS = {"free": 1, "plus": 3, "premium": 8, "dev": 15, "pilot": 8, "commander": 8}
 
+JULES_API_BASE = (os.getenv("JULES_API_BASE") or "https://jules.googleapis.com/v1alpha").strip().rstrip("/")
+DEVIN_API_BASE = (os.getenv("DEVIN_API_BASE") or "https://api.devin.ai").strip().rstrip("/")
+# Cursor first, then the other connected public APIs. Codex stays out: no API-key REST API.
+CODING_PROVIDER_ORDER = ("cursor", "copilot", "jules", "devin")
 CODING_PROVIDERS = (
     {"slug": "cursor", "name": "Cursor Cloud Agents", "enabled": True,
      "needs": "api_key", "hint": "Cursor API key from cursor.com/settings. Launches a cloud agent that opens a pull request on a repo you own."},
     {"slug": "copilot", "name": "GitHub Copilot coding agent", "enabled": True,
      "needs": "github_token", "hint": "A GitHub token that can create issues on your repos. Copilot coding agent is assigned the issue and opens a PR. Never merges."},
-    {"slug": "jules", "name": "Google Jules", "enabled": False,
-     "needs": "api_key", "hint": "Disabled until the Jules API is confirmed."},
+    {"slug": "jules", "name": "Google Jules", "enabled": True,
+     "needs": "api_key", "hint": "Jules API key from jules.google.com. Sessions use the public v1alpha API (x-goog-api-key) and AUTO_CREATE_PR. Never merges."},
     {"slug": "codex", "name": "OpenAI Codex", "enabled": False,
-     "needs": "api_key", "hint": "Disabled until the Codex cloud API is confirmed."},
-    {"slug": "devin", "name": "Devin", "enabled": False,
-     "needs": "api_key", "hint": "Disabled until the Devin API is confirmed."},
+     "needs": "api_key",
+     "hint": "Codex Cloud Tasks is not a public API-key REST API (ChatGPT session / chatgpt.com/backend-api/wham). Disabled until OpenAI ships a documented API-key endpoint."},
+    {"slug": "devin", "name": "Devin", "enabled": True,
+     "needs": "api_key", "hint": "Devin API key. Enterprise keys use api.devin.ai/v3; personal keys use POST /v1/sessions. Opens a pull request; never merges."},
 )
 
 _LAUNCH_PENDING: Dict[str, Dict[str, Any]] = {}
@@ -62,6 +67,7 @@ _SCHEDULER_STARTED = False
 # Filled by register_models / bind_app
 CodingCredential = None  # type: ignore
 CodingLaunch = None  # type: ignore
+CodingContext = None  # type: ignore
 UserRoutine = None  # type: ignore
 IntroDeal = None  # type: ignore
 HealthCheckRun = None  # type: ignore
@@ -77,7 +83,7 @@ def bind_app(app, main_mod) -> None:
 
 def register_models(Base):
     """SQLAlchemy tables for Dev keys, launches, routines, intro deals, and health checks."""
-    global CodingCredential, CodingLaunch, UserRoutine, IntroDeal, HealthCheckRun
+    global CodingCredential, CodingLaunch, CodingContext, UserRoutine, IntroDeal, HealthCheckRun
 
     class _CodingCredential(Base):
         __tablename__ = "coding_credentials"
@@ -102,6 +108,17 @@ def register_models(Base):
         pr_url = Column(String(500), nullable=True)
         detail = Column(Text, nullable=True)
         created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    class _CodingContext(Base):
+        __tablename__ = "coding_contexts"
+        __table_args__ = (UniqueConstraint("user_id", "repo", name="uq_coding_context_user_repo"),)
+        id = Column(Integer, primary_key=True)
+        user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+        repo = Column(String(240), nullable=False)
+        goal = Column(Text, nullable=True)
+        last_provider = Column(String(32), nullable=True)
+        last_prompt = Column(Text, nullable=True)
+        updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     class _UserRoutine(Base):
         __tablename__ = "user_routines"
@@ -137,12 +154,14 @@ def register_models(Base):
 
     CodingCredential = _CodingCredential
     CodingLaunch = _CodingLaunch
+    CodingContext = _CodingContext
     UserRoutine = _UserRoutine
     IntroDeal = _IntroDeal
     HealthCheckRun = _HealthCheckRun
     return {
         "CodingCredential": CodingCredential,
         "CodingLaunch": CodingLaunch,
+        "CodingContext": CodingContext,
         "UserRoutine": UserRoutine,
         "IntroDeal": IntroDeal,
         "HealthCheckRun": HealthCheckRun,
@@ -194,9 +213,12 @@ def plan_is_dev(plan: str) -> bool:
 
 
 def coding_allowed(user) -> bool:
-    if _MAIN and _MAIN.is_owner(user):
-        return True
-    return _plan_key(getattr(user, "plan", "free")) == "dev"
+    """Dev-tier gate. Uses the shared plan resolver so owner testing plans are respected."""
+    if _MAIN and hasattr(_MAIN, "resolve_plan"):
+        plan = _MAIN.resolve_plan(user)
+    else:
+        plan = _plan_key(getattr(user, "plan", "free"))
+    return plan == "dev"
 
 
 def format_money(amount: float) -> str:
@@ -634,6 +656,95 @@ def delete_coding_key(db, user, provider: str) -> None:
     db.commit()
 
 
+def pick_coding_provider(db, user, preferred: str = "") -> Optional[Dict[str, Any]]:
+    """Cursor first, then any other connected enabled provider. Codex is never picked."""
+    want = (preferred or "").strip().lower()
+    listed = list_coding_providers(db, user)
+    by_slug = {p["slug"]: p for p in listed}
+
+    def ok(slug: str) -> bool:
+        p = by_slug.get(slug) or {}
+        return bool(p.get("enabled") and p.get("connected") and slug != "codex")
+
+    if want and ok(want):
+        return by_slug[want]
+    for slug in CODING_PROVIDER_ORDER:
+        if ok(slug):
+            return by_slug[slug]
+    return None
+
+
+def _norm_repo_url(repo: str) -> str:
+    parsed = _own_github_repo(repo)
+    if parsed:
+        return "https://github.com/" + parsed[0] + "/" + parsed[1]
+    return (repo or "").strip()
+
+
+def shared_dev_context(db, user, repo: str = "") -> Dict[str, Any]:
+    """One task record per user+repo, shared across Cursor/Copilot/Jules/Devin."""
+    if CodingContext is None or user is None:
+        return {}
+    q = db.query(CodingContext).filter(CodingContext.user_id == user.id)
+    target = _norm_repo_url(repo)
+    row = None
+    if target:
+        row = q.filter(CodingContext.repo == target).first()
+    if row is None:
+        row = q.order_by(CodingContext.updated_at.desc()).first()
+    if row is None:
+        return {}
+    return {
+        "repo": row.repo,
+        "goal": row.goal or "",
+        "last_provider": row.last_provider or "",
+        "last_prompt": row.last_prompt or "",
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def touch_dev_context(db, user, repo: str, prompt: str, provider: str = "") -> Dict[str, Any]:
+    if CodingContext is None or user is None:
+        return {}
+    target = _norm_repo_url(repo)
+    if not target:
+        return {}
+    row = db.query(CodingContext).filter(CodingContext.user_id == user.id, CodingContext.repo == target).first()
+    now = datetime.now(timezone.utc)
+    text = (prompt or "").strip()[:8000]
+    if row is None:
+        row = CodingContext(user_id=user.id, repo=target, goal=text[:500], last_prompt=text, last_provider=(provider or "")[:32], updated_at=now)
+        db.add(row)
+    else:
+        row.last_prompt = text or row.last_prompt
+        if text and not (row.goal or "").strip():
+            row.goal = text[:500]
+        if provider:
+            row.last_provider = provider[:32]
+        row.updated_at = now
+    db.commit()
+    db.refresh(row)
+    return shared_dev_context(db, user, target)
+
+
+def format_dev_task_prompt(prompt: str, ctx: Optional[Dict[str, Any]] = None) -> str:
+    """Every provider sees the same shared task: current ask plus stored goal."""
+    text = (prompt or "").strip()
+    ctx = ctx or {}
+    goal = (ctx.get("goal") or "").strip()
+    prior = (ctx.get("last_prompt") or "").strip()
+    bits = [
+        text,
+        "",
+        "Open a pull request. Do not merge. Do not push to the default branch.",
+    ]
+    if goal and goal != text:
+        bits.append("Shared Dev goal for this repo: " + goal[:500])
+    if prior and prior != text and prior != goal:
+        bits.append("Previous coding task: " + prior[:500])
+    return "\n".join(bits).strip()
+
+
 def _own_github_repo(url: str) -> Optional[Tuple[str, str]]:
     m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$", (url or "").strip(), re.I)
     if not m:
@@ -642,6 +753,8 @@ def _own_github_repo(url: str) -> Optional[Tuple[str, str]]:
 
 
 def queue_launch(user, provider: str, repo: str, prompt: str, branch: str = "") -> Dict[str, Any]:
+    if not coding_allowed(user):
+        raise ValueError("Coding providers are included with the Dev plan.")
     meta = next((p for p in CODING_PROVIDERS if p["slug"] == provider), None)
     if not meta:
         raise ValueError("Unknown provider")
@@ -662,9 +775,38 @@ def queue_launch(user, provider: str, repo: str, prompt: str, branch: str = "") 
     return {
         "id": pid,
         "provider": meta["name"],
+        "provider_slug": provider,
         "repo": repo.strip(),
         "prompt": text[:400],
         "warning": "This opens a pull request on your repo. It will not merge. Confirm to launch.",
+    }
+
+
+def queue_chat_confirm(user, spec: Dict[str, Any], conv_id: int, user_text: str) -> Dict[str, Any]:
+    """Queue a coding launch from chat and store it on the shared MCP confirm card."""
+    queued = queue_launch(user, spec.get("provider") or "cursor", spec.get("repo") or "", spec.get("prompt") or user_text)
+    pid = queued["id"]
+    if pid in _LAUNCH_PENDING:
+        _LAUNCH_PENDING[pid]["conv_id"] = int(conv_id or 0)
+    state = {
+        "kind": "coding_launch",
+        "user_id": user.id,
+        "conv_id": int(conv_id or 0),
+        "created": time.time(),
+        "user_text": user_text,
+        "launch": queued,
+        "provider": spec.get("provider"),
+        "repo": spec.get("repo"),
+        "prompt": spec.get("prompt") or user_text,
+        "call": {"id": pid},
+    }
+    if _MAIN:
+        _MAIN.MCP_PENDING[pid] = state
+    return {
+        "id": pid,
+        "server": spec.get("provider_name") or queued.get("provider") or spec.get("provider") or "coding provider",
+        "tool": "open pull request",
+        "args": {"repo": spec.get("repo"), "prompt": (spec.get("prompt") or "")[:400], "provider": spec.get("provider")},
     }
 
 
@@ -697,6 +839,68 @@ async def launch_cursor(token: str, repo: str, prompt: str, ref: str = "main") -
         "pr_url": target.get("prUrl") or target.get("url") or "",
         "status": str(data.get("status") or "CREATING")[:32],
         "detail": json.dumps({"id": data.get("id"), "status": data.get("status")})[:500],
+    }
+
+
+async def launch_jules(token: str, repo: str, prompt: str, ref: str = "main") -> Dict[str, Any]:
+    """Google Jules public API: POST /v1alpha/sessions with AUTO_CREATE_PR. Never merges."""
+    http = _MAIN.get_shared_http()
+    parsed = _own_github_repo(repo)
+    owner, name = parsed if parsed else ("", "")
+    source = "sources/github/" + owner + "/" + name if owner and name else repo
+    body = {
+        "prompt": prompt,
+        "sourceContext": {
+            "source": source,
+            "githubRepoContext": {"startingBranch": ref or "main"},
+        },
+        "automationMode": "AUTO_CREATE_PR",
+        "title": re.sub(r"\s+", " ", prompt).strip()[:72] or "Daedalus coding task",
+    }
+    r = await http.post(
+        JULES_API_BASE + "/sessions",
+        headers={"x-goog-api-key": token, "Content-Type": "application/json"},
+        json=body,
+        timeout=30.0,
+    )
+    data = r.json() if r.content else {}
+    if r.status_code >= 400:
+        err = data.get("error")
+        msg = (err.get("message") if isinstance(err, dict) else None) or data.get("message") or err or f"Jules API {r.status_code}"
+        raise RuntimeError(str(msg)[:240])
+    session = data.get("session") if isinstance(data.get("session"), dict) else data
+    pr = session.get("pullRequest") or session.get("pull_request") or data.get("pullRequest") or {}
+    if not isinstance(pr, dict):
+        pr = {}
+    return {
+        "remote_id": str(session.get("id") or session.get("name") or data.get("name") or "")[:120],
+        "pr_url": pr.get("url") or pr.get("htmlUrl") or session.get("url") or data.get("url") or "",
+        "status": str(session.get("state") or session.get("status") or "CREATING")[:32],
+        "detail": json.dumps({"id": session.get("id") or data.get("name"), "url": session.get("url") or data.get("url")})[:500],
+    }
+
+
+async def launch_devin(token: str, repo: str, prompt: str) -> Dict[str, Any]:
+    """Devin: try enterprise v3 (/v3/self then /v3/sessions), else personal POST /v1/sessions."""
+    http = _MAIN.get_shared_http()
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    body = {
+        "prompt": prompt + "\n\nRepository: " + repo + "\nOpen a pull request. Do not merge.",
+    }
+    self_r = await http.get(DEVIN_API_BASE + "/v3/self", headers=headers, timeout=15.0)
+    if self_r.status_code < 400:
+        r = await http.post(DEVIN_API_BASE + "/v3/sessions", headers=headers, json=body, timeout=30.0)
+    else:
+        r = await http.post(DEVIN_API_BASE + "/v1/sessions", headers=headers, json=body, timeout=30.0)
+    data = r.json() if r.content else {}
+    if r.status_code >= 400:
+        raise RuntimeError((data.get("message") or data.get("error") or f"Devin API {r.status_code}")[:240])
+    session = data.get("session") if isinstance(data.get("session"), dict) else data
+    return {
+        "remote_id": str(session.get("session_id") or session.get("id") or data.get("session_id") or "")[:120],
+        "pr_url": session.get("pr_url") or session.get("pull_request_url") or session.get("url") or data.get("url") or "",
+        "status": str(session.get("status") or data.get("status") or "launched")[:32],
+        "detail": json.dumps({"id": session.get("session_id") or session.get("id"), "url": session.get("url") or data.get("url")})[:500],
     }
 
 
@@ -766,6 +970,8 @@ async def launch_copilot(token: str, owner: str, name: str, prompt: str) -> Dict
 
 
 async def execute_launch(db, user, pending: Dict[str, Any]) -> Dict[str, Any]:
+    if not coding_allowed(user):
+        raise ValueError("Coding providers are included with the Dev plan.")
     provider = pending["provider"]
     cred = db.query(CodingCredential).filter(CodingCredential.user_id == user.id, CodingCredential.provider == provider).first()
     if cred is None:
@@ -773,25 +979,49 @@ async def execute_launch(db, user, pending: Dict[str, Any]) -> Dict[str, Any]:
     token = (coding_decrypt(cred.secret_enc).get("token") or "").strip()
     if not token:
         raise ValueError("Reconnect that provider; the stored key could not be read.")
+    ctx = shared_dev_context(db, user, pending.get("repo") or "")
+    prompt = format_dev_task_prompt(pending.get("prompt") or "", ctx)
+    conv_id = int(pending.get("conv_id") or 0)
+    if conv_id:
+        chat_steps_add(conv_id, "launch", "Launching " + provider)
     if provider == "cursor":
-        result = await launch_cursor(token, pending["repo"], pending["prompt"], pending.get("branch") or "main")
+        result = await launch_cursor(token, pending["repo"], prompt, pending.get("branch") or "main")
     elif provider == "copilot":
-        result = await launch_copilot(token, pending["owner"], pending["name"], pending["prompt"])
+        result = await launch_copilot(token, pending["owner"], pending["name"], prompt)
+    elif provider == "jules":
+        result = await launch_jules(token, pending["repo"], prompt, pending.get("branch") or "main")
+    elif provider == "devin":
+        result = await launch_devin(token, pending["repo"], prompt)
     else:
         raise ValueError("This provider is disabled until its API is confirmed.")
     row = CodingLaunch(
-        user_id=user.id, provider=provider, repo=pending["repo"], prompt=pending["prompt"][:4000],
+        user_id=user.id, provider=provider, repo=pending["repo"], prompt=(pending.get("prompt") or "")[:4000],
         status=result.get("status") or "launched", remote_id=result.get("remote_id"),
         pr_url=result.get("pr_url"), detail=result.get("detail"),
     )
     db.add(row)
     db.commit()
     db.refresh(row)
+    touch_dev_context(db, user, pending["repo"], pending.get("prompt") or "", provider)
     return {
         "id": row.id, "provider": provider, "repo": row.repo, "status": row.status,
         "pr_url": row.pr_url, "remote_id": row.remote_id,
         "message": "Launched. A pull request will be opened; nothing is merged.",
     }
+
+
+def launch_status_reply(result: Dict[str, Any]) -> str:
+    bits = [
+        result.get("message") or "Launched. A pull request will be opened; nothing is merged.",
+        "Provider: " + str(result.get("provider") or ""),
+        "Repo: " + str(result.get("repo") or ""),
+        "Status: " + str(result.get("status") or "launched"),
+    ]
+    if result.get("pr_url"):
+        bits.append("Pull request: " + str(result["pr_url"]))
+    elif result.get("remote_id"):
+        bits.append("Remote id: " + str(result["remote_id"]) + ". The pull request link will appear when the provider opens it.")
+    return "\n".join(bits)
 
 
 async def owner_self_improve_launch(db, user, prompt: str) -> Dict[str, Any]:
@@ -1002,9 +1232,11 @@ def cheap_self_checks() -> List[Tuple[str, bool, str]]:
     add("dev intro $7.50", DEV_INTRO_PRICE == 7.5)
     add("cursor provider enabled", next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "cursor"))
     add("copilot provider enabled", next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "copilot"))
-    add("jules disabled", not next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "jules"))
+    add("jules enabled", next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "jules"))
     add("codex disabled", not next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "codex"))
-    add("devin disabled", not next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "devin"))
+    add("devin enabled", next(p["enabled"] for p in CODING_PROVIDERS if p["slug"] == "devin"))
+    add("codex hint names missing public API", "not a public api-key" in next(p["hint"] for p in CODING_PROVIDERS if p["slug"] == "codex").lower())
+    add("cursor is first pick", CODING_PROVIDER_ORDER[0] == "cursor")
     add("free routine cap 1", routine_cap("free") == 1)
     add("plus routine cap 3", routine_cap("plus") == 3)
     add("dev routine cap 15", routine_cap("dev") == 15)

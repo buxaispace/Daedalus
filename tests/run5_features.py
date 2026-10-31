@@ -170,7 +170,13 @@ def main_check():
         db.rollback()
         live_caps = run5.request_capabilities(db, user, conv, deep_research=True)
         check("old chat picks up GitHub after connect", live_caps["github"] is True and "github" in live_caps["connected_apps"])
-        check("deep research flag is per request not per chat", live_caps["deep_research_on"] is True)
+        check("free cannot turn deep research on", live_caps["deep_research_on"] is False)
+        user.plan = "plus"
+        db.commit()
+        paid_caps = run5.request_capabilities(db, user, conv, deep_research=True)
+        check("deep research flag is per request not per chat", paid_caps["deep_research_on"] is True)
+        user.plan = "free"
+        db.commit()
         note = run5.capability_system_note(live_caps)
         check("capability note mentions live GitHub", "GitHub is connected" in note and "not stored" in note)
 
@@ -250,7 +256,8 @@ def main_check():
 
         research = asyncio.run(run5.run_deep_research("What is a Hohmann transfer?", conv.id, "premium", search_fn=fake_search, read_fn=fake_read))
         check("deep research cites numbered sources", "[1]" in research["context"] and "Hohmann" in research["context"] and research["sources"], str(research)[:400])
-        check("deep research stays off unless charged", run5.feature_limit("free", "dr") >= 1)
+        check("deep research is locked on free", run5.feature_limit("free", "dr") == 0 and run5.deep_research_allowed("free") is False)
+        check("deep research is on plus", run5.deep_research_allowed("plus") is True)
 
         db.query(main.UsageCounter).filter(main.UsageCounter.user_id == user.id).delete()
         db.commit()

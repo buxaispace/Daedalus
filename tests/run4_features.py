@@ -53,12 +53,16 @@ def main_check():
     check("dev models match premium", main.allowed_models_for_plan("dev") == main.allowed_models_for_plan("premium"))
     check("dev has no message cap", main.usage_window("dev") is None)
     check("dev uploads work", main.can_use_uploads("dev"))
-    check("jules/codex/devin stay off", not any(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("jules", "codex", "devin")))
+    check("jules and devin are on", all(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("jules", "devin")))
+    check("codex stays off", not next(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] == "codex"))
+    check("codex hint names the missing public API", "not a public api-key" in next(p["hint"] for p in run4.CODING_PROVIDERS if p["slug"] == "codex").lower())
     check("cursor and copilot are on", all(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("cursor", "copilot")))
+    check("cursor is first pick", run4.CODING_PROVIDER_ORDER[0] == "cursor")
     check("landing shows Dev", "Get Dev" in page and "$7.50 first month" in page)
     check("landing keeps Plus $4", "$4<span>/mo</span>" in page)
     check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
     check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
+    check("disabled providers are not double-labeled", "Disabled until this API is confirmed." not in page)
     check("dev panel is a bounded sheet", 'class="sheet-card dev-sheet"' in page and "dev-sheet-body" in page and 'id="dev-title"' in page)
     sheet_css = page[page.find("#dev-modal .dev-sheet"):page.find("#dev-modal .dev-sheet") + 500]
     body_css = page[page.find("#dev-modal .dev-sheet-body"):page.find("#dev-modal .dev-sheet-body") + 280]
@@ -177,7 +181,9 @@ def main_check():
         slugs = [p["slug"] for p in (listed.json().get("providers") or [])]
         check("dev can list providers", listed.status_code == 200 and slugs == ["cursor", "copilot", "jules", "codex", "devin"], str(listed.json())[:300])
         jules = next(p for p in listed.json()["providers"] if p["slug"] == "jules")
-        check("jules is disabled", jules.get("enabled") is False)
+        check("jules is enabled", jules.get("enabled") is True)
+        codex = next(p for p in listed.json()["providers"] if p["slug"] == "codex")
+        check("codex stays disabled", codex.get("enabled") is False)
 
         saved = client.post("/dev/providers/cursor", data={"key": "crsr_test_key_123456"}, headers=host_headers)
         check("cursor key stores encrypted", saved.status_code == 200 and saved.json().get("connected") is True, str(saved.json())[:240])
@@ -198,8 +204,38 @@ def main_check():
         deny = client.post("/dev/confirm", data={"decision_id": queued.json()["confirm"]["id"], "approve": "0"}, headers=host_headers)
         check("deny does not launch", deny.status_code == 200 and deny.json().get("cancelled") is True)
 
+        jules_key = client.post("/dev/providers/jules", data={"key": "jules_test_key_123456"}, headers=host_headers)
+        check("jules key stores", jules_key.status_code == 200 and jules_key.json().get("connected") is True, str(jules_key.json())[:240])
         jules_launch = client.post("/dev/launch", data={"provider": "jules", "repo": "https://github.com/host/demo", "prompt": "do a thing"}, headers=host_headers)
-        check("disabled providers cannot launch", jules_launch.status_code == 400)
+        check("jules can queue a confirm card", jules_launch.status_code == 200 and jules_launch.json().get("confirm", {}).get("id"), str(jules_launch.json())[:300])
+        codex_launch = client.post("/dev/launch", data={"provider": "codex", "repo": "https://github.com/host/demo", "prompt": "do a thing"}, headers=host_headers)
+        check("codex cannot launch", codex_launch.status_code == 400)
+
+        db = main.SessionLocal()
+        try:
+            host_user = db.query(main.User).filter(main.User.email == "host@gmail.com").one()
+            run4.touch_dev_context(db, host_user, "https://github.com/host/demo", "Add a README and open a PR", "cursor")
+            ctx = run4.shared_dev_context(db, host_user)
+            check("shared context stores one repo task", ctx.get("repo") == "https://github.com/host/demo" and "README" in (ctx.get("goal") or ""), str(ctx))
+            picked = run4.pick_coding_provider(db, host_user)
+            check("picker prefers cursor", picked and picked.get("slug") == "cursor", str(picked))
+            copilot_only = run4.pick_coding_provider(db, host_user, "jules")
+            check("preferred connected provider can be chosen", copilot_only and copilot_only.get("slug") == "jules", str(copilot_only))
+        finally:
+            db.close()
+
+        conv = client.post("/conversations", headers=host_headers).json()
+        launched = client.post("/chat", data={"message": "fix the login bug in https://github.com/host/demo", "conversation_id": str(conv["id"])}, headers=host_headers)
+        body = launched.json()
+        check(
+            "dev chat launch shows a confirm card",
+            launched.status_code == 200
+            and bool((body.get("mcp_confirm") or {}).get("id"))
+            and "nothing is merged" in (body.get("reply") or "").lower(),
+            str(body)[:400],
+        )
+        deny_chat = client.post("/chat", data={"message": "(confirmation)", "conversation_id": str(conv["id"]), "mcp_decision": body["mcp_confirm"]["id"] + ":deny"}, headers=host_headers)
+        check("denying a chat launch does not start a run", deny_chat.status_code == 200 and "cancelled" in (deny_chat.json().get("reply") or "").lower(), str(deny_chat.json())[:300])
 
         cap = client.get("/routines", headers=host_headers).json()
         check("dev routine cap is 15", cap.get("cap") == 15, str(cap)[:200])

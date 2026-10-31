@@ -49,7 +49,22 @@ GITHUB_READ_TOOLS = (
 GITHUB_WRITE_TOOLS = (
     "github_create_repo", "github_commit_file", "github_create_pr", "github_create_issue", "github_comment_issue",
 )
+GMAIL_TOOLS = ("gmail_search", "gmail_save_draft")
+CALENDAR_TOOLS = ("calendar_list_events",)
+DRIVE_TOOLS = ("drive_search",)
 SANDBOX_TOOLS = ("run_python", "run_javascript")
+APP_TOOLS = {
+    "github": GITHUB_READ_TOOLS + GITHUB_WRITE_TOOLS,
+    "gmail": GMAIL_TOOLS,
+    "calendar": CALENDAR_TOOLS,
+    "drive": DRIVE_TOOLS,
+}
+APP_READ_TOOLS = {
+    "github": GITHUB_READ_TOOLS,
+    "gmail": ("gmail_search",),
+    "calendar": CALENDAR_TOOLS,
+    "drive": DRIVE_TOOLS,
+}
 
 TOOL_ALIASES = {
     "github_list_files": "github_list_files",
@@ -95,14 +110,20 @@ TOOL_ALIASES = {
     "run_javascript": "run_javascript",
     "run_js": "run_javascript",
     "execute_javascript": "run_javascript",
+    "launch_coding_agent": "launch_coding_agent",
+    "launch_cursor": "launch_coding_agent",
+    "launch_copilot": "launch_coding_agent",
+    "launch_jules": "launch_coding_agent",
+    "launch_devin": "launch_coding_agent",
 }
 
-REAL_TOOL_NAMES = GITHUB_READ_TOOLS + GITHUB_WRITE_TOOLS + SANDBOX_TOOLS
+REAL_TOOL_NAMES = GITHUB_READ_TOOLS + GITHUB_WRITE_TOOLS + GMAIL_TOOLS + CALENDAR_TOOLS + DRIVE_TOOLS + SANDBOX_TOOLS + ("launch_coding_agent",)
 TOOL_FORMAT_NOTE = (
     "If you must call a tool, emit only a JSON object with no other text on that line: "
     '{"tool":"<name>","arguments":{...}}. '
     "Exact tool names: " + ", ".join(REAL_TOOL_NAMES) + ". "
-    "Never invent names (no hf_fs, no huggingface tools). Never print tool JSON to the user."
+    "Never invent names (no hf_fs, no huggingface tools). Never print tool JSON to the user. "
+    "Never claim you cannot access a connected app or a listed tool."
 )
 TOOL_GROUNDING = (
     "Grounding: never claim a tool ran unless its results are in this chat. "
@@ -139,7 +160,7 @@ def honest_failure(kind: str, detail: str = "") -> str:
     return (base + (" " + extra if extra else "") + " " + TOOL_GROUNDING).strip()
 
 SANDBOX_DAILY = {"free": 3, "plus": 12, "premium": 40, "dev": 40, "pilot": 40, "commander": 40}
-RESEARCH_DAILY = {"free": 1, "plus": 3, "premium": 8, "dev": 8, "pilot": 8, "commander": 8}
+RESEARCH_DAILY = {"free": 0, "plus": 3, "premium": 8, "dev": 8, "pilot": 8, "commander": 8}
 SANDBOX_TIMEOUT_BY_PLAN = {"free": 6, "plus": 10, "premium": 18, "dev": 18, "pilot": 18, "commander": 18}
 SANDBOX_MEMORY_BY_PLAN = {"free": 128, "plus": 256, "premium": 512, "dev": 512, "pilot": 512, "commander": 512}
 
@@ -641,53 +662,332 @@ def github_grounding_message(db, user, user_text: str, fetched_ok: bool) -> str:
     return ""
 
 
+def deep_research_allowed(plan: str) -> bool:
+    """Deep research is a paid-tier feature. Free is locked at the shared cap (0)."""
+    return feature_limit(plan, "dr") > 0
+
+
 def request_capabilities(db, user, conv=None, deep_research: bool = False) -> Dict[str, Any]:
     """Live capabilities for this request. Never stored on the conversation."""
     plan = _MAIN.access_plan(user) if _MAIN and user else "free"
     temp = bool(conv and getattr(conv, "temporary", False))
     mcp_on = bool(_MAIN and user and _MAIN.mcp_allowed(user))
-    github_on = mcp_on and github_connected(db, user)
-    apps = []
-    if mcp_on and user:
-        for row in db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id).all():
-            apps.append(row.slug)
+    github_on = bool(user) and github_connected(db, user)
+    apps: List[str] = []
+    tools: Dict[str, List[str]] = {}
+    if user:
+        if mcp_on:
+            for row in db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id).all():
+                slug = row.slug
+                if slug and slug not in apps:
+                    apps.append(slug)
+                names = list(APP_TOOLS.get(slug) or [])
+                if not names:
+                    try:
+                        cached = json.loads(row.tools_cache or "[]")
+                        names = [str(t.get("name")) for t in cached if t.get("name")]
+                    except ValueError:
+                        names = []
+                if names:
+                    tools[slug] = names
+        if github_on and "github" not in apps:
+            apps.insert(0, "github")
+        if github_on:
+            tools["github"] = list(APP_TOOLS["github"])
+    dr_ok = deep_research_allowed(plan)
+    coding: List[str] = []
+    try:
+        import run4
+        if user and run4.coding_allowed(user):
+            coding = [p["slug"] for p in run4.list_coding_providers(db, user) if p.get("enabled") and p.get("connected")]
+    except Exception:
+        coding = []
+    tool_names = []
+    for names in tools.values():
+        for n in names:
+            if n not in tool_names:
+                tool_names.append(n)
+    for n in SANDBOX_TOOLS:
+        if n not in tool_names:
+            tool_names.append(n)
+    if coding and "launch_coding_agent" not in tool_names:
+        tool_names.append("launch_coding_agent")
     return {
         "plan": plan,
         "search": True,
         "github": github_on,
+        "gmail": "gmail" in apps,
+        "calendar": "calendar" in apps,
+        "drive": "drive" in apps,
         "connected_apps": apps,
+        "tools": tools,
+        "tool_names": tool_names,
         "memory": bool(_MAIN and user and _MAIN.memory_is_on(user) and not temp),
         "sandbox": True,
-        "deep_research": True,
-        "deep_research_on": bool(deep_research),
+        "sandbox_daily": feature_limit(plan, "sb"),
+        "deep_research": dr_ok,
+        "deep_research_on": bool(deep_research) and dr_ok,
+        "deep_research_daily": feature_limit(plan, "dr"),
+        "coding_providers": coding,
         "temporary": temp,
     }
 
 
-def capability_system_note(caps: Dict[str, Any]) -> str:
+def tool_format_note(caps: Optional[Dict[str, Any]] = None) -> str:
+    names = list((caps or {}).get("tool_names") or REAL_TOOL_NAMES)
+    return (
+        "If you must call a tool, emit only a JSON object with no other text on that line: "
+        '{"tool":"<name>","arguments":{...}}. '
+        "Exact tool names: " + ", ".join(names) + ". "
+        "Never invent names (no hf_fs, no huggingface tools). Never print tool JSON to the user. "
+        "Never claim you cannot access a connected app or a listed tool."
+    )
+
+
+def turn_capability_context(caps: Dict[str, Any]) -> str:
+    """One per-turn capability block for every model and route. Says what is connected, which tools exist, and plan limits."""
     bits = ["Capabilities for this turn (live, not stored on the chat):"]
-    bits.append("Web search is available.")
-    bits.append(TOOL_FORMAT_NOTE)
+    bits.append("Web search is available (DuckDuckGo by default). Never say you cannot search the web or browse the internet.")
+    bits.append(tool_format_note(caps))
     bits.append(REPO_GROUNDING)
+    tools = caps.get("tools") or {}
     if caps.get("github"):
+        names = ", ".join(tools.get("github") or APP_TOOLS["github"])
         bits.append(
-            "GitHub is connected. The server runs GitHub reads with the user's token. "
-            "Use github_list_files (tree) and github_get_file (one path) with owner and repo. "
-            "Never show tool JSON to the user. Never refuse GitHub access. Never invent files."
+            "GitHub is connected. The server runs GitHub tools with the user's token. "
+            "Available GitHub tools: " + names + ". "
+            "Never refuse GitHub access. Never invent files. Never tell the user to paste key files or a public repo link."
         )
-    elif "github" in (caps.get("connected_apps") or []):
-        bits.append("GitHub is connected.")
     apps = [a for a in (caps.get("connected_apps") or []) if a != "github"]
-    if apps:
-        bits.append("Connected apps: " + ", ".join(apps) + ".")
+    for slug in apps:
+        names = ", ".join(tools.get(slug) or APP_TOOLS.get(slug) or [])
+        label = slug.capitalize() if slug != "gmail" else "Gmail"
+        bits.append(f"{label} is connected." + (f" Tools: {names}." if names else "") + f" Never say you cannot access {label}.")
     if caps.get("memory"):
         bits.append("Account memory is on.")
-    bits.append("A locked code sandbox can run Python and JavaScript. Real stdout is shown; do not invent output.")
+    bits.append(
+        "A locked code sandbox can run Python and JavaScript (daily cap "
+        + str(int(caps.get("sandbox_daily") or 0))
+        + "). Real stdout is shown; do not invent output."
+    )
     if caps.get("deep_research_on"):
         bits.append("Deep research is ON: write a longer cited report from the research sources below.")
-    else:
+    elif caps.get("deep_research"):
         bits.append("Deep research is off unless the user toggled it for this send.")
+    else:
+        bits.append("Deep research is locked on the free plan. Do not claim it ran.")
+    coding = caps.get("coding_providers") or []
+    if coding:
+        bits.append(
+            "Dev coding providers connected: " + ", ".join(coding)
+            + ". Cursor is tried first. launch_coding_agent opens a pull request after a confirm card; it never merges."
+        )
+    bits.append("Plan: " + str(caps.get("plan") or "free") + ".")
     return " ".join(bits)
+
+
+def capability_system_note(caps: Dict[str, Any]) -> str:
+    return turn_capability_context(caps)
+
+
+def apply_turn_context(messages: List[dict], caps: Dict[str, Any]) -> List[dict]:
+    """Inject the capability block into the leading system message so every model, fallback, and fast path sees it."""
+    note = turn_capability_context(caps)
+    if not note:
+        return messages
+    for m in messages:
+        if m.get("role") == "system" and isinstance(m.get("content"), str):
+            if "Capabilities for this turn" in m["content"]:
+                return messages
+            m["content"] = (m["content"] or "") + "\n\n" + note
+            return messages
+    messages.insert(0, {"role": "system", "content": note})
+    return messages
+
+
+_EASY_GREET = re.compile(
+    r"^\s*(?:hi+|hey+|hello+(?:\s+daedalus)?|yo|sup|thanks?|thank you|thx|ty|ok(?:ay)?|cool|nice|great|"
+    r"good (?:morning|night|evening|afternoon)|bye|gm|gn|lol|yes|no|sure|"
+    r"who are you\??|what(?:'s| is) your name\??|how are you\??|what(?:'s| is) up\??)\s*[!\.\?]*\s*$",
+    re.I,
+)
+_COMPLEX_HINT = re.compile(
+    r"\b(?:repos?|repositor(?:y|ies)|github|files?|codebase|pull requests?|\bprs?\b|issues?|"
+    r"python|javascript|typescript|\bhtml\b|\bcss\b|\bsql\b|function|algorithm|debug|refactor|"
+    r"research|arxiv|derive|proof|integral|simulat|canvas|three\.?js|webgl|"
+    r"commit|coding agent|cursor|copilot|jules|devin)\b",
+    re.I,
+)
+_SEARCH_HINT = re.compile(
+    r"\b(?:news|latest|today|right now|current(?:ly)?|search|cite|sources?|who (?:is|was|won)|when (?:did|was)|"
+    r"price|weather|forecast|spacex|nasa|starship)\b",
+    re.I,
+)
+_HARD_SEARCH = re.compile(r"\b(?:compare|analy[sz]e|why does|derive|prove|architecture|trade-?offs?)\b", re.I)
+_CODING_LAUNCH = re.compile(
+    r"(?:\b(?:fix|implement|add|patch|refactor|debug|repair|resolve)\b.{0,80}\b(?:bug|issue|login|tests?|feature|pr|pull request|repo|repository|codebase)\b)"
+    r"|(?:\b(?:open a pr|open a pull request|launch (?:cursor|copilot|jules|devin)|send (?:this )?to (?:cursor|copilot|jules|devin))\b)"
+    r"|(?:\b(?:have|ask|use|run|launch)\s+(?:cursor|copilot|jules|devin)\b)",
+    re.I,
+)
+_APP_TOPIC = {
+    "gmail": re.compile(r"\b(?:g-?mail|inbox|e-?mails?)\b", re.I),
+    "calendar": re.compile(r"\b(?:calendar|meetings?|events?|agenda)\b", re.I),
+    "drive": re.compile(r"\b(?:google drive|\bdrive\b|my docs)\b", re.I),
+}
+
+
+def coding_launch_intent(text: str) -> bool:
+    """True when the user wants a Dev coding provider to open a PR, not just to talk about code."""
+    t = (text or "").strip()
+    if not t or not _CODING_LAUNCH.search(t):
+        return False
+    if re.search(r"^\s*(?:how (?:do|can|would)|what is|explain|teach)\b", t, re.I) and not re.search(
+        r"\bmy (?:repo|repository|code|project)\b", t, re.I
+    ):
+        return False
+    if re.search(r"\b(?:review|list|show|read|what(?:'s| is) in)\b", t, re.I) and not re.search(
+        r"\b(?:fix|implement|open a pr|patch|launch)\b", t, re.I
+    ):
+        return False
+    return True
+
+
+def classify_turn(text: str) -> str:
+    """Rule-based, no model: easy | search | complex. Greetings and short simple questions are easy."""
+    t = (text or "").strip()
+    if not t:
+        return "easy"
+    if "```" in t or len(t) > 400 or coding_launch_intent(t) or _COMPLEX_HINT.search(t):
+        return "complex"
+    web = False
+    if _MAIN and hasattr(_MAIN, "needs_web_lookup"):
+        web = bool(_MAIN.needs_web_lookup(t))
+    elif _SEARCH_HINT.search(t):
+        web = True
+    if web:
+        return "complex" if _HARD_SEARCH.search(t) else "search"
+    if _EASY_GREET.match(t):
+        return "easy"
+    if len(t) <= 80 and t.count(" ") <= 12:
+        return "easy"
+    if len(t) <= 160 and "?" in t:
+        return "easy"
+    return "complex"
+
+
+def denied_available_capability(text: str, caps: Dict[str, Any]) -> List[str]:
+    """Which connected capabilities the model just claimed it cannot use."""
+    lower = (text or "").lower()
+    if not lower or len(lower) > 2500:
+        return []
+    if not re.search(
+        r"(don(?:'t|’t)|do not|cannot|can(?:'t|’t)|unable to|no access|not have access|don't have access|"
+        r"do not have access|i don't have|i do not have)",
+        lower,
+    ):
+        return []
+    out: List[str] = []
+    if caps.get("github") and re.search(
+        r"local repository|private codebase|your (?:code|repo)|github|repositor|codebase|paste key files|public repo link",
+        lower,
+    ):
+        out.append("github")
+    if caps.get("gmail") and re.search(r"g-?mail|inbox|e-?mail", lower):
+        out.append("gmail")
+    if caps.get("calendar") and re.search(r"calendar|events", lower):
+        out.append("calendar")
+    if caps.get("drive") and re.search(r"drive|google docs", lower):
+        out.append("drive")
+    if caps.get("search") and re.search(
+        r"search the (?:web|internet)|browse the web|access to the (?:internet|web)|knowledge cutoff", lower
+    ):
+        out.append("web")
+    if caps.get("coding_providers") and re.search(r"cursor|copilot|jules|devin|coding (?:agent|provider)", lower):
+        out.append("coding")
+    return out
+
+
+def search_results_note(hits: Optional[List[Dict[str, Any]]]) -> str:
+    lines = []
+    for i, h in enumerate((hits or [])[:5], 1):
+        lines.append(
+            f"[{i}] {h.get('title') or h.get('site') or 'Source'} ({h.get('url') or ''})\n"
+            + str(h.get("snippet") or h.get("content") or "")[:280]
+        )
+    if not lines:
+        return honest_failure("web")
+    return (
+        "LIVE WEB INDEX (fetched just now; cite only these numbers; never invent links):\n"
+        + "\n\n".join(lines)
+        + "\nSOURCES (cite only these numbers)"
+    )
+
+
+def app_topic(text: str, slug: str) -> bool:
+    pat = _APP_TOPIC.get(slug)
+    return bool(pat and pat.search(text or ""))
+
+
+def resolve_chat_coding_launch(db, user, user_text: str) -> Dict[str, Any]:
+    """Pick Cursor first, then any other connected provider, and a repo from the prompt or shared Dev context."""
+    import run4
+    if not run4.coding_allowed(user):
+        return {"ok": False, "error": "Coding providers are included with the Dev plan."}
+    picked = run4.pick_coding_provider(db, user)
+    if not picked:
+        return {"ok": False, "error": "Connect a coding provider in the Dev panel first. Cursor is first in line."}
+    ctx = run4.shared_dev_context(db, user)
+    repo = ""
+    parsed = parse_github_repo(user_text)
+    if parsed:
+        repo = "https://github.com/" + parsed[0] + "/" + parsed[1]
+    elif ctx.get("repo"):
+        repo = ctx["repo"] if str(ctx["repo"]).startswith("http") else "https://github.com/" + str(ctx["repo"]).lstrip("/")
+    if not repo:
+        return {"ok": False, "error": "Name a GitHub repo (https://github.com/owner/repo) or launch once from the Dev panel so the shared context has a repo."}
+    return {
+        "ok": True,
+        "provider": picked["slug"],
+        "provider_name": picked.get("name") or picked["slug"],
+        "repo": repo,
+        "prompt": (user_text or "").strip()[:8000],
+        "goal": (ctx.get("goal") or user_text or "")[:500],
+    }
+
+
+async def prefetch_denied_capability(db, user, user_text: str, denied: List[str], caps: Dict[str, Any]) -> str:
+    """Run the denied-but-available tool and return results the model must answer from."""
+    blocks: List[str] = []
+    plan = caps.get("plan") or getattr(user, "plan", "free")
+    if "github" in denied:
+        block = await github_prefetch(db, user, user_text)
+        if block:
+            blocks.append(block)
+        else:
+            blocks.append(github_grounding_message(db, user, user_text, False) or honest_failure("github_failed"))
+    for slug, tool, args in (
+        ("gmail", "gmail_search", {"q": "newer_than:7d"}),
+        ("calendar", "calendar_list_events", {}),
+        ("drive", "drive_search", {"query": ""}),
+    ):
+        if slug in denied:
+            result = await execute_named_tool(db, user, tool, args, plan)
+            blocks.append(f"[{tool}]\n" + str(result.get("out") or ""))
+    if "web" in denied:
+        import run4
+        hits = await run4.search_web(user_text, limit=5)
+        blocks.append(search_results_note(hits))
+    if "coding" in denied:
+        spec = resolve_chat_coding_launch(db, user, user_text)
+        if spec.get("ok"):
+            blocks.append(
+                "CODING PROVIDERS: " + spec["provider_name"] + " is connected for " + spec["repo"]
+                + ". Offer a confirm card via launch_coding_agent. Never say you cannot launch."
+            )
+        else:
+            blocks.append("CODING PROVIDERS: " + str(spec.get("error") or "none connected") + ".")
+    return "\n\n".join(blocks)
 
 
 def migrate_per_chat_capability_flags(engine) -> List[str]:
@@ -986,6 +1286,22 @@ async def execute_named_tool(db, user, name: str, args: Dict[str, Any], plan: st
         slug = "gmail" if tool.startswith("gmail_") else ("calendar" if tool.startswith("calendar_") else "drive")
         out = await _MAIN.connect_call_tool(db, user, slug, tool, args)
         return {"tool": tool, "out": out, "destructive": False, "args": args}
+    if tool == "launch_coding_agent":
+        spec = resolve_chat_coding_launch(db, user, json.dumps(args) + " " + str(args.get("prompt") or args.get("task") or ""))
+        if args.get("repo") or args.get("provider"):
+            import run4
+            provider = str(args.get("provider") or spec.get("provider") or "")
+            repo = str(args.get("repo") or spec.get("repo") or "")
+            prompt = str(args.get("prompt") or args.get("task") or spec.get("prompt") or "")
+            picked = run4.pick_coding_provider(db, user, provider)
+            if picked and repo:
+                spec = {
+                    "ok": True, "provider": picked["slug"], "provider_name": picked.get("name") or picked["slug"],
+                    "repo": repo, "prompt": prompt[:8000],
+                }
+        if not spec.get("ok"):
+            return {"tool": tool, "out": spec.get("error") or "Coding launch is not available.", "destructive": False, "args": args}
+        return {"tool": tool, "out": "", "destructive": True, "coding_launch": True, "args": spec}
     return {"tool": tool or name, "out": f"That tool does not exist. Use only: {', '.join(REAL_TOOL_NAMES)}.", "destructive": False, "unknown": True}
 
 
@@ -1233,6 +1549,11 @@ async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: 
             result = await execute_named_tool(db, user, name, call.get("arguments") or {}, plan)
             if result.get("destructive"):
                 pid = secrets.token_urlsafe(16)
+                if result.get("coding_launch"):
+                    spec = result.get("args") or {}
+                    import run4
+                    pending = run4.queue_chat_confirm(user, spec, getattr(conv, "id", 0), user_text)
+                    break
                 conn = db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id, _MAIN.McpConnection.slug == "github").first() if _MAIN else None
                 state = {
                     "picked": [{
