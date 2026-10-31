@@ -784,6 +784,8 @@
     }
     .deep-toggle:hover { color: var(--text); border-color: rgba(255,255,255,0.28); }
     .deep-toggle[aria-pressed="true"] { background: #fff; color: #050507; border-color: #fff; }
+    .deep-toggle.locked, .deep-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+    .deep-toggle.locked:hover, .deep-toggle:disabled:hover { color: var(--muted); border-color: var(--border-strong); }
     details.ran-code {
       margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: #0c0c10; padding: 0;
     }
@@ -854,7 +856,7 @@
       flex: none; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em;
       padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted);
     }
-    #dev-modal .provider-status.on { color: var(--green); border-color: rgba(52,211,153,0.28); background: rgba(52,211,153,0.08); }
+    #dev-modal .provider-status.on { color: #ececf1; border-color: rgba(255,255,255,0.28); background: rgba(255,255,255,0.06); }
     #dev-modal .provider-actions, #dev-modal .dev-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     #dev-modal .provider-actions button, #dev-modal .dev-confirm-actions button {
       border-radius: 9px; padding: 8px 12px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
@@ -2246,6 +2248,20 @@ window.previewHtmlArtifact = function(btn) {
       if (btnDev) setTierButton(btnDev, "dev", "Upgrade to Dev ($7.50 first month, then $15)");
       if (btnPilot) setTierButton(btnPilot, "pilot", "Current plan");
       if (btnCommander) setTierButton(btnCommander, "commander", "Current plan");
+      window.__daedalusDeepResearch = ["plus", "premium", "dev", "pilot", "commander"].indexOf(userPlan) !== -1;
+      var drBtn = document.getElementById("deep-research-btn");
+      if (drBtn) {
+        var drOk = !!window.__daedalusDeepResearch;
+        drBtn.classList.toggle("locked", !drOk);
+        drBtn.disabled = !drOk;
+        if (!drOk) {
+          drBtn.setAttribute("aria-pressed", "false");
+          try { sessionStorage.setItem("daedalus_deep_research", "0"); } catch (e) {}
+          drBtn.title = "Deep research is included with Plus, Premium, and Dev.";
+        } else {
+          drBtn.title = "Deep research is off by default. When on, Daedalus plans searches, reads pages, and writes a cited report.";
+        }
+      }
     }
 
     const PLAN_MODELS = {
@@ -2319,7 +2335,10 @@ window.previewHtmlArtifact = function(btn) {
     }
     if (deepResearchBtn) {
       try { if (sessionStorage.getItem("daedalus_deep_research") === "1") setDeepResearch(true); } catch (e) {}
-      deepResearchBtn.addEventListener("click", function () { setDeepResearch(!deepResearchOn()); });
+      deepResearchBtn.addEventListener("click", function () {
+        if (deepResearchBtn.disabled) return;
+        setDeepResearch(!deepResearchOn());
+      });
     }
 
     let emptyGreetingPick = null;
@@ -3396,10 +3415,7 @@ window.previewHtmlArtifact = function(btn) {
         head.appendChild(status);
         const desc = document.createElement("p"); desc.textContent = p.hint || "";
         box.appendChild(head); box.appendChild(desc);
-        if (!p.enabled) {
-          const off = document.createElement("div"); off.className = "off"; off.textContent = "Disabled until this API is confirmed.";
-          box.appendChild(off);
-        } else {
+        if (p.enabled) {
           const key = document.createElement("input"); key.type = "password";
           key.placeholder = p.needs === "github_token" ? "GitHub token" : "API key";
           key.setAttribute("aria-label", p.name + (p.needs === "github_token" ? " GitHub token" : " API key"));
@@ -3803,7 +3819,7 @@ window.previewHtmlArtifact = function(btn) {
     .switch input:checked + span { background: rgba(52,211,153,0.35); }
     .switch input:checked + span::after { transform: translateX(14px); background: var(--green); }
     .switch input:focus-visible + span { outline: 2px solid rgba(255,255,255,0.4); outline-offset: 2px; }
-    .mcp-confirm { margin-top: 12px; border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
+    .mcp-confirm { margin-top: 12px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
     .mcp-confirm pre { white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; font-size: 0.78rem; margin: 8px 0; padding: 8px 10px; background: #050507; border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; }
     .mcp-confirm .app-actions { display: flex; gap: 8px; margin-top: 4px; }
     .mcp-confirm .app-state { font-size: 0.78rem; color: var(--muted); }

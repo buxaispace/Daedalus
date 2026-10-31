@@ -14,6 +14,9 @@ class Account:
         self.display_name = "Ada"
         self.birthday = None
         self.plan_expires_at = None
+        self.memory = ""
+        self.memory_enabled = False
+        self.intro_deal_used = False
 
 
 def check(name, ok):
@@ -31,17 +34,22 @@ def called(value):
 
 
 def main_check():
-    owner = Account("buxsoftware@gmail.com")
+    owner = Account("buxsoftware@gmail.com", "dev")
     stranger = Account("person@example.com", "premium")
     check("owner is recognized", main.is_owner(owner) and not main.is_owner(stranger))
-    check("owner tests commander", main.access_plan(owner) == "commander")
-    check("owner gets sol and astra", set(("daedalus-sol", "daedalus-astra")).issubset(main.allowed_models_for_plan(main.access_plan(owner))))
-    check("owner can use the computer", main.computer_use_allowed(owner))
+    check("one plan resolver", main.resolve_plan(owner) == "dev" and main.access_plan(owner) == main.subscription_plan(owner) == "dev")
+    check("owner default is Dev", main.OWNER_DEFAULT_PLAN == "dev")
+    check("owner on Dev does not get sol/astra", "daedalus-sol" not in main.allowed_models_for_plan(main.access_plan(owner)))
+    check("owner on Dev cannot use the computer", not main.computer_use_allowed(owner))
     check("premium account stays premium", main.access_plan(stranger) == "premium" and not main.computer_use_allowed(stranger))
     owner_pub = main.user_public(owner)
-    check("owner badge stays on the stored premium plan", owner_pub["plan"] == "premium")
-    check("owner public models omit sol and astra", "daedalus-sol" not in owner_pub["allowed_models"] and "daedalus-astra" not in owner_pub["allowed_models"])
-    check("owner computer use still uses the commander gate", main.access_plan(owner) == "commander" and main.computer_use_allowed(owner))
+    check("owner badge follows the stored plan", owner_pub["plan"] == "dev")
+    check("owner public models omit sol and astra on Dev", "daedalus-sol" not in owner_pub["allowed_models"] and "daedalus-astra" not in owner_pub["allowed_models"])
+    owner.plan = "commander"
+    check("owner can switch to commander", main.access_plan(owner) == "commander" and main.computer_use_allowed(owner))
+    check("owner commander includes sol and astra", set(("daedalus-sol", "daedalus-astra")).issubset(main.allowed_models_for_plan(main.access_plan(owner))))
+    owner.plan = "plus"
+    check("owner plus is not rewritten to premium", main.resolve_plan(owner) == "plus" and main.access_plan(owner) == "plus")
     pilot = Account("pilot@example.com", "pilot")
     pilot_pub = main.user_public(pilot)
     check("pilot badge and models include sol only", pilot_pub["plan"] == "pilot" and "daedalus-sol" in pilot_pub["allowed_models"] and "daedalus-astra" not in pilot_pub["allowed_models"])

@@ -119,6 +119,36 @@ def main_check():
     main.chat_partial_set(7, "")
 
     check("grounding is one shared string", "TOOL_GROUNDING" in r5 and "never invent files" in run5.TOOL_GROUNDING.lower())
+
+    check("hello is easy", run5.classify_turn("hello daedalus") == "easy")
+    check("news is search", run5.classify_turn("latest SpaceX news today") in ("search", "complex"))
+    check("login bug is coding intent", run5.coding_launch_intent("fix the login bug in my repo"))
+    check("explain is not a launch", not run5.coding_launch_intent("how do I fix a login bug"))
+    check("free deep research is locked", run5.deep_research_allowed("free") is False and run5.feature_limit("free", "dr") == 0)
+    check("plus deep research is allowed", run5.deep_research_allowed("plus") is True)
+
+    owner = type("U", (), {"email": "buxsoftware@gmail.com", "email_verified": True, "plan": "dev", "display_name": "Ada", "birthday": None, "plan_expires_at": None, "intro_deal_used": False, "memory_enabled": False, "memory": ""})()
+    check("owner resolve_plan is stored Dev", main.resolve_plan(owner) == "dev" and main.access_plan(owner) == "dev")
+    owner.plan = "plus"
+    check("owner testing plus is plus", main.resolve_plan(owner) == "plus" and main.access_plan(owner) == main.subscription_plan(owner))
+    owner.plan = "premium"
+    check("owner premium is not forced commander", main.access_plan(owner) == "premium")
+    check("no login lock to premium", "user.plan, user.plan_expires_at = \"premium\", None" not in src)
+    check("chat launch uses shared pipeline", "queue_chat_confirm" in r4 and "coding_launch_intent" in r5)
+    check("capability context is injected", "apply_turn_context" in r5 and "Capabilities for this turn" in r5)
+
+    caps = {"plan": "dev", "search": True, "github": True, "gmail": False, "calendar": False, "drive": False, "connected_apps": ["github"], "tools": {"github": ["github_list_files"]}, "tool_names": ["github_list_files"], "memory": False, "sandbox": True, "sandbox_daily": 40, "deep_research": True, "deep_research_on": False, "coding_providers": ["cursor"]}
+    note = run5.turn_capability_context(caps)
+    check("capability note lists github and cursor", "GitHub is connected" in note and "cursor" in note.lower(), note)
+    denied = run5.denied_available_capability("I can't access your local repository or GitHub.", caps)
+    check("false github denial is caught", "github" in denied, str(denied))
+    msgs = [{"role": "system", "content": "You are Daedalus."}, {"role": "user", "content": "hi"}]
+    run5.apply_turn_context(msgs, caps)
+    check("turn context lands on the system message", "Capabilities for this turn" in msgs[0]["content"])
+
+    import run4
+    check("cursor is first coding pick", run4.CODING_PROVIDER_ORDER[0] == "cursor")
+    check("jules uses AUTO_CREATE_PR", "AUTO_CREATE_PR" in r4)
     print("shared_layers tests passed")
 
 

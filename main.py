@@ -312,6 +312,10 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # spend part of that budget before the visible answer, so it has to be large enough that the answer is not cut off.
 OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "nvidia/nemotron-3-ultra-550b-a55b:free")
 OPENROUTER_MODEL_12_FALLBACK = os.getenv("OPENROUTER_MODEL_12_FALLBACK", "google/gemma-4-31b-it:free")
+# Easy/search path. Groq 20B is used when GROQ_API_KEY is set; otherwise this free OpenRouter id.
+FAST_OPENROUTER_MODEL = (os.getenv("FAST_OPENROUTER_MODEL") or OPENROUTER_MODEL_12_FALLBACK).strip()
+# Optional stronger model for paid-plan coding tasks. Empty = off (use the plan's usual model).
+PAID_CODING_MODEL = (os.getenv("PAID_CODING_MODEL") or "").strip()
 # No tertiary free model. The public OpenRouter catalog on 2026-10-23 listed thinkingmachines/inkling:free
 # (41B active / 975B total) as the only :free text model larger than Gemma 4 31B that is not Laguna and not
 # a 3B–12B-active MoE. This environment had no OPENROUTER_API_KEY, so that id was not completion-tested and
@@ -3898,25 +3902,44 @@ BURST_PER_MINUTE = _env_int("BURST_PER_MINUTE", 20)
 USAGE_TZ_NAME = "America/New_York"
 
 OWNER_EMAILS = {e.strip().lower() for e in os.getenv("OWNER_EMAILS", "buxsoftware@gmail.com").split(",") if e.strip()}
+OWNER_DEFAULT_PLAN = "dev"
+
+
+def is_owner_email(email: Optional[str]) -> bool:
+    return (email or "").strip().lower() in OWNER_EMAILS
 
 
 def is_owner(user: Optional["User"]) -> bool:
     """Owner accounts are matched on the stored, verified account email only; nothing client-supplied is trusted."""
-    return bool(user and user.email_verified and (user.email or "").strip().lower() in OWNER_EMAILS)
+    return bool(user and user.email_verified and is_owner_email(getattr(user, "email", None)))
 
 
-def subscription_plan(user: Optional["User"]) -> str:
-    """The plan stored on the account. The header badge and the model tabs use this.
-    access_plan() may still report commander for the owner so desktop computer use can be tested.
-    That override is not the account plan and is not shown for Free, Plus, or Premium."""
+def resolve_plan(user: Optional["User"]) -> str:
+    """One plan for badges, gates, models, and billing. Owners store a real plan (default Dev) and can change it in Admin."""
     return (getattr(user, "plan", None) or "free").lower()
 
 
+def subscription_plan(user: Optional["User"]) -> str:
+    """The plan stored on the account. Same as resolve_plan; kept as the public alias."""
+    return resolve_plan(user)
+
+
 def access_plan(user: Optional["User"]) -> str:
-    """Plan that gates models and computer use. The verified owner account can test Pilot and Commander."""
-    if is_owner(user):
-        return "commander"
-    return subscription_plan(user)
+    """Plan that gates models, Dev coding providers, and computer use. Same stored plan as the badge."""
+    return resolve_plan(user)
+
+
+def maybe_grant_owner_default_plan(db: Optional[Session], user: Optional["User"]) -> bool:
+    """Verified owners start on Dev. Never overwrite a plan they set in Admin for testing."""
+    if user is None or not user.email_verified or not is_owner_email(user.email):
+        return False
+    if resolve_plan(user) != "free":
+        return False
+    user.plan = OWNER_DEFAULT_PLAN
+    user.plan_expires_at = None
+    if db is not None:
+        db.commit()
+    return True
 
 class UsageCounter(Base):
     __tablename__ = "usage_counters"
@@ -4290,6 +4313,8 @@ def create_access_token(user_id: int, session_epoch: int = 0) -> str:
 
 
 def check_and_enforce_plan_expiration(db: Session, user: User) -> bool:
+    if is_owner(user):
+        return False
     if (user.plan or "free").lower() in _SUBSCRIPTION_PLANS and user.plan_expires_at is not None:
         exp = user.plan_expires_at
         if exp.tzinfo is None:
@@ -4328,11 +4353,6 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
         raise HTTPException(status_code=403, detail="This account is closed.")
     if int(token_sv or 0) != user_session_epoch(user):
         raise HTTPException(status_code=401, detail="Invalid token")
-    if is_owner(user):
-        if (user.plan or "").lower() != "premium" or user.plan_expires_at is not None:
-            user.plan, user.plan_expires_at = "premium", None
-            db.commit()
-        return user
     check_and_enforce_plan_expiration(db, user)
     return user
 
@@ -4431,6 +4451,27 @@ def route_model_for_task(plan: str, requested_model: Optional[str], complexity: 
     if p == "plus" and normalize_model_slug(requested_model) in (None, "daedalus-1.1"):
         return MODEL_PAID
     return resolve_model_for_user(plan, requested_model)
+
+
+def coding_model_for_task(plan: str, requested_model: Optional[str], complexity: str, stem_mode: bool) -> str:
+    """Optional PAID_CODING_MODEL for paid coding tasks. Default off so the plan's usual model is used."""
+    if stem_mode and PAID_CODING_MODEL and _plan_tier(plan) in ("plus", "premium"):
+        return PAID_CODING_MODEL
+    return route_model_for_task(plan, requested_model, complexity)
+
+
+def call_fast_llm(messages: List[dict], max_tokens: int = 500) -> str:
+    """Easy/search replies: Groq 20B when GROQ_API_KEY is set, else a free OpenRouter model. Never Nemotron Ultra."""
+    saved_tier = STRICT_TIER.set("")
+    saved_or = USE_OPENROUTER.set(False)
+    try:
+        if API_KEY:
+            return call_llm_with_failover(MODEL_FREE, messages, 0.6, max_tokens, False, "low") or ""
+        mid = FAST_OPENROUTER_MODEL or OPENROUTER_MODEL_12_FALLBACK
+        return call_openrouter(messages, 0.6, max_tokens, "low", model=mid) or ""
+    finally:
+        STRICT_TIER.reset(saved_tier)
+        USE_OPENROUTER.reset(saved_or)
 
 
 def get_reasoning_effort_for_task(plan: str, complexity: str) -> str:
@@ -5634,6 +5675,8 @@ def is_false_refusal(content: str) -> bool:
         "don't have the ability to browse", "cannot browse the web", "can't browse the web",
         "cannot search the web", "can't search the web", "cannot search the internet",
         "don't have access to the internet", "don't have access to the web", "knowledge cutoff",
+        "local repository", "private codebase", "don't have access to your", "cannot access your repo",
+        "can't access github", "cannot access github", "paste key files", "public repo link",
     ]
     return any(t in lower for t in triggers)
 
@@ -6512,7 +6555,7 @@ _REVIEW_MAX_REPAIRS = max(0, min(2, _env_int("DAEDALUS_REPAIR_MAX", 2, 0)))
 
 
 def review_policy(plan: str, owner: bool = False) -> Dict[str, Any]:
-    p = "premium" if owner else (_plan_tier(plan) if _plan_tier(plan) in REVIEW_TIERS else "free")
+    p = _plan_tier(plan) if _plan_tier(plan) in REVIEW_TIERS else "free"
     pol = dict(REVIEW_TIERS[p])
     pol["repairs"] = min(pol["repairs"], _REVIEW_MAX_REPAIRS)
     pol["enabled"] = REVIEW_ENABLED
@@ -8327,6 +8370,7 @@ def user_public(user: User, db: Optional[Session] = None) -> dict:
         "reasoning_effort": get_reasoning_effort_for_plan(plan),
         "free_daily_limit": FREE_DAILY_LIMIT,
         "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
+        "deep_research_allowed": run5.deep_research_allowed(plan),
         "owner": is_owner(user),
         "welcome_seen": bool(getattr(user, "welcome_seen", False)),
         "pending_checkout": pending_checkout_public(user),
@@ -12314,7 +12358,11 @@ def _admin_user_row(user: User) -> Dict[str, Any]:
 def admin_grant_plan(db: Session, user: User, target_plan: str) -> None:
     now_utc = datetime.now(timezone.utc)
     user.plan = target_plan
-    user.plan_expires_at = None if target_plan == "free" else now_utc + timedelta(days=SUBSCRIPTION_DAYS)
+    # Owners keep the chosen testing plan until they change it again. Everyone else gets a billed window.
+    if is_owner(user) or target_plan == "free":
+        user.plan_expires_at = None
+    else:
+        user.plan_expires_at = now_utc + timedelta(days=SUBSCRIPTION_DAYS)
     user.payment_code = None
     user.pending_plan = None
     db.commit()
@@ -12901,6 +12949,8 @@ async def register(request: Request, email: str = Form(...), password: str = For
         db.add(user)
         db.commit()
         db.refresh(user)
+        maybe_grant_owner_default_plan(db, user)
+        db.refresh(user)
         note_signup(db)
         conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
         db.add(conv)
@@ -12962,6 +13012,7 @@ async def verify_email(token: str = "", done: str = "", db: Session = Depends(ge
         user.email_verified = True
         user.verify_token = None
         db.commit()
+        maybe_grant_owner_default_plan(db, user)
         return RedirectResponse("/verify-email?done=1", status_code=303)
     pending = signup_guard.get_pending_by_token(db, token)
     if not pending or not signup_guard.pending_is_fresh(pending):
@@ -12990,6 +13041,8 @@ async def verify_email(token: str = "", done: str = "", db: Session = Depends(ge
         db.add(created)
         db.commit()
         db.refresh(created)
+        maybe_grant_owner_default_plan(db, created)
+        db.refresh(created)
     except Exception:
         db.rollback()
         return _verify_html(False, "We could not finish creating the account. Please sign up again.")
@@ -13014,7 +13067,8 @@ async def resend_verification(user: User = Depends(get_current_user), db: Sessio
         return JSONResponse({"status": "already_verified"})
     if not RESEND_API_KEY or not APP_URL:
         user.email_verified = True; user.verify_token = None; db.commit()
-        return JSONResponse({"status": "auto_verified", "email_verified": True})
+        maybe_grant_owner_default_plan(db, user)
+        return JSONResponse({"status": "auto_verified", "email_verified": True, "plan": resolve_plan(user)})
     tok = secrets.token_urlsafe(32); user.verify_token = tok; db.commit()
     ok = await send_verify_email(user.email, tok)
     return JSONResponse({"status": "sent"} if ok else {"error": "Could not send email"}, status_code=200 if ok else 500)
@@ -13634,7 +13688,19 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
     if mcp_decision:
         pid, _, verdict = mcp_decision.partition(":")
         mcp_resume = MCP_PENDING.pop(pid, None)
-        if not mcp_resume or mcp_resume.get("user_id") != user.id or mcp_resume.get("conv_id") != conversation_id or time.time() - mcp_resume["created"] > MCP_PENDING_TTL or not mcp_allowed(user):
+        expired = (
+            not mcp_resume
+            or mcp_resume.get("user_id") != user.id
+            or mcp_resume.get("conv_id") != conversation_id
+            or time.time() - mcp_resume["created"] > MCP_PENDING_TTL
+        )
+        coding_kind = bool(mcp_resume and mcp_resume.get("kind") == "coding_launch")
+        if expired:
+            return JSONResponse({"error": "That confirmation expired. Send your message again."}, status_code=400)
+        if coding_kind:
+            if not run4.coding_allowed(user):
+                return JSONResponse({"error": "Coding providers are included with the Dev plan."}, status_code=403)
+        elif not mcp_allowed(user):
             return JSONResponse({"error": "That confirmation expired. Send your message again."}, status_code=400)
         if verdict == "approve":
             mcp_resume["approved"] = mcp_resume["call"]["id"]
@@ -13700,6 +13766,33 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.updated_at = datetime.now(timezone.utc); db.commit()
         first_exchange = conversation_title_is_default(conv.title) and not db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "assistant").first()
 
+        if mcp_resume and mcp_resume.get("kind") == "coding_launch":
+            pending = run4.pop_launch((mcp_resume.get("call") or {}).get("id") or "", user.id)
+            approved = mcp_resume.get("approved") == (mcp_resume.get("call") or {}).get("id")
+            if not approved:
+                reply = "Cancelled. No coding agent was launched."
+            elif not pending:
+                reply = "That confirmation expired. Start the launch again."
+            else:
+                pending["conv_id"] = conv.id
+                run4.chat_steps_add(conv.id, "launch", "Launching " + str(pending.get("provider") or "coding provider"))
+                try:
+                    result = await run4.execute_launch(db, user, pending)
+                    reply = run4.launch_status_reply(result)
+                    if result.get("pr_url"):
+                        run4.chat_steps_add(conv.id, "pr", result["pr_url"])
+                except Exception as e:
+                    reply = friendly_client_error(str(e), "The coding agent could not be launched.")
+            asst = Message(conversation_id=conv.id, role="assistant", content=reply)
+            db.add(asst)
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(asst)
+            return JSONResponse({
+                "reply": reply, "title": conv.title, "trace": trace_log, "message_id": asst.id,
+                "usage": usage_status(db, user), "steps": run4.chat_steps_get(conv.id),
+            })
+
         u_note, c_note = (None, None)
         if mcp_resume is None and memory_is_on(user) and not conversation_is_temporary(conv):
             u_note, c_note = extract_memory_notes_fast(user_text)
@@ -13719,7 +13812,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
         stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
-        active_model = route_model_for_task(user_plan, model, complexity)
+        active_model = coding_model_for_task(user_plan, model, complexity, stem_mode)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
         if reply_wants_derivation_and_code(user_text) and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
             max_out = max(max_out, 16384)
@@ -13736,15 +13829,88 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
         caps = run5.request_capabilities(db, user, conv, deep_research=_form_flag(deep_research))
+        run5.apply_turn_context(messages, caps)
+        turn_kind = run5.classify_turn(user_text)
+        if _form_flag(deep_research) and not caps.get("deep_research"):
+            return JSONResponse({
+                "error": "Deep research is included with Plus, Premium, and Dev.",
+                "deep_research_locked": True,
+            }, status_code=403)
+        if mcp_resume is None and run5.coding_launch_intent(user_text) and run4.coding_allowed(user):
+            spec = run5.resolve_chat_coding_launch(db, user, user_text)
+            if spec.get("ok"):
+                pend = run4.queue_chat_confirm(user, spec, conv.id, user_text)
+                run4.touch_dev_context(db, user, spec.get("repo") or "", spec.get("prompt") or user_text, spec.get("provider") or "")
+                reply = (
+                    "I'll launch **" + str(pend.get("server") or spec.get("provider"))
+                    + "** on **" + str(spec.get("repo"))
+                    + "** to open a pull request. Confirm below. Nothing is merged."
+                )
+                asst = Message(conversation_id=conv.id, role="assistant", content=reply)
+                db.add(asst)
+                conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(asst)
+                return JSONResponse({
+                    "reply": reply, "mcp_confirm": pend, "title": conv.title, "trace": trace_log,
+                    "message_id": asst.id, "usage": usage_status(db, user),
+                })
+            reply = str(spec.get("error") or "Connect a coding provider in the Dev panel first.")
+            asst = Message(conversation_id=conv.id, role="assistant", content=reply)
+            db.add(asst)
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(asst)
+            return JSONResponse({"reply": reply, "title": conv.title, "trace": trace_log, "message_id": asst.id, "usage": usage_status(db, user)})
         if everyday:
             messages.append({"role": "system", "content": EVERYDAY_DIRECTIVE})
+        if stem_mode and PAID_CODING_MODEL and active_model == PAID_CODING_MODEL:
+            STRICT_TIER.set("")
+            HOLD_PRIMARY.set(False)
+            USE_OPENROUTER.set("gpt-oss" not in PAID_CODING_MODEL.lower())
         lowered_text = user_text.lower()
+
+        if mcp_resume is None and not caps.get("deep_research_on") and turn_kind in ("easy", "search"):
+            fast_msgs = list(messages)
+            if turn_kind == "search":
+                try:
+                    hits = await run4.search_web(user_text, limit=5)
+                except Exception:
+                    hits = []
+                cited_fast = [h for h in (hits or []) if h.get("url")]
+                fast_msgs.append({"role": "system", "content": run5.search_results_note(hits)})
+                allowed_urls.extend(h.get("url") for h in cited_fast if h.get("url"))
+                trace_log.append("Fast Search (" + str(len(cited_fast)) + ")")
+            try:
+                fast_raw = await asyncio.to_thread(call_fast_llm, fast_msgs, 700 if turn_kind == "search" else 400)
+            except Exception:
+                fast_raw = ""
+            if fast_raw and str(fast_raw).strip() and not is_false_refusal(fast_raw):
+                final = visible_reply(fast_raw, allow_identity_intro=True)
+                if first_exchange:
+                    await maybe_apply_generated_title(db, conv, user_text, final)
+                asst = Message(conversation_id=conv.id, role="assistant", content=final)
+                db.add(asst)
+                conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                db.refresh(asst)
+                brand_label = served_brand("1.0", served_models)
+                trace_log.append(brand_label + " · " + str(round(time.monotonic() - t_start, 2)) + "s")
+                return JSONResponse({
+                    "reply": final, "title": conv.title, "model": brand_label,
+                    "model_requested": normalize_model_slug(model), "trace": trace_log,
+                    "usage": usage_status(db, user), "message_id": asst.id,
+                })
+            if turn_kind == "search" and locals().get("hits") is not None:
+                messages.append({"role": "system", "content": run5.search_results_note(hits)})
 
         pure_build_request = any(p in lowered_text for p in ["build a ", "write a ", "create a ", "make a ", "in a single html", "in python", "simulator", "simulation"]) and not any(w in lowered_text for w in ["news", "latest", "price", "weather", "spacex", "nasa", "arxiv", "fact-check"])
         self_contained = is_self_contained_problem(user_text)
         should_run_rag = should_use_web_tools(
             user_text, complexity, everyday, self_contained, pure_build_request, extra_urls=bool(allowed_urls)
         )
+        if turn_kind == "search" and locals().get("hits"):
+            should_run_rag = False
 
         async def _opt_math():
             if everyday or not route_math_sandbox(user_text, user_plan):
@@ -13851,6 +14017,21 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         prefetch_results = await connect_run_github_reads(db, user, user_text, gh_conn)
                         for r in prefetch_results:
                             trace_log.append(f"Connect: {r['server']} · {r['tool']}")
+                    app_prefetches = []
+                    for slug, tool, args in (
+                        ("gmail", "gmail_search", {"q": "newer_than:7d"}),
+                        ("calendar", "calendar_list_events", {}),
+                        ("drive", "drive_search", {"query": ""}),
+                    ):
+                        if caps.get(slug) and run5.app_topic(user_text, slug):
+                            app_prefetches.append((slug, tool, args))
+                    for slug, tool, args in app_prefetches:
+                        try:
+                            result = await run5.execute_named_tool(db, user, tool, args, user_plan)
+                            prefetch_results.append({"server": slug, "tool": tool, "args": args, "out": result.get("out") or ""})
+                            trace_log.append("Connect: " + slug + " · " + tool)
+                        except Exception:
+                            pass
                     rest = [p for p in mcp_picked if p["tool"] not in {r["tool"] for r in prefetch_results}]
                     need_loop = bool(rest) and (
                         github_write_question(user_text) or any(p.get("destructive") for p in rest) or not prefetch_results
@@ -13887,12 +14068,6 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         gh_note = run5.github_grounding_message(db, user, user_text, gh_fetched)
         if gh_note:
             messages.append({"role": "system", "content": gh_note})
-        if not everyday:
-            cap = live_capabilities_note(mcp_conns, web=True)
-            extra = run5.capability_system_note(caps)
-            blob = "\n".join(part for part in (cap, extra) if part)
-            if blob:
-                messages.append({"role": "system", "content": blob})
         research_sources: List[Dict[str, Any]] = []
         if caps.get("deep_research_on"):
             if not run5.feature_try_charge(db, user, "dr"):
@@ -14126,10 +14301,18 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     print(f"[math_review] conv={conv.id} error: {e}", flush=True)
 
         if version not in ("sol", "astra") and cached is None and is_false_refusal(raw):
-            ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math]))
+            denied = run5.denied_available_capability(raw, caps)
+            extra_ctx = ""
+            if denied:
+                extra_ctx = await run5.prefetch_denied_capability(db, user, user_text, denied, caps)
+            retry_msgs = [{"role": "system", "content": BASE_SYSTEM_PROMPT}, {"role": "user", "content": user_text}]
+            run5.apply_turn_context(retry_msgs, caps)
+            ctx = "\n\n".join(filter(None, [live_telemetry, sandbox_math, extra_ctx]))
+            if ctx:
+                retry_msgs.append({"role": "system", "content": ctx})
+            retry_msgs.append({"role": "system", "content": "Answer the user's prompt directly. Do not refuse a connected app or listed tool."})
             raw = await asyncio.to_thread(
-                call_llm_with_failover, repair_model,
-                [{"role": "system", "content": f"{BASE_SYSTEM_PROMPT}\n{ctx}\nAnswer the user's technical/practical prompt directly without any refusal or helpline."}, {"role": "user", "content": user_text}],
+                call_llm_with_failover, repair_model, retry_msgs,
                 0.2, max_out, False, "high",
             ) or raw
 
@@ -14661,6 +14844,8 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         version = served_version(user_plan, model)
         messages = build_messages_for_conversation(db, user, conv, "hard", version)
+        upload_caps = run5.request_capabilities(db, user, conv)
+        run5.apply_turn_context(messages, upload_caps)
 
         if search_vectors:
             img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
