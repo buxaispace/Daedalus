@@ -102,6 +102,14 @@ def main_check():
     calls, rest = run5.extract_text_tool_calls(tagged)
     check("tool_call tags with JSON are parsed", calls and calls[0]["name"] == "github_list_prs", str(calls))
 
+    hf = '{"tool":"hf_fs","arguments":{"repo_id":"buxaispace/Daedalus","path":"run5.py"}}'
+    calls, rest = run5.extract_text_tool_calls(hf)
+    check("hf_fs maps onto github_get_file", calls and calls[0]["name"] == "github_get_file" and calls[0]["arguments"].get("path") == "run5.py", str(calls))
+    fn = 'github_get_file({"owner":"buxaispace","repo":"Daedalus","path":"main.py"})'
+    calls, rest = run5.extract_text_tool_calls(fn)
+    check("function-call syntax maps onto github_get_file", calls and calls[0]["name"] == "github_get_file", str(calls))
+    check("review of a named repo lists files", "github_list_files" in main.github_read_tools_for("review buxaispace/Daedalus without changing anything"))
+
     shown = main.sanitize_response("The repo has three files.\n" + bare)
     check("users never see raw tool JSON", "github_list_files" not in shown and "The repo has three files" in shown, shown)
     check("tool-json-only is detected", run5.is_tool_json_only(bare) and not run5.is_tool_json_only("hello " + bare))

@@ -514,7 +514,7 @@ async def agent_research(query: str, conv_id: int, user_plan: str = "free", max_
         return sources
     chat_steps_add(conv_id, "search", "Searching: " + query[:80])
     if _MAIN:
-        _MAIN.chat_status_set(conv_id, "Searching…")
+        _MAIN.chat_status_set(conv_id, getattr(_MAIN, "THINKING_STATUS", "Thinking…"))
     hits = await search_web(query, limit=6 if _plan_key(user_plan) in ("premium", "dev", "pilot", "commander") else 4)
     steps += 1
     if hits:
@@ -528,7 +528,7 @@ async def agent_research(query: str, conv_id: int, user_plan: str = "free", max_
             break
         chat_steps_add(conv_id, "read", "Reading " + (hit.get("site") or hit.get("url") or "page"))
         if _MAIN:
-            _MAIN.chat_status_set(conv_id, "Reading…")
+            _MAIN.chat_status_set(conv_id, getattr(_MAIN, "THINKING_STATUS", "Thinking…"))
         page = await read_page(hit["url"], max_chars=2200)
         steps += 1
         reads += 1

@@ -31,6 +31,8 @@ SANDBOX_REPAIR_TRIES = max(1, int(os.getenv("SANDBOX_REPAIR_TRIES", "2") or "2")
 DEEP_RESEARCH_MAX_SEARCHES = max(1, int(os.getenv("DEEP_RESEARCH_MAX_SEARCHES", "4") or "4"))
 DEEP_RESEARCH_MAX_READS = max(1, int(os.getenv("DEEP_RESEARCH_MAX_READS", "4") or "4"))
 DEEP_RESEARCH_MAX_CHARS = max(800, int(os.getenv("DEEP_RESEARCH_MAX_CHARS", "2800") or "2800"))
+GITHUB_PREFETCH_FILE_CAP = max(1, int(os.getenv("GITHUB_PREFETCH_FILE_CAP", "8") or "8"))
+GITHUB_PREFETCH_FILE_CHARS = max(800, int(os.getenv("GITHUB_PREFETCH_FILE_CHARS", "4000") or "4000"))
 
 _SANDBOX_FILES: Dict[str, Dict[str, Any]] = {}
 _SANDBOX_FILES_LOCK = threading.Lock()
@@ -55,6 +57,10 @@ TOOL_ALIASES = {
     "list_repo_files": "github_list_files",
     "github_list_repo_files": "github_list_files",
     "github_get_contents": "github_list_files",
+    "github_ls": "github_list_files",
+    "ls_repo": "github_list_files",
+    "repo_tree": "github_list_files",
+    "list_tree": "github_list_files",
     "github_list_repos": "github_list_repos",
     "list_repos": "github_list_repos",
     "list_repositories": "github_list_repos",
@@ -68,6 +74,16 @@ TOOL_ALIASES = {
     "github_get_file": "github_get_file",
     "github_read_file": "github_get_file",
     "github_get_content": "github_get_file",
+    "github_cat": "github_get_file",
+    "read_file": "github_get_file",
+    "get_file": "github_get_file",
+    "cat_file": "github_get_file",
+    "hf_fs": "github_get_file",
+    "hf_file": "github_get_file",
+    "hf_hub_download": "github_get_file",
+    "huggingface_hub": "github_get_file",
+    "repo_read": "github_get_file",
+    "fs_read": "github_get_file",
     "github_create_repo": "github_create_repo",
     "github_commit_file": "github_commit_file",
     "github_create_pr": "github_create_pr",
@@ -80,6 +96,47 @@ TOOL_ALIASES = {
     "run_js": "run_javascript",
     "execute_javascript": "run_javascript",
 }
+
+REAL_TOOL_NAMES = GITHUB_READ_TOOLS + GITHUB_WRITE_TOOLS + SANDBOX_TOOLS
+TOOL_FORMAT_NOTE = (
+    "If you must call a tool, emit only a JSON object with no other text on that line: "
+    '{"tool":"<name>","arguments":{...}}. '
+    "Exact tool names: " + ", ".join(REAL_TOOL_NAMES) + ". "
+    "Never invent names (no hf_fs, no huggingface tools). Never print tool JSON to the user."
+)
+TOOL_GROUNDING = (
+    "Grounding: never claim a tool ran unless its results are in this chat. "
+    "Never invent files, code, line numbers, search hits, sandbox output, citations, or uploaded contents. "
+    "If a tool is disconnected, empty, or failed, say so plainly instead of guessing."
+)
+REPO_GROUNDING = TOOL_GROUNDING
+GITHUB_MISSING_NOTE = (
+    "GitHub is not connected, so repository contents were not fetched. Tell the user GitHub needs to be "
+    "connected to review this repo. Do not invent files, code, bugs, or line numbers."
+)
+GITHUB_FETCH_FAILED_NOTE = (
+    "GitHub is connected but fetching the repository failed or returned nothing. Tell the user the files "
+    "could not be retrieved. Do not invent a codebase, files, bugs, or line numbers."
+)
+
+
+def honest_failure(kind: str, detail: str = "") -> str:
+    """One failure note for every tool: GitHub, web, sandbox, research, uploads."""
+    notes = {
+        "web": "WEB SEARCH: DuckDuckGo ran for this question but returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures.",
+        "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
+        "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
+        "news": "NEWS: DuckDuckGo ran but returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories.",
+        "github_missing": GITHUB_MISSING_NOTE,
+        "github_failed": GITHUB_FETCH_FAILED_NOTE,
+        "github": GITHUB_FETCH_FAILED_NOTE,
+        "sandbox": "SANDBOX: the code was not run. Do not invent stdout, plots, or results.",
+        "research": "DEEP RESEARCH: no sources were retrieved. Do not invent citations, quotes, or links.",
+        "upload": "FILE: the upload could not be read. Do not invent file contents.",
+    }
+    base = notes.get(kind, "TOOL: nothing was retrieved. Do not invent results.")
+    extra = (detail or "").strip()
+    return (base + (" " + extra if extra else "") + " " + TOOL_GROUNDING).strip()
 
 SANDBOX_DAILY = {"free": 3, "plus": 12, "premium": 40, "dev": 40, "pilot": 40, "commander": 40}
 RESEARCH_DAILY = {"free": 1, "plus": 3, "premium": 8, "dev": 8, "pilot": 8, "commander": 8}
@@ -98,6 +155,16 @@ _CODE_INTENT = re.compile(
     r"\b(?:run (?:this |the )?(?:code|script|program)|execute|python|javascript|\bjs\b|plot|chart|matplotlib|numpy|sandbox)\b",
     re.I,
 )
+_REPO_ANALYSIS = re.compile(
+    r"\b(?:review|audit|analy[sz]e|inspect|errors?|bugs?|vulnerab|security|lint|read the (?:code|repo|source)|what(?:'s| is) wrong|without changing)\b",
+    re.I,
+)
+_KEY_FILE_NAMES = {
+    "readme.md", "readme", "main.py", "app.py", "server.py", "index.py", "index.html", "index.js",
+    "package.json", "requirements.txt", "pyproject.toml", "setup.py", "dockerfile",
+    "run4.py", "run5.py", "signup_guard.py", "templates/index.html",
+    "desktop/main.js", "desktop/preload.js", "desktop/package.json", "desktop/chat-preload.js",
+}
 
 
 def bind_app(app, main_mod) -> None:
@@ -151,27 +218,112 @@ def resolve_tool_name(name: str) -> str:
     return TOOL_ALIASES.get(n) or TOOL_ALIASES.get(n.replace("github_", "")) or ""
 
 
-def _looks_like_tool_obj(obj: Any) -> Optional[Dict[str, Any]]:
-    if not isinstance(obj, dict):
-        return None
+def _raw_tool_name(obj: Dict[str, Any]) -> str:
     name = obj.get("tool") or obj.get("name") or obj.get("function") or ""
     if isinstance(name, dict):
         name = name.get("name") or name.get("tool") or ""
-    name = resolve_tool_name(str(name or ""))
-    if not name:
-        return None
-    args = obj.get("arguments") or obj.get("parameters") or obj.get("args") or {}
+    return str(name or "").strip()
+
+
+def _raw_tool_args(obj: Dict[str, Any]) -> Dict[str, Any]:
+    args = obj.get("arguments") or obj.get("parameters") or obj.get("args") or obj.get("input") or {}
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except ValueError:
-            args = {"code": args} if name in SANDBOX_TOOLS else {}
-    if not isinstance(args, dict):
-        args = {}
-    return {"name": name, "arguments": args}
+            args = {"code": args}
+    return args if isinstance(args, dict) else {}
 
 
-def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
+def normalize_tool_args(args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """owner/repo from repo_id, path aliases, and similar HuggingFace-shaped fields."""
+    out = dict(args or {})
+    rid = str(out.get("repo_id") or out.get("repoId") or out.get("repository") or "").strip()
+    repo = str(out.get("repo") or "").strip()
+    owner = str(out.get("owner") or out.get("org") or out.get("user") or "").strip()
+    if rid and "/" in rid:
+        a, b = rid.split("/", 1)
+        owner = owner or a
+        repo = repo or b.split("@")[0].split(":")[0]
+    elif repo and "/" in repo and not owner:
+        a, b = repo.split("/", 1)
+        owner, repo = a, b
+    if owner:
+        out["owner"] = owner
+    if repo:
+        out["repo"] = repo.split("@")[0].split(":")[0]
+    path = out.get("path") or out.get("file") or out.get("filepath") or out.get("filename") or out.get("file_path")
+    if path and not out.get("path"):
+        out["path"] = str(path).lstrip("/")
+    return out
+
+
+def _path_looks_like_file(path: str) -> bool:
+    p = (path or "").strip().lstrip("/")
+    if not p or p in {".", "/"}:
+        return False
+    return bool(re.search(r"\.[A-Za-z0-9]{1,8}$", p) or re.search(r"[^/]+\.[^/]+$", p))
+
+
+def infer_tool_name(raw_name: str, args: Optional[Dict[str, Any]]) -> str:
+    """Map a model-invented tool name onto a real one using the name and arguments."""
+    args = normalize_tool_args(args)
+    mapped = resolve_tool_name(raw_name)
+    path = str(args.get("path") or "")
+    has_repo = bool((args.get("owner") and args.get("repo")) or args.get("repo_id") or args.get("repo"))
+    if mapped == "github_list_files" and _path_looks_like_file(path):
+        return "github_get_file"
+    if mapped == "github_get_file" and not path:
+        return "github_list_files" if has_repo else mapped
+    if mapped:
+        return mapped
+    n = re.sub(r"[^a-z0-9_]+", "_", (raw_name or "").strip().lower()).strip("_")
+    if has_repo and _path_looks_like_file(path):
+        return "github_get_file"
+    if has_repo and any(k in n for k in ("issue",)):
+        return "github_create_issue" if any(k in n for k in ("create", "open", "file")) else "github_list_issues"
+    if has_repo and any(k in n for k in ("pull", "pr")):
+        return "github_create_pr" if any(k in n for k in ("create", "open")) else "github_list_prs"
+    if has_repo:
+        return "github_list_files"
+    if args.get("code") or args.get("source") or args.get("script"):
+        return "run_javascript" if any(k in n for k in ("js", "javascript", "node")) else "run_python"
+    if args.get("q") or args.get("query"):
+        if "issue" in n:
+            return "github_list_issues"
+        if "pr" in n or "pull" in n:
+            return "github_list_prs"
+    return ""
+
+
+def _is_tool_shaped(obj: Any) -> bool:
+    """True for tool-call JSON even when the name is unknown or invented."""
+    if not isinstance(obj, dict):
+        return False
+    if isinstance(obj.get("tool_calls"), list):
+        return True
+    name = _raw_tool_name(obj)
+    if not name:
+        return False
+    has_args = any(k in obj for k in ("arguments", "parameters", "args", "input"))
+    if "tool" in obj:
+        return True
+    args = obj.get("arguments") if "arguments" in obj else obj.get("parameters", obj.get("args", obj.get("input")))
+    return has_args and (isinstance(args, dict) or isinstance(args, str) or args is None)
+
+
+def _looks_like_tool_obj(obj: Any) -> Optional[Dict[str, Any]]:
+    if not _is_tool_shaped(obj):
+        return None
+    if isinstance(obj.get("tool_calls"), list) and not _raw_tool_name(obj):
+        return None
+    raw = _raw_tool_name(obj)
+    args = normalize_tool_args(_raw_tool_args(obj))
+    mapped = infer_tool_name(raw, args)
+    return {"name": mapped or raw or "unknown", "arguments": args, "mapped": bool(mapped), "raw_name": raw}
+
+
+def _extract_json_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
     """Pull tool-call JSON (bare, fenced, or several in a row) out of model text. Remainder is user-visible."""
     src = text or ""
     if not src.strip():
@@ -211,11 +363,17 @@ def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
                 calls.append(call)
                 found = True
             elif isinstance(item, dict) and isinstance(item.get("tool_calls"), list):
+                nested = False
                 for row in item["tool_calls"]:
                     call = _looks_like_tool_obj(row) or _looks_like_tool_obj((row or {}).get("function") if isinstance(row, dict) else None)
                     if call:
                         calls.append(call)
                         found = True
+                        nested = True
+                if not nested and _is_tool_shaped(item):
+                    found = True
+            elif _is_tool_shaped(item):
+                found = True
         if found:
             spans.append((start, end))
 
@@ -245,8 +403,16 @@ def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
             i += 1
             continue
         call = _looks_like_tool_obj(obj)
+        shaped = bool(call) or _is_tool_shaped(obj)
         if call:
             calls.append(call)
+        elif isinstance(obj, dict) and isinstance(obj.get("tool_calls"), list):
+            for row in obj["tool_calls"]:
+                nested = _looks_like_tool_obj(row) or _looks_like_tool_obj((row or {}).get("function") if isinstance(row, dict) else None)
+                if nested:
+                    calls.append(nested)
+                    shaped = True
+        if shaped:
             spans.append((i, nxt))
             for k in range(i, min(nxt, len(src))):
                 covered[k] = True
@@ -274,8 +440,95 @@ def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
     return calls, remainder
 
 
-def strip_tool_json(text: str) -> str:
+_FUNC_CALL = re.compile(
+    r'(?m)^[ \t]*([A-Za-z_][\w.]{1,80})\s*\(\s*(\{[\s\S]*?\}|(?:[A-Za-z_]\w*\s*=\s*(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^,)]+)\s*,?\s*)*)\s*\)\s*$'
+)
+
+
+def _parse_func_args(blob: str) -> Dict[str, Any]:
+    blob = (blob or "").strip()
+    if blob.startswith("{"):
+        try:
+            obj = json.loads(blob)
+            return obj if isinstance(obj, dict) else {}
+        except ValueError:
+            return {}
+    args: Dict[str, Any] = {}
+    for m in re.finditer(r'([A-Za-z_]\w*)\s*=\s*("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^,)]+)', blob):
+        val = m.group(2).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        args[m.group(1)] = val
+    return args
+
+
+def _func_name_looks_like_tool(name: str) -> bool:
+    n = (name or "").replace(".", "_")
+    if infer_tool_name(n, {}) or resolve_tool_name(n):
+        return True
+    return bool(re.search(r"(?:tool|github|hf_|run_|fs_|repo_|list_|get_|read_|cat_)", n, re.I))
+
+
+def extract_text_tool_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Pull tool-call JSON, XML tags, or function-call syntax out of model text."""
+    calls, remainder = _extract_json_tool_calls(text)
+    if not remainder.strip():
+        return calls, remainder
+    extra_spans: List[Tuple[int, int]] = []
+    extra_calls: List[Dict[str, Any]] = []
+    for m in _FUNC_CALL.finditer(remainder):
+        raw = m.group(1)
+        if not _func_name_looks_like_tool(raw):
+            continue
+        args = normalize_tool_args(_parse_func_args(m.group(2)))
+        mapped = infer_tool_name(raw, args)
+        extra_calls.append({"name": mapped or raw, "arguments": args, "mapped": bool(mapped), "raw_name": raw})
+        extra_spans.append((m.start(), m.end()))
+    if not extra_calls:
+        return calls, remainder
+    calls.extend(extra_calls)
+    extra_spans.sort()
+    out = []
+    last = 0
+    for a, b in extra_spans:
+        out.append(remainder[last:a])
+        last = b
+    out.append(remainder[last:])
+    remainder = re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+    return calls, remainder
+
+
+_PARTIAL_TOOL_JSON = re.compile(
+    r'(?:```(?:json|jsonc)?\s*\n)?\s*\{[^{}]*"(?:tool|name|function)"\s*:\s*"(?:\\.|[^"\\])*"?\s*'
+    r'(?:,\s*"(?:arguments|parameters|args)"\s*:\s*\{?[^`]*?)?\s*$',
+    re.I | re.S,
+)
+_TOOL_JSON_LINE = re.compile(r'^\s*[\{\[]\s*"(?:tool|name|function)"\s*:', re.I)
+_PARTIAL_FUNC_CALL = re.compile(
+    r'(?m)^[ \t]*[A-Za-z_][\w.]{1,80}\s*\(\s*\{[^{}\n]*\}?\s*\)?\s*$'
+)
+_INTERNAL_LINE = re.compile(
+    r"(?im)^[ \t]*(?:TOOL RESULTS|CONNECTED (?:GITHUB |APP )?RESULTS|DEEP RESEARCH SOURCES|"
+    r"LIVE WEB INDEX|VERIFIED HUGGING FACE|SERVER EXECUTION RESULT|"
+    r"That tool does not exist\.|Grounding: never claim a tool ran)\b.*$"
+)
+
+
+def strip_tool_json(text: str, streaming: bool = False) -> str:
     _calls, remainder = extract_text_tool_calls(text or "")
+    if streaming:
+        remainder = _PARTIAL_TOOL_JSON.sub("", remainder)
+        remainder = _PARTIAL_FUNC_CALL.sub("", remainder)
+        kept = []
+        for ln in remainder.split("\n"):
+            if _TOOL_JSON_LINE.match(ln) or _INTERNAL_LINE.match(ln):
+                continue
+            kept.append(ln)
+        remainder = "\n".join(kept)
+    else:
+        remainder = _INTERNAL_LINE.sub("", remainder)
+    remainder = re.sub(r"\n{3,}", "\n\n", remainder or "").strip()
+    remainder = re.sub(r"```(?:json|jsonc)?\s*\n\s*```", "", remainder, flags=re.I).strip()
     return remainder
 
 
@@ -312,25 +565,36 @@ def default_github_repo() -> Optional[Tuple[str, str]]:
     return parse_github_repo(url)
 
 
+def mentioned_repo_paths(text: str) -> List[str]:
+    found = []
+    for m in re.finditer(r"\b([\w./-]+\.(?:md|py|js|ts|json|yml|yaml|toml|txt|html|css|rs|go|java))\b", text or "", re.I):
+        path = m.group(1).lstrip("./")
+        if path.lower() not in {p.lower() for p in found}:
+            found.append(path)
+    return found[:12]
+
+
 def github_read_plan(text: str) -> List[Dict[str, Any]]:
     """Deterministic read tools for a GitHub-connected user. Never includes writes."""
     t = (text or "").lower()
     if not github_topic(text) and not parse_github_repo(text):
         return []
     owner_repo = parse_github_repo(text)
-    if not owner_repo and re.search(r"\bdaedalus\b", t) and re.search(r"\b(?:repo|repository|files?|issues?|pr|pull)\b", t):
+    if not owner_repo and re.search(r"\bdaedalus\b", t) and re.search(r"\b(?:repo|repository|files?|issues?|pr|pull|review|code)\b", t):
         owner_repo = default_github_repo()
     owner, repo = owner_repo or ("", "")
     plan: List[Dict[str, Any]] = []
-    if re.search(r"\b(?:files?|contents?|tree|directory|folder|readme)\b", t) and owner and repo:
-        if re.search(r"\b(?:readme|specific file|get file|show file|cat |open file)\b", t) and not re.search(r"\blist\b", t):
-            path = "README.md" if "readme" in t else ""
-            path_m = re.search(r"\b([\w./-]+\.(?:md|py|js|ts|json|yml|yaml|toml|txt|html|css))\b", text or "", re.I)
-            if path_m:
-                path = path_m.group(1)
-            plan.append({"name": "github_get_file", "arguments": {"owner": owner, "repo": repo, "path": path or "README.md"}})
-        else:
-            plan.append({"name": "github_list_files", "arguments": {"owner": owner, "repo": repo, "recursive": True}})
+    named_paths = mentioned_repo_paths(text)
+    wants_tree = bool(owner and repo) and (
+        bool(_REPO_ANALYSIS.search(t)) or bool(re.search(r"\b(?:files?|contents?|tree|directory|folder|readme|code|source)\b", t)) or not named_paths
+    )
+    if named_paths and owner and repo:
+        for path in named_paths[:4]:
+            plan.append({"name": "github_get_file", "arguments": {"owner": owner, "repo": repo, "path": path}})
+    if wants_tree and owner and repo:
+        plan.insert(0, {"name": "github_list_files", "arguments": {"owner": owner, "repo": repo, "recursive": True}})
+    elif re.search(r"\b(?:readme|specific file|get file|show file|cat |open file)\b", t) and owner and repo and not named_paths:
+        plan.append({"name": "github_get_file", "arguments": {"owner": owner, "repo": repo, "path": "README.md"}})
     if re.search(r"\bissues?\b", t):
         args: Dict[str, Any] = {}
         if owner and repo:
@@ -353,7 +617,7 @@ def github_read_plan(text: str) -> List[Dict[str, Any]]:
             continue
         seen.add(key)
         unique.append(row)
-    return unique[:4]
+    return unique[:6]
 
 
 def github_connected(db, user) -> bool:
@@ -361,6 +625,20 @@ def github_connected(db, user) -> bool:
         return False
     row = db.query(_MAIN.ConnectToken).filter(_MAIN.ConnectToken.user_id == user.id, _MAIN.ConnectToken.provider == "github").first()
     return bool(row)
+
+
+def github_grounding_message(db, user, user_text: str, fetched_ok: bool) -> str:
+    """Honest GitHub note when the user asked about a repo and results were not retrieved."""
+    asked = bool(github_topic(user_text) or parse_github_repo(user_text))
+    if not asked and _MAIN and hasattr(_MAIN, "github_question"):
+        asked = bool(_MAIN.github_question(user_text))
+    if not asked:
+        return ""
+    if not github_connected(db, user):
+        return honest_failure("github_missing")
+    if not fetched_ok:
+        return honest_failure("github_failed")
+    return ""
 
 
 def request_capabilities(db, user, conv=None, deep_research: bool = False) -> Dict[str, Any]:
@@ -389,12 +667,13 @@ def request_capabilities(db, user, conv=None, deep_research: bool = False) -> Di
 def capability_system_note(caps: Dict[str, Any]) -> str:
     bits = ["Capabilities for this turn (live, not stored on the chat):"]
     bits.append("Web search is available.")
+    bits.append(TOOL_FORMAT_NOTE)
+    bits.append(REPO_GROUNDING)
     if caps.get("github"):
         bits.append(
             "GitHub is connected. The server runs GitHub reads with the user's token. "
-            "If you must call a tool, emit only a JSON object "
-            '{"tool":"github_list_files","arguments":{"owner":"...","repo":"..."}} '
-            "with no other text around it. Never show that JSON to the user. Never refuse GitHub access."
+            "Use github_list_files (tree) and github_get_file (one path) with owner and repo. "
+            "Never show tool JSON to the user. Never refuse GitHub access. Never invent files."
         )
     elif "github" in (caps.get("connected_apps") or []):
         bits.append("GitHub is connected.")
@@ -680,8 +959,11 @@ def should_run_sandbox(user_text: str, reply: str = "") -> bool:
 
 async def execute_named_tool(db, user, name: str, args: Dict[str, Any], plan: str = "free") -> Dict[str, Any]:
     """Run a resolved tool. Reads execute; writes mark pending; sandbox runs locally."""
-    tool = resolve_tool_name(name) or (name or "")
-    args = args or {}
+    args = normalize_tool_args(args or {})
+    tool = infer_tool_name(name, args) or resolve_tool_name(name) or ""
+    if not tool:
+        raw = (name or "unknown").strip() or "unknown"
+        return {"tool": raw, "out": f"That tool does not exist. Use only: {', '.join(REAL_TOOL_NAMES)}.", "destructive": False, "unknown": True}
     if tool in SANDBOX_TOOLS:
         code = str(args.get("code") or args.get("source") or args.get("script") or "")
         if tool == "run_javascript":
@@ -704,11 +986,56 @@ async def execute_named_tool(db, user, name: str, args: Dict[str, Any], plan: st
         slug = "gmail" if tool.startswith("gmail_") else ("calendar" if tool.startswith("calendar_") else "drive")
         out = await _MAIN.connect_call_tool(db, user, slug, tool, args)
         return {"tool": tool, "out": out, "destructive": False, "args": args}
-    return {"tool": tool or name, "out": "Unknown tool.", "destructive": False}
+    return {"tool": tool or name, "out": f"That tool does not exist. Use only: {', '.join(REAL_TOOL_NAMES)}.", "destructive": False, "unknown": True}
+
+
+def _tree_paths_from_listing(text: str) -> List[str]:
+    paths = []
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        m = re.match(r"^(?:blob|file|tree|dir)\s+(\S+)$", ln)
+        path = m.group(1) if m else (ln.split()[-1] if " " in ln else ln)
+        path = path.lstrip("./")
+        if path and path.lower() not in {p.lower() for p in paths}:
+            paths.append(path)
+    return paths
+
+
+def pick_prefetch_paths(user_text: str, tree_text: str) -> List[str]:
+    tree = _tree_paths_from_listing(tree_text)
+    tree_l = {p.lower(): p for p in tree}
+    picked: List[str] = []
+
+    def add(path: str) -> None:
+        p = (path or "").lstrip("./")
+        if not p:
+            return
+        real = tree_l.get(p.lower()) or (p if not tree else "")
+        if not real:
+            return
+        if real.lower() not in {x.lower() for x in picked}:
+            picked.append(real)
+
+    for path in mentioned_repo_paths(user_text):
+        add(path)
+    for name in _KEY_FILE_NAMES:
+        add(name)
+        if "/" not in name:
+            for p in tree:
+                if p.lower().endswith("/" + name) or p.lower() == name:
+                    add(p)
+    if not picked:
+        for p in tree:
+            base = p.split("/")[-1].lower()
+            if base in _KEY_FILE_NAMES or re.match(r"^(main|app|index|server)\.(py|js|ts|html)$", base):
+                add(p)
+    return picked[:GITHUB_PREFETCH_FILE_CAP]
 
 
 async def github_prefetch(db, user, user_text: str, trace_log: Optional[List[str]] = None) -> str:
-    """If GitHub is connected and the message is about repos/issues/PRs/files, fetch reads now."""
+    """If GitHub is connected and the message is about repos/issues/PRs/files, fetch the tree and key files now."""
     if not _MAIN or not github_connected(db, user):
         return ""
     conn = db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id, _MAIN.McpConnection.slug == "github").first()
@@ -727,17 +1054,43 @@ async def github_prefetch(db, user, user_text: str, trace_log: Optional[List[str
                 result = {"tool": row["name"], "out": f"GitHub read failed ({type(e).__name__})."}
             if result.get("destructive"):
                 continue
-            rows.append({"tool": result.get("tool"), "out": result.get("out") or ""})
+            rows.append({"tool": result.get("tool"), "out": result.get("out") or "", "args": row.get("arguments") or {}})
+    owner_repo = parse_github_repo(user_text)
+    tree_text = "\n".join(str(r.get("out") or "") for r in rows if str(r.get("tool") or "") in ("github_list_files", "github_get_file"))
+    extra_paths = pick_prefetch_paths(user_text, tree_text) if owner_repo else []
+    have_paths = {(r.get("args") or {}).get("path") for r in rows if (r.get("args") or {}).get("path")}
+    if owner_repo:
+        owner, repo = owner_repo
+        for path in extra_paths:
+            if path in have_paths:
+                continue
+            try:
+                result = await execute_named_tool(
+                    db, user, "github_get_file",
+                    {"owner": owner, "repo": repo, "path": path},
+                    getattr(user, "plan", "free"),
+                )
+            except Exception as e:
+                result = {"tool": "github_get_file", "out": f"GitHub read failed ({type(e).__name__})."}
+            if result.get("destructive"):
+                continue
+            clip = (result.get("out") or "")[:GITHUB_PREFETCH_FILE_CHARS]
+            rows.append({"tool": "github_get_file", "out": clip, "args": {"owner": owner, "repo": repo, "path": path}})
+            have_paths.add(path)
     blocks = []
     for result in rows:
-        blocks.append(f"[{result.get('tool')}]\n{result.get('out') or ''}")
+        out = result.get("out") or ""
+        if result.get("tool") in ("github_get_file", "github_list_files") and len(out) > GITHUB_PREFETCH_FILE_CHARS:
+            out = out[:GITHUB_PREFETCH_FILE_CHARS] + "\n[truncated]"
+        blocks.append(f"[{result.get('tool')}]\n{out}")
         if trace_log is not None:
             trace_log.append("GitHub " + str(result.get("tool")))
     if not blocks:
         return ""
     return (
         "CONNECTED GITHUB RESULTS (fetched live with the user's token just now; use them to answer; "
-        "never invent files, issues, or pull requests they do not contain):\n" + "\n\n".join(blocks)
+        "never invent files, issues, pull requests, or line numbers they do not contain):\n" + "\n\n".join(blocks)
+        + "\n\n" + REPO_GROUNDING
     )
 
 
@@ -771,7 +1124,7 @@ async def run_deep_research(query: str, conv_id: int, user_plan: str = "free",
     """Plan sub-questions, search (DuckDuckGo-capable), read pages, return citation context. Never auto-triggered."""
     questions = plan_research_questions(query, DEEP_RESEARCH_MAX_SEARCHES)
     if _MAIN:
-        _MAIN.chat_status_set(conv_id, "Deep research…")
+        _MAIN.chat_status_set(conv_id, "Thinking…")
     if _MAIN:
         import run4
         run4.chat_steps_add(conv_id, "research", "Planning " + str(len(questions)) + " sub-questions")
@@ -789,7 +1142,7 @@ async def run_deep_research(query: str, conv_id: int, user_plan: str = "free",
         if _MAIN:
             import run4
             run4.chat_steps_add(conv_id, "search", f"Search {i}/{len(questions)}: " + q[:80])
-            _MAIN.chat_status_set(conv_id, "Searching…")
+            _MAIN.chat_status_set(conv_id, "Thinking…")
         hits = await search(q, limit=4)
         for hit in hits or []:
             url = (hit.get("url") or "").strip()
@@ -803,7 +1156,7 @@ async def run_deep_research(query: str, conv_id: int, user_plan: str = "free",
         if _MAIN:
             import run4
             run4.chat_steps_add(conv_id, "read", "Reading " + (hit.get("site") or hit.get("url") or "page"))
-            _MAIN.chat_status_set(conv_id, "Reading…")
+            _MAIN.chat_status_set(conv_id, "Thinking…")
         if read:
             page = await read(hit.get("url") or "", max_chars=DEEP_RESEARCH_MAX_CHARS)
             if page and page.get("content"):
@@ -838,18 +1191,17 @@ def attach_text_tool_calls(step: Dict[str, Any]) -> Dict[str, Any]:
     """If a model step has no native tool_calls, parse JSON from the text."""
     calls = list(step.get("tool_calls") or [])
     content = step.get("content") or ""
-    if calls:
-        content = strip_tool_json(content)
-        return {"content": content, "tool_calls": calls}
     parsed, remainder = extract_text_tool_calls(content)
     extra = [{"id": f"txt{i+1}", "name": row["name"], "arguments": json.dumps(row["arguments"])} for i, row in enumerate(parsed)]
+    if calls:
+        return {"content": remainder, "tool_calls": calls + extra}
     return {"content": remainder, "tool_calls": extra}
 
 
 def resolve_picked_call(name: str, picked: Dict[str, Any], picked_list: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if name in picked:
         return picked[name]
-    want = resolve_tool_name(name) or name
+    want = infer_tool_name(name, {}) or resolve_tool_name(name) or name
     for p in picked_list:
         if p.get("tool") == want or p.get("fname") == name or p.get("tool") == name:
             return p
@@ -873,7 +1225,7 @@ async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: 
         steps += 1
         result_bits = []
         for call in calls:
-            name = resolve_tool_name(call["name"]) or call["name"]
+            name = infer_tool_name(call.get("name") or "", call.get("arguments") or {}) or resolve_tool_name(call.get("name") or "") or (call.get("name") or "")
             if name in SANDBOX_TOOLS:
                 if not feature_try_charge(db, user, "sb"):
                     result_bits.append(f"[{name}] Daily sandbox cap reached.")
@@ -907,7 +1259,7 @@ async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: 
         if result_bits and llm_fn:
             follow = messages + [
                 {"role": "assistant", "content": remainder or ""},
-                {"role": "system", "content": "TOOL RESULTS (already executed; answer the user from these; never repeat the tool JSON):\n" + "\n\n".join(result_bits)},
+                {"role": "system", "content": "TOOL RESULTS (already executed; answer the user from these; never repeat the tool JSON; if a tool does not exist, continue with the tools that do):\n" + "\n\n".join(result_bits) + "\n" + TOOL_FORMAT_NOTE},
             ]
             try:
                 nxt = await asyncio.to_thread(llm_fn, follow)
@@ -977,3 +1329,10 @@ async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: 
     if sandbox_blocks:
         text = (text or "").rstrip() + "\n\n" + "\n\n".join(sandbox_blocks)
     return {"text": text, "pending": pending, "sandbox_blocks": sandbox_blocks}
+
+
+async def run_tool_pipeline(db, user, conv, raw: str, user_text: str, messages: List[dict],
+                            caps: Dict[str, Any], trace_log: List[str],
+                            llm_fn: Optional[Callable] = None) -> Dict[str, Any]:
+    """Central tool-call pipeline. Every model and route executes tools through this."""
+    return await follow_text_tools(db, user, conv, raw, user_text, messages, caps, trace_log, llm_fn)

@@ -346,7 +346,20 @@ STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_ra
 BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
 BUSY_STATUS = "busy, retrying…"
 STILL_WORKING_STATUS = "still working…"
+THINKING_STATUS = "Thinking…"
 EMPTY_REPLY_MESSAGE = "I couldn't complete that reply. Please try again."
+_STATUS_KEEP = {THINKING_STATUS, BUSY_STATUS, STILL_WORKING_STATUS}
+_STATUS_COLLAPSE = {
+    "searching…": THINKING_STATUS,
+    "searching": THINKING_STATUS,
+    "searching the web…": THINKING_STATUS,
+    "searching the web": THINKING_STATUS,
+    "reading…": THINKING_STATUS,
+    "reading": THINKING_STATUS,
+    "running tests…": THINKING_STATUS,
+    "analyzing…": THINKING_STATUS,
+    "deep research…": THINKING_STATUS,
+}
 _TECHNICAL_ERROR = re.compile(r"traceback|exception|sqlalchemy|openai|openrouter|httpx|api[_ ]?key|stack|line \d|https?://|\{|\[", re.IGNORECASE)
 _CHAT_STATUS: Dict[int, str] = {}
 _CHAT_PARTIAL: Dict[int, str] = {}
@@ -358,10 +371,21 @@ class DaedalusBusy(RuntimeError):
     pass
 
 
+def normalize_chat_status(text: str) -> str:
+    """User-visible status is a real event only: Thinking, busy, still working, or idle."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if t in _STATUS_KEEP:
+        return t
+    return _STATUS_COLLAPSE.get(t.lower(), THINKING_STATUS)
+
+
 def chat_status_set(conv_id: int, text: str) -> None:
     with _CHAT_STATUS_LOCK:
-        if text:
-            _CHAT_STATUS[int(conv_id)] = text
+        label = normalize_chat_status(text)
+        if label:
+            _CHAT_STATUS[int(conv_id)] = label
         else:
             _CHAT_STATUS.pop(int(conv_id), None)
 
@@ -374,7 +398,11 @@ def chat_status_get(conv_id: int) -> str:
 def chat_partial_set(conv_id: int, text: str) -> None:
     with _CHAT_STATUS_LOCK:
         if text:
-            _CHAT_PARTIAL[int(conv_id)] = text[-12000:]
+            visible = sanitize_response(text, streaming=True)
+            if visible:
+                _CHAT_PARTIAL[int(conv_id)] = visible[-12000:]
+            else:
+                _CHAT_PARTIAL.pop(int(conv_id), None)
         else:
             _CHAT_PARTIAL.pop(int(conv_id), None)
 
@@ -722,8 +750,13 @@ BASE_SYSTEM_PROMPT = (
     "Classic trick questions take the standard answer: you can subtract 10 from 100 only once (after that you are subtracting from 90).\n"
     "3. No markdown tables; use bullets like `• **Label:** Value`. Math in plain Unicode (√, Δ, ×, ≈, ², ₀, a/b); never LaTeX: no backslash commands, $ delimiters or {} braces. Code in ```lang fences, complete, no TODO placeholders.\n"
     "3b. When asked to box a result, write it as **[ result ]** on its own line.\n"
-    "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts, stats, or names of models, repos, packages or datasets. If unsure, say so.\n"
-    "5. Never output tool-call tags.\n"
+    "4. Quote numbers from LIVE TELEMETRY / SANDBOX blocks verbatim. Link only URLs given in context; never invent links, videos, posts, stats, or names of models, repos, packages or datasets. If unsure, say so. "
+    "Never describe files, code, functions, or line numbers that were not actually retrieved in this chat. If GitHub is not connected or a fetch failed, say so plainly instead of guessing.\n"
+    "5. Never output tool-call tags or tool-call JSON to the user. If you must call a tool, emit only a JSON object "
+    '{"tool":"<exact_name>","arguments":{...}} with no other text on that line. '
+    "Exact names: github_list_repos, github_list_issues, github_list_files, github_list_prs, github_get_file, "
+    "github_create_repo, github_commit_file, github_create_pr, github_create_issue, github_comment_issue, run_python, run_javascript. "
+    "Never invent names such as hf_fs.\n"
     "6. When a system note lists connected apps or live web search, use those tools and results. Never claim you cannot access a connected app or cannot search the web."
 )
 
@@ -4434,12 +4467,15 @@ def can_use_uploads(plan: str) -> bool:
     return _plan_tier(plan) in ("plus", "premium")
 
 
-def summarize_title(text: str) -> Optional[str]:
+def summarize_title(text: str, reply: Optional[str] = None) -> Optional[str]:
     try:
+        user_bit = latex_to_unicode(re.sub(r"```[\s\S]*?(```|$)", " [code] ", run5.strip_tool_json(text or "")))[:500]
+        asst_bit = latex_to_unicode(re.sub(r"```[\s\S]*?(```|$)", " [code] ", run5.strip_tool_json(reply or "")))[:500] if reply else ""
+        blob = ("User: " + user_bit + ("\nDaedalus: " + asst_bit if asst_bit else "")).strip()
         out = call_llm_with_failover(
             MODEL_FREE,
-            [{"role": "system", "content": "Write a 3 to 6 word title (under 50 characters) summarizing the user's request. Title case, no quotes, no trailing punctuation, no emojis. Output only the title."},
-             {"role": "user", "content": "Request to title:\n" + latex_to_unicode(re.sub(r"```[\s\S]*?(```|$)", " [code] ", text or ""))[:800]}],
+            [{"role": "system", "content": "Write a 3 to 6 word title (under 50 characters) summarizing this first chat exchange. Title case, no quotes, no trailing punctuation, no emojis. Output only the title."},
+             {"role": "user", "content": "Exchange to title:\n" + blob}],
             0.2, 400, False, "low",
         )
         t = re.sub(r"[\"'`*#]", "", (out or "").strip().splitlines()[0] if (out or "").strip() else "").strip(" .:-")
@@ -4451,7 +4487,7 @@ def summarize_title(text: str) -> Optional[str]:
         while len(words_t) > 2 and (len(" ".join(words_t)) > 56 or len(words_t) > 7 or words_t[-1].isdigit() or words_t[-1].lower() in ("and", "of", "the", "for", "with", "to", "a", "in")):
             words_t.pop()
         t = " ".join(words_t)
-        low = (text or "").lower()
+        low = ((text or "") + " " + (reply or "")).lower()
         words = {w for w in re.findall(r"[a-z0-9]{4,}", low)}
         foreign = [w for w in re.findall(r"\b(?:[A-Z]{2,}\w*|\w*\d\w*|[A-Z][a-z]+[A-Z]\w*)\b", t) if w.lower() not in low and not w.isdigit()]
         overlap = any(w in words or w.rstrip("s") in words for w in re.findall(r"[a-z0-9]{4,}", t.lower()))
@@ -4504,8 +4540,19 @@ def source_is_relevant(item: Dict[str, Any], query: str) -> bool:
     return hits >= max(2, need)
 
 
+def title_source_text(*parts: str) -> str:
+    """Shared title input: strip tool JSON and code fences from every message in the exchange."""
+    blob = " ".join(run5.strip_tool_json(p or "") for p in parts if (p or "").strip())
+    return re.sub(r"```[\s\S]*?(```|$)", " ", blob)
+
+
+def format_conversation_title(user_text: str, reply: str = "") -> str:
+    """One title formatter for chat, upload, computer-use, and regenerations."""
+    return make_conversation_title(title_source_text(user_text, reply))
+
+
 def make_conversation_title(text: str) -> str:
-    t = re.sub(r"\s+", " ", re.sub(r"```[\s\S]*?(```|$)", " ", text or "")).strip(" .:-") or "New chat"
+    t = re.sub(r"\s+", " ", re.sub(r"```[\s\S]*?(```|$)", " ", run5.strip_tool_json(text or ""))).strip(" .:-") or "New chat"
     t = latex_to_unicode(t) if "\\" in t else t
     m = re.match(r"^[^:]{0,60}:\s*(.{8,})$", t)
     if m and re.search(r"\b(?:answer|please|respond|reply|precisely|hedging|quickly|briefly|following)\b", t[:m.start(1)], flags=re.IGNORECASE):
@@ -4517,6 +4564,35 @@ def make_conversation_title(text: str) -> str:
         cut = t[:48]
         t = (cut[:cut.rfind(" ")] if " " in cut[20:] else cut).rstrip(" ,;:") + "..."
     return t
+
+
+def conversation_title_is_default(title: Optional[str]) -> bool:
+    return (title or "New chat") in ("New chat", "Temporary chat")
+
+
+async def maybe_apply_generated_title(db: Session, conv: "Conversation", user_text: str, reply: str = "") -> None:
+    """Title a chat only after the first assistant reply, and never overwrite a user-set title."""
+    if db is None or conv is None:
+        return
+    try:
+        db.refresh(conv)
+    except Exception:
+        pass
+    if not conversation_title_is_default(conv.title):
+        return
+    nice = None
+    try:
+        nice = await asyncio.wait_for(asyncio.to_thread(summarize_title, user_text, reply), timeout=2.5)
+    except Exception:
+        nice = None
+    if not nice:
+        nice = format_conversation_title(user_text, reply)
+    try:
+        db.refresh(conv)
+    except Exception:
+        pass
+    if nice and conversation_title_is_default(conv.title):
+        conv.title = nice[:120]
 
 
 def get_user_conversation(db: Session, user: User, conversation_id: int) -> Conversation:
@@ -5434,7 +5510,9 @@ def strip_tex_leaks(text: str) -> str:
     return "".join(p if p.startswith("```") or (p.startswith("`") and p.endswith("`")) else fix(p) for p in parts)
 
 
-def sanitize_response(text: str, allow_identity_intro: bool = False) -> str:
+def sanitize_response(text: str, allow_identity_intro: bool = False, streaming: bool = False) -> str:
+    if streaming:
+        return run5.strip_tool_json(text or "", streaming=True)
     text = run5.strip_tool_json(text or "")
     text = drop_leak_paragraphs(strip_planning_paragraphs(strip_thinking_and_tool_tags(text or "")))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
@@ -7925,44 +8003,112 @@ def _pdf_escape(text: str) -> str:
     return (text or "").replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+_PDF_EMOJI = re.compile(
+    "["
+    "\U0001F100-\U0001F1FF"
+    "\U0001F300-\U0001F5FF"
+    "\U0001F600-\U0001F64F"
+    "\U0001F680-\U0001F6FF"
+    "\U0001F700-\U0001F77F"
+    "\U0001F780-\U0001F7FF"
+    "\U0001F800-\U0001F8FF"
+    "\U0001F900-\U0001F9FF"
+    "\U0001FA00-\U0001FAFF"
+    "\U0001FB00-\U0001FBFF"
+    "\U00002600-\U000026FF"
+    "\U00002700-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "\U0001F1E6-\U0001F1FF"
+    "]+"
+)
+_PDF_SMART = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " ",
+    "`": "`",
+})
+
+
+def _pdf_winansi(text: str) -> str:
+    t = _PDF_EMOJI.sub("", text or "")
+    t = t.translate(_PDF_SMART)
+    t = t.replace("\t", "    ")
+    return t.encode("cp1252", "replace").decode("cp1252")
+
+
+def export_role_label(role: str) -> str:
+    """One speaker label for markdown and PDF exports."""
+    r = (role or "").strip().lower()
+    if r in ("user", "human"):
+        return "User"
+    return "Daedalus"
+
+
+def export_message_body(message: "Message") -> str:
+    """One body formatter for every export format. Assistant text goes through the sanitizer."""
+    role = getattr(message, "role", "") or ""
+    content = getattr(message, "content", "") or ""
+    if role == "user":
+        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(content))
+    else:
+        body = sanitize_response(strip_computer_use_mark(content))
+    return (body or "").strip()
+
+
 def conversation_markdown(title: str, messages: List["Message"]) -> str:
     lines = ["# " + (title or "Chat"), ""]
     for m in messages:
-        role = "You" if m.role == "user" else "Daedalus"
-        body = strip_computer_use_mark(strip_hidden_ctx_for_ui(m.content) if m.role == "user" else (m.content or ""))
-        lines.append("## " + role)
+        lines.append("## " + export_role_label(getattr(m, "role", "")))
         lines.append("")
-        lines.append((body or "").strip() or "(empty)")
+        lines.append(export_message_body(m) or "(empty)")
         lines.append("")
     return "\n".join(lines).strip() + "\n"
 
 
 def conversation_pdf_bytes(title: str, messages: List["Message"]) -> bytes:
-    """Minimal single-font PDF so chat export needs no extra package."""
+    """PDF export: Helvetica + Courier (WinAnsi so backticks stay backticks), emoji stripped."""
     raw = conversation_markdown(title, messages)
-    safe = raw.encode("latin-1", "replace").decode("latin-1")
     width, height, margin, leading = 612, 792, 50, 14
-    max_chars = 92
-    wrapped: List[str] = []
-    for line in safe.splitlines() or [""]:
-        if not line:
-            wrapped.append("")
+    max_chars_text, max_chars_code = 92, 86
+    wrapped: List[Tuple[str, str]] = []
+    in_code = False
+    for line in (raw.splitlines() or [""]):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            wrapped.append(("code", _pdf_winansi(line)))
             continue
-        while len(line) > max_chars:
-            cut = line.rfind(" ", 0, max_chars)
-            if cut < 20:
-                cut = max_chars
-            wrapped.append(line[:cut])
-            line = line[cut:].lstrip()
-        wrapped.append(line)
+        safe = _pdf_winansi(line)
+        kind = "code" if in_code else "text"
+        limit = max_chars_code if in_code else max_chars_text
+        if not safe:
+            wrapped.append((kind, ""))
+            continue
+        while len(safe) > limit:
+            if in_code:
+                wrapped.append((kind, safe[:limit]))
+                safe = safe[limit:]
+            else:
+                cut = safe.rfind(" ", 0, limit)
+                if cut < 20:
+                    cut = limit
+                wrapped.append((kind, safe[:cut]))
+                safe = safe[cut:].lstrip()
+        wrapped.append((kind, safe))
     usable = max(1, int((height - 2 * margin) / leading))
-    pages = [wrapped[i:i + usable] for i in range(0, max(1, len(wrapped)), usable)] or [[""]]
+    pages = [wrapped[i:i + usable] for i in range(0, max(1, len(wrapped)), usable)] or [[("text", "")]]
     bodies: List[bytes] = []
     content_ids: List[int] = []
     page_ids: List[int] = []
     for page in pages:
-        cmds = ["BT", "/F1 11 Tf", f"{leading} TL", f"{margin} {height - margin} Td"]
-        for i, line in enumerate(page):
+        cmds = ["BT", f"{leading} TL", f"{margin} {height - margin} Td"]
+        font = ""
+        for i, (kind, line) in enumerate(page):
+            want = "F2" if kind == "code" else "F1"
+            size = 9 if kind == "code" else 11
+            if want != font:
+                cmds.append(f"/{want} {size} Tf")
+                font = want
             if i:
                 cmds.append("T*")
             cmds.append(f"({_pdf_escape(line)}) Tj")
@@ -7973,7 +8119,9 @@ def conversation_pdf_bytes(title: str, messages: List["Message"]) -> bytes:
         page_ids.append(len(bodies) + 1)
         bodies.append(b"")
     font_id = len(bodies) + 1
-    bodies.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    bodies.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    courier_id = len(bodies) + 1
+    bodies.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
     pages_id = len(bodies) + 1
     kids = " ".join(f"{pid} 0 R" for pid in page_ids)
     bodies.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode())
@@ -7982,7 +8130,7 @@ def conversation_pdf_bytes(title: str, messages: List["Message"]) -> bytes:
     for i, pid in enumerate(page_ids):
         bodies[pid - 1] = (
             f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width} {height}] "
-            f"/Contents {content_ids[i]} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>"
+            f"/Contents {content_ids[i]} 0 R /Resources << /Font << /F1 {font_id} 0 R /F2 {courier_id} 0 R >> >> >>"
         ).encode()
     out = bytearray(b"%PDF-1.4\n")
     offsets = [0]
@@ -8404,13 +8552,7 @@ def reconcile_spot_prices(quotes: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def empty_live_note(kind: str) -> str:
-    notes = {
-        "web": "WEB SEARCH: DuckDuckGo ran for this question but returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures.",
-        "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
-        "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
-        "news": "NEWS: DuckDuckGo ran but returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories.",
-    }
-    return notes.get(kind, "LIVE DATA: nothing was fetched. Do not invent figures or links.")
+    return run5.honest_failure(kind)
 
 
 def citation_block(sources: List[Dict[str, Any]]) -> str:
@@ -10620,7 +10762,7 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
                 if resolved and resolved.startswith("github_"):
                     p = {"fname": c.get("name"), "conn_id": 0, "server": "GitHub", "slug": "github", "tool": resolved,
                          "destructive": resolved in run5.GITHUB_WRITE_TOOLS}
-            out = "Unknown tool."
+            out = f"That tool does not exist. Use only: {', '.join(run5.REAL_TOOL_NAMES)}."
             if p is None:
                 pass
             elif (p.get("slug") == "gmail" or str(p.get("server") or "").lower() == "gmail") and mcp_gmail_would_send(p["tool"], args):
@@ -10672,7 +10814,9 @@ async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], tr
 def mcp_results_system_message(results: List[Dict[str, Any]]) -> str:
     blocks = [f"[{r['server']} · {r['tool']}({_cap(json.dumps(r['args']), 200)})]\n{r['out']}" for r in results]
     return ("CONNECTED APP RESULTS (fetched live through the user's connected apps just now; use them to answer, name the app "
-            "they came from, and never invent data they do not contain; if an action was declined, say it was not performed):\n" + "\n\n".join(blocks))
+            "they came from, and never invent data they do not contain; if an action was declined, say it was not performed. "
+            "Never describe files, code, or line numbers that are not in these results):\n" + "\n\n".join(blocks)
+            + "\n\n" + run5.TOOL_GROUNDING)
 
 
 def mcp_connection_public(conn: McpConnection) -> Dict[str, Any]:
@@ -11069,8 +11213,18 @@ def github_read_tools_for(text: str) -> List[str]:
     wants_issues = bool(re.search(r"\bissues?\b", t))
     wants_prs = bool(re.search(r"\b(?:pull requests?|\bprs?\b)\b", t))
     owner, repo, _path = _gh_repo_from_text(text)
-    wants_files = bool(re.search(r"\b(?:files?|contents?|readme)\b", t) and (re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t) or (owner and repo)))
-    wants_repos = bool(re.search(r"\b(?:repos?|repositor(?:y|ies)|github)\b", t))
+    if not (owner and repo) and re.search(r"\bdaedalus\b", t) and re.search(r"\b(?:repo|repository|files?|issues?|pr|pull|review|code)\b", t):
+        parsed = run5.default_github_repo()
+        if parsed:
+            owner, repo = parsed
+    wants_files = bool(
+        (owner and repo)
+        or (
+            re.search(r"\b(?:files?|contents?|readme|code|source|review|audit|bugs?|errors?)\b", t)
+            and (re.search(r"\b(?:repo|github|repositor(?:y|ies))\b", t) or (owner and repo))
+        )
+    )
+    wants_repos = bool(re.search(r"\b(?:repos?|repositor(?:y|ies)|github)\b", t) and not (owner and repo and wants_files))
     out: List[str] = []
     if wants_repos:
         out.append("github_list_repos")
@@ -11281,6 +11435,12 @@ async def connect_bearer(db: Session, user_id: int, provider: str) -> str:
 
 async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, args: Optional[Dict[str, Any]]) -> str:
     args = args or {}
+    if slug == "github":
+        args = run5.normalize_tool_args(args)
+        mapped = run5.infer_tool_name(tool, args) or run5.resolve_tool_name(tool) or tool
+        if mapped == "github_get_file":
+            mapped = "github_list_files"
+        tool = mapped
     provider = CONNECT_OAUTH_SLUGS.get(slug)
     if not provider:
         return "That app is not connected with sign-in."
@@ -11326,6 +11486,27 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
             path = _gh_path(args.get("path"))
             if not owner or not repo:
                 return "Pass owner and repo."
+            recursive = bool(args.get("recursive")) and not path
+            if recursive:
+                st, meta = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}", headers=headers)
+                branch = ""
+                if st == 200 and isinstance(meta, dict):
+                    branch = _gh_part(meta.get("default_branch")) or "main"
+                tree_ref = branch or "HEAD"
+                st, tree = await connect_http(
+                    "GET", f"https://api.github.com/repos/{owner}/{repo}/git/trees/{urllib.parse.quote(tree_ref, safe='')}",
+                    headers=headers, params={"recursive": "1"},
+                )
+                if st == 200 and isinstance(tree, dict) and isinstance(tree.get("tree"), list):
+                    lines = []
+                    for item in tree.get("tree") or []:
+                        if not isinstance(item, dict) or not item.get("path"):
+                            continue
+                        kind = "blob" if item.get("type") == "blob" else (item.get("type") or "file")
+                        lines.append(f"{kind} {item.get('path')}")
+                        if len(lines) >= 200:
+                            break
+                    return _connect_clip("\n".join(lines) or "No files.")
             encoded = urllib.parse.quote(path, safe="/") if path else ""
             url = f"https://api.github.com/repos/{owner}/{repo}/contents" + (f"/{encoded}" if encoded else "")
             status, body = await connect_http("GET", url, headers=headers)
@@ -11344,7 +11525,9 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
                         raw = base64.b64decode(str(body.get("content")).encode()).decode("utf-8", "replace")
                     except Exception:
                         raw = "(binary file)"
-                    return _connect_clip(f"{name}\n{raw}")
+                    cap = run5.GITHUB_PREFETCH_FILE_CHARS if path else MCP_RESULT_CAP
+                    clipped = raw if len(raw) <= cap else raw[:cap] + "\n[truncated]"
+                    return _connect_clip(f"{name}\n{clipped}") if cap <= MCP_RESULT_CAP else f"{name}\n{clipped}"
                 return _connect_clip(str(body.get("html_url") or name))
             return "GitHub did not return files."
         if tool == "github_create_repo":
@@ -11470,7 +11653,14 @@ async def connect_run_github_reads(db: Session, user: "User", user_text: str, co
     """Call GitHub read tools for this prompt so the 1.2 answer does not depend on Groq tool_choice."""
     names = github_read_tools_for(user_text)
     owner, repo, path = _gh_repo_from_text(user_text)
+    if not (owner and repo):
+        parsed = run5.parse_github_repo(user_text)
+        if not parsed and re.search(r"\bdaedalus\b", (user_text or "").lower()):
+            parsed = run5.default_github_repo()
+        if parsed:
+            owner, repo = parsed
     results: List[Dict[str, Any]] = []
+    tree_out = ""
     for tool in names:
         args: Dict[str, Any] = {}
         if tool in ("github_list_issues", "github_list_prs", "github_list_files"):
@@ -11478,13 +11668,31 @@ async def connect_run_github_reads(db: Session, user: "User", user_text: str, co
                 args = {"owner": owner, "repo": repo}
             elif tool == "github_list_files":
                 continue
-            if tool == "github_list_files" and path:
-                args["path"] = path
+            if tool == "github_list_files":
+                if path:
+                    args["path"] = path
+                else:
+                    args["recursive"] = True
         try:
             out = await connect_call_tool(db, user, "github", tool, args)
         except Exception:
             out = "That connected app couldn't complete the request. Please try again."
+        if tool == "github_list_files":
+            tree_out = out
         results.append({"server": conn.name or "GitHub", "tool": tool, "args": args, "out": out})
+    if owner and repo:
+        extra = run5.pick_prefetch_paths(user_text, tree_out)
+        have = {path} if path else set()
+        for extra_path in extra:
+            if extra_path in have:
+                continue
+            args = {"owner": owner, "repo": repo, "path": extra_path}
+            try:
+                out = await connect_call_tool(db, user, "github", "github_list_files", args)
+            except Exception:
+                out = "That connected app couldn't complete the request. Please try again."
+            results.append({"server": conn.name or "GitHub", "tool": "github_get_file", "args": args, "out": out})
+            have.add(extra_path)
     return results
 
 
@@ -13044,15 +13252,6 @@ async def list_conversations(q: str = "", folder: str = "", user: User = Depends
         hit_ids = db.query(Message.conversation_id).filter(Message.content.ilike(like))
         rows = rows.filter((Conversation.title.ilike(like)) | Conversation.id.in_(hit_ids))
     rows = rows.order_by(Conversation.updated_at.desc()).all()
-    changed = False
-    for c in rows:
-        if (c.title or "New chat") == "New chat" and not conversation_is_temporary(c):
-            first = db.query(Message).filter(Message.conversation_id == c.id, Message.role == "user").order_by(Message.id.asc()).first()
-            if first:
-                c.title = make_conversation_title(strip_hidden_ctx_for_ui(first.content))
-                changed = True
-    if changed:
-        db.commit()
     folders = sorted({(c.folder or "").strip() for c in rows if (c.folder or "").strip()})
     return JSONResponse({"conversations": [conversation_public(c) for c in rows], "folders": folders})
 
@@ -13466,9 +13665,6 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return JSONResponse({"error": "Empty message"}, status_code=400)
         everyday = everyday_route(user_text)["everyday"]
         title_task = None
-        if (conv.title or "New chat") == "New chat":
-            conv.title = make_conversation_title(user_text)
-            title_task = asyncio.create_task(asyncio.to_thread(summarize_title, user_text))
 
         skip_user_insert = False
         if mcp_resume is None:
@@ -13502,6 +13698,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if not skip_user_insert:
                 db.add(Message(conversation_id=conv.id, role="user", content=user_text))
             conv.updated_at = datetime.now(timezone.utc); db.commit()
+        first_exchange = conversation_title_is_default(conv.title) and not db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "assistant").first()
 
         u_note, c_note = (None, None)
         if mcp_resume is None and memory_is_on(user) and not conversation_is_temporary(conv):
@@ -13567,11 +13764,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         t_pre = time.monotonic()
         named_repos = named_hub_repo_ids(user_text)
         resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
-        if should_run_rag or resource_q or (not everyday):
-            chat_status_set(conv.id, "Searching…")
-            run4.chat_steps_add(conv.id, "search", "Searching the web…")
-        elif route_math_sandbox(user_text, user_plan):
-            chat_status_set(conv.id, "Checking math…")
+        if route_math_sandbox(user_text, user_plan):
             run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
         sandbox_math, live_telemetry, hf_block = await asyncio.gather(
             _opt_math(),
@@ -13636,6 +13829,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if re.search(r"\b(?:derive|derivation|show (?:the |all |every )?(?:steps|derivation|work))\b", lowered_text):
             messages.append({"role": "system", "content": "The user asked for a derivation: show each step from first principles before the numeric results."})
         mcp_used = False
+        mcp_out = None
         mcp_conns: List[McpConnection] = []
         if mcp_allowed(user):
             mcp_conns = db.query(McpConnection).filter(McpConnection.user_id == user.id).all()
@@ -13683,6 +13877,16 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 mcp_used = True
                 should_run_rag = should_run_rag and bool(re.search(r"\b(?:news|latest|search the web|sources?|cite)\b", lowered_text))
             stage_times["mcp"] = round(time.monotonic() - t_mcp, 2)
+        gh_fetched = bool(mcp_used and isinstance(mcp_out, dict) and any(
+            str(r.get("tool") or "").startswith("github_")
+            and (r.get("out") or "").strip()
+            and "did not return" not in (r.get("out") or "").lower()
+            and "couldn't complete" not in (r.get("out") or "").lower()
+            for r in (mcp_out.get("results") or [])
+        ))
+        gh_note = run5.github_grounding_message(db, user, user_text, gh_fetched)
+        if gh_note:
+            messages.append({"role": "system", "content": gh_note})
         if not everyday:
             cap = live_capabilities_note(mcp_conns, web=True)
             extra = run5.capability_system_note(caps)
@@ -13703,6 +13907,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 allowed_urls.extend(s.get("url") for s in research_sources if s.get("url"))
                 should_run_rag = False
                 trace_log.append(f"Deep Research ({len(research_sources)} sources)")
+            else:
+                messages.append({"role": "system", "content": run5.honest_failure("research")})
+                trace_log.append("Deep Research Empty")
         wants_run = bool(RUN_REQUEST.search(user_text))
         user_code_run = None
         if wants_run and re.search(r"```", user_text):
@@ -13841,7 +14048,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         trace_log.append(f"Route: {complexity}")
         def _tool_llm(msgs: List[dict]) -> str:
             return call_llm_with_failover(active_model, msgs, 0.1, min(int(max_out or 1200), 2048), False, "low") or ""
-        tool_follow = await run5.follow_text_tools(db, user, conv, raw or "", user_text, messages, caps, trace_log, _tool_llm)
+        tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", user_text, messages, caps, trace_log, _tool_llm)
         if tool_follow.get("pending"):
             pend = tool_follow["pending"]
             return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
@@ -13988,7 +14195,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     trace_log.append("Auto-Heal Compiler Pass")
             if stem_mode:
                 has_reply_code = bool(re.search(r"```(?:python|py|python3)\b", raw, flags=re.IGNORECASE))
-                chat_status_set(conv.id, "Running tests…")
+                chat_status_set(conv.id, THINKING_STATUS)
                 test_run = user_code_run if (user_code_run is not None and not has_reply_code) else await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
                 timed_out = bool(test_run) and test_run[0] is False and test_run[1].startswith("Timed out")
                 keep_failure = wants_run and (user_code_run is not None or "deliberate" in lowered_text or "on purpose" in lowered_text)
@@ -14121,13 +14328,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             response_cache_set(cache_key, raw)
         stage_times["total"] = round(time.monotonic() - t_start, 2)
         print(f"[timing] conv={conv.id} " + " ".join(f"{k}={v}" for k, v in stage_times.items()), flush=True)
-        if title_task is not None:
-            try:
-                nice = await asyncio.wait_for(title_task, timeout=2.5)
-                if nice:
-                    conv.title = nice
-            except Exception:
-                pass
+        if first_exchange:
+            await maybe_apply_generated_title(db, conv, user_text, final)
         brand_label = served_brand(version, served_models)
         print(f"[route] conv={conv.id} requested={model!r} slug={normalize_model_slug(model)} internal={active_model} served={','.join(served_models) or 'cache'} badge={brand_label}", flush=True)
         if version in ("1.1", "1.2") and complexity != "trivial" and served_models and served_models[0] != MODEL_PAID and not served_models[0].startswith("openrouter:"):
@@ -14388,6 +14590,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         ext = os.path.splitext(fname.lower())[1]
         ctype = (file.content_type or "").lower()
         pdf_payload = None
+        upload_empty = False
         if looks_like_pdf(fname, ctype, content[:8]):
             kind, payload = describe_pdf_upload(fname, ctype, content)
             if kind != "ok":
@@ -14449,12 +14652,10 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             stored_db_msg = f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
         else:
             decoded_txt = content.decode("utf-8", errors="replace")[:35000]
+            upload_empty = not (decoded_txt or "").strip()
             trace_log.append(f"Ingested Text ({fname})")
             visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n### Uploaded File: `{fname}`\n```\n{decoded_txt}\n```\nRequest: {(caption or 'Analyze this file.').strip()}\n<!--DAEDALUS_CTX_END-->"
-
-        if (conv.title or "New chat") == "New chat":
-            conv.title = make_conversation_title(caption or f"File: {fname}")
 
         db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
@@ -14479,7 +14680,11 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                         "3. STRICT LINK RULE: You may ONLY output clickable links `[Title](URL)` using exact URLs from the index above. NEVER invent hypothetical YouTube video titles, view counts, or Reddit post titles."
                     )
                 })
+            else:
+                messages.append({"role": "system", "content": run5.honest_failure("web")})
 
+        if upload_empty:
+            messages.append({"role": "system", "content": run5.honest_failure("upload")})
         if code_payload:
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
         messages.append({"role": "system", "content": HARD_TASK_CHECK})
@@ -14521,6 +14726,16 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
 
+        def _upload_tool_llm(msgs: List[dict]) -> str:
+            return call_llm_with_failover(active_model, msgs, 0.1, min(get_max_tokens_for_plan(user_plan, is_coding=True), 2048), False, "low") or ""
+        upload_caps = run5.request_capabilities(db, user, conv)
+        tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", caption or fname, messages, upload_caps, trace_log, _upload_tool_llm)
+        if tool_follow.get("pending"):
+            pend = tool_follow["pending"]
+            return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
+                                 "mcp_confirm": pend, "title": conv.title, "trace": trace_log, "filename": fname})
+        raw = tool_follow.get("text") or raw
+
         raw = strip_out_of_range_citations(raw, len(locals().get("cited_sources") or []))
         raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
         caption_l = (caption or "").lower()
@@ -14536,6 +14751,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
 
         charged = charge_preview_extra(db, user, user_plan, final, charged)
+        await maybe_apply_generated_title(db, conv, caption or f"File: {fname}", final)
         db.add(Message(conversation_id=conv.id, role="assistant", content=final))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
         return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
@@ -15023,10 +15239,14 @@ async def chat_computer_result(conversation_id: int = Form(...), summary: str = 
                 ms = 0
             clean.append({"kind": str(row.get("kind") or "step")[:40], "ms": max(0, ms), "text": str(row.get("text") or "")[:400]})
     body = format_computer_transcript(str(summary or "")[:4000], clean)
+    visible = visible_reply(strip_computer_use_mark(body))
+    last_user = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).first()
+    user_text = strip_hidden_ctx_for_ui(last_user.content) if last_user else ""
+    await maybe_apply_generated_title(db, conv, user_text, visible)
     db.add(Message(conversation_id=conv.id, role="assistant", content=body))
     conv.updated_at = datetime.now(timezone.utc)
     db.commit()
-    return JSONResponse({"reply": strip_computer_use_mark(body), "title": conv.title, "usage": usage_status(db, user)})
+    return JSONResponse({"reply": visible, "title": conv.title, "usage": usage_status(db, user)})
 
 
 @app.get("/desktop/download")
