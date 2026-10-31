@@ -2113,13 +2113,20 @@ window.previewHtmlArtifact = function(btn) {
     if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
     if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
     function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; userLabel.textContent = shown; setStatus("Ready"); maybeShowWelcome(); }
+    const LIVE_STATUS = {"Thinking…": 1, "busy, retrying…": 1, "still working…": 1};
+    function visibleLiveStatus(text) {
+      const t = (text || "").trim();
+      if (!t || t === "Ready") return "";
+      return LIVE_STATUS[t] ? t : "Thinking…";
+    }
     function setStatus(text, color) {
-      const idle = !text || text === "Ready";
-      statusEl.textContent = idle ? "" : text;
+      const shown = visibleLiveStatus(text);
+      const idle = !shown;
+      statusEl.textContent = idle ? "" : shown;
       statusEl.classList.toggle("idle", idle);
       statusEl.style.color = idle ? "" : (color || "");
-      const hint = document.querySelector("#typing .typing em, #typing .ts-line.on");
-      if (hint && text && text !== "Ready") hint.textContent = text;
+      const hint = document.querySelector("#typing .ts-line.on");
+      if (hint && shown) hint.textContent = shown;
     }
     function stopCashappPolling() { if (cashappPollTimer) { clearInterval(cashappPollTimer); cashappPollTimer = null; } }
 
@@ -2489,7 +2496,18 @@ window.previewHtmlArtifact = function(btn) {
       if (status) setStatus(status);
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
+    function stripToolJsonClient(text) {
+      if (!text) return "";
+      const lines = String(text).split("\n").filter(function (ln) {
+        return !/^\s*[\{\[]\s*"(?:tool|name|function)"\s*:/.test(ln)
+          && !/^\s*[A-Za-z_][\w.]{1,80}\s*\(\s*\{/.test(ln);
+      });
+      return lines.join("\n")
+        .replace(/(?:```(?:json|jsonc)?\s*\n)?\s*\{[^{}]*"(?:tool|name|function)"\s*:\s*"(?:\\.|[^"\\])*"?\s*(?:,\s*"(?:arguments|parameters|args)"\s*:\s*\{?[^`]*?)?\s*$/i, "")
+        .replace(/\n{3,}/g, "\n\n").trim();
+    }
     function applyStreamPartial(text) {
+      text = stripToolJsonClient(text);
       if (!text) return;
       let box = document.getElementById("stream-msg");
       const typing = document.getElementById("typing");
@@ -3137,8 +3155,7 @@ window.previewHtmlArtifact = function(btn) {
       if (selectedFile) { await sendUploadedFile(text); return; }
       addMessage("user", text); msgInput.value = ""; autoResize();
       emptyConvIds.delete(currentConvId);
-      const sentConvId = currentConvId, activeItem = convList.querySelector(".conv-item.active .title-text");
-      if (activeItem && activeItem.textContent === "New chat") activeItem.textContent = text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/\s+/g, " ").trim().slice(0, 48) || "New chat";
+      const sentConvId = currentConvId;
       setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
@@ -3170,7 +3187,7 @@ window.previewHtmlArtifact = function(btn) {
         await refreshConversations();
         if (data && data.title && sentConvId === currentConvId) {
           const t = convList.querySelector(".conv-item.active .title-text");
-          if (t && t.textContent === "New chat") t.textContent = data.title;
+          if (t && (t.textContent === "New chat" || t.textContent === "Temporary chat")) t.textContent = data.title;
         }
       } catch (err) {
         finishStream();
@@ -3191,7 +3208,7 @@ window.previewHtmlArtifact = function(btn) {
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
-      setStatus("Analyzing…"); showTyping();
+      setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
       try {

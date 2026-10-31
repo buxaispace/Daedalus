@@ -52,6 +52,10 @@ async def fake_http(method, url, headers=None, data=None, json_body=None, params
         if method == "POST":
             return 201, {"full_name": "ada/new-repo", "html_url": "https://github.com/ada/new-repo"}
         return 200, [{"full_name": "ada/demo", "private": False}]
+    if url.rstrip("/") == "https://api.github.com/repos/ada/demo" and method == "GET":
+        return 200, {"full_name": "ada/demo", "default_branch": "main"}
+    if "api.github.com" in url and "/git/trees/" in url:
+        return 200, {"tree": [{"path": "README.md", "type": "blob"}, {"path": "LICENSE", "type": "blob"}, {"path": "src", "type": "tree"}]}
     if url.startswith("https://api.github.com/search/issues"):
         return 200, {"items": [{"number": 7, "title": "Mine PR", "pull_request": {}}]}
     if "api.github.com" in url and "/contents" in url:
