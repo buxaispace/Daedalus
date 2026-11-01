@@ -702,7 +702,7 @@ def public_model_label(internal_model: str) -> str:
 def request_model_label(plan: str, requested_model: Optional[str], internal_model: str) -> str:
     """Badge for a reply: 1.0 when the 20B model answered, Vision when the vision model answered, 1.1 when 1.1 was chosen, otherwise 1.2."""
     label = public_model_label(internal_model)
-    if label in ("Daedalus 1.0", "Daedalus Vision"):
+    if label == "Daedalus Vision" or (label == "Daedalus 1.0" and normalize_model_slug(requested_model) != DAEDALUS_LATEST_SLUG):
         return label
     return "Daedalus 1.1" if normalize_model_slug(requested_model) == "daedalus-1.1" else f"Daedalus {DAEDALUS_VERSION}"
 
