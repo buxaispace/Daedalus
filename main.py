@@ -15246,11 +15246,15 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
     matched = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, min_dollars)
     if matched == target_plan and matched in ("plus", "premium", "dev", "pilot", "commander"):
         handle = run4.last_cashapp_handle()
+        grant_days = SUBSCRIPTION_DAYS
+        partial_note = ""
         if intro_code and not run4.intro_available(db, user, handle):
             full_price = run4.DEV_PRICE if target_plan == "dev" else run4.PREMIUM_PRICE
             full = await asyncio.to_thread(check_imap_for_cashapp_receipt, user.payment_code, target_plan, full_price)
             if full != target_plan:
-                return JSONResponse({"verified": False, "error": "That first-month price was already used on this account or Cash App handle. Send the regular price with a new checkout code."}, status_code=400)
+                paid = run4.DEV_INTRO_PRICE if target_plan == "dev" else run4.PREMIUM_INTRO_PRICE
+                grant_days = max(1, int(SUBSCRIPTION_DAYS * paid / full_price))
+                partial_note = f" The first-month price was already used on this Cash App handle, so your {run4.format_money(paid)} was credited as {grant_days} days instead of a full month."
             intro_code = False
         now_utc = datetime.now(timezone.utc)
         keep_expiry = False
@@ -15264,7 +15268,7 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
                 exp = user.plan_expires_at if user.plan_expires_at.tzinfo else user.plan_expires_at.replace(tzinfo=timezone.utc)
                 if exp > now_utc:
                     base_time = exp
-            user.plan_expires_at = base_time + timedelta(days=SUBSCRIPTION_DAYS)
+            user.plan_expires_at = base_time + timedelta(days=grant_days)
 
         user.payment_code = None
         user.pending_plan = None
@@ -15282,6 +15286,7 @@ async def verify_cashapp(user: User = Depends(get_current_user), db: Session = D
             message = f"Dev is unlocked for {days} days. Connect your coding providers to launch pull requests on your repos."
         else:
             message = f"Upgraded to {target_plan.upper()}!"
+        message += partial_note
         return JSONResponse({
             "verified": True,
             "plan": user.plan,
