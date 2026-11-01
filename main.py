@@ -966,7 +966,10 @@ THREE_SCENE_NOTE = (
     "orbit speeds follow Kepler (angularSpeed proportional to orbitRadius^-1.5); and place the camera far enough out to see the outermost orbit; "
     "for text labels use a THREE.Sprite with a CanvasTexture drawn by a 2D canvas (never FontLoader, TextGeometry or CSS2DRenderer): canvas 256x64, bold 40px sans-serif, white fill with a black 6px stroke, sprite scale (10, 2.5, 1) placed 2 units above each planet, material depthTest: false, so labels stay bright and readable (at least 12 px on screen); "
     "make the Saturn ring clearly visible: inner radius 1.3x and outer 2.3x the planet radius, a bright tan color (0xd8c08a) with MeshBasicMaterial, opacity 0.85, transparent, side DoubleSide, tilted about 0.4 rad; "
-    "declare every variable you use (no undefined ctx or helpers), call renderer.render(scene, camera) every frame, and handle window resize."
+    "declare every variable you use (no undefined ctx or helpers), call renderer.render(scene, camera) every frame, and handle window resize; "
+    "never use external image or texture URLs (imgur, placeholder hosts) unless the user gave them: use colors or a procedural CanvasTexture; "
+    "use one consistent scene scale for every radius and distance (never raw km or metres), frame the whole scene with the camera on load, "
+    "and make lights reach the objects (PointLight(color, intensity, 0, 0) plus an AmbientLight)."
 )
 SIM_SCENE_NOTE = (
     "2D canvas simulation rules: model the physics in SI units (metres, kilograms, seconds; lengths around 1 m, never pixel values like 200 used as metres with g = 9.81) "
@@ -5895,6 +5898,37 @@ def is_stem_or_coding_query(text: str) -> bool:
     return any(k in lower for k in kws)
 
 
+_PLACEHOLDER_IMG_RE = re.compile(r"https?://(?:i\.)?imgur\.com/|https?://(?:via\.)?placeholder\.com|https?://placehold\.(?:it|co)/|https?://(?:www\.)?example\.(?:com|org)/|https?://(?:dummyimage|fakeimg)\.|path/to/[\w./-]+\.(?:png|jpe?g|webp)", re.I)
+
+
+def html_static_lint(html_src: str, user_text: str = "") -> List[str]:
+    """Cheap preview lint for problems that load without errors but show nothing: made-up image hosts, bare imports missing from
+    the importmap, no render loop, and scenes left in raw km or metres with the camera millions of units away."""
+    src, out = html_src or "", []
+    hosts = sorted(set(m.group(0) for m in _PLACEHOLDER_IMG_RE.finditer(src) if m.group(0) not in (user_text or "")))
+    if hosts and re.search(r"TextureLoader|ImageLoader|<img\b|new Image\b|url\(|\.src\s*=", src):
+        out.append("Made-up image URLs (" + ", ".join(hosts[:3]) + ") will not load: replace them with solid colors or a procedural CanvasTexture.")
+    im = re.search(r"<script[^>]*type=[\"']importmap[\"'][^>]*>([\s\S]*?)</script>", src, re.I)
+    keys = re.findall(r"[\"']([^\"']+)[\"']\s*:", im.group(1)) if im else []
+    for spec in sorted(set(re.findall(r"\b(?:import\s[^'\"]*?from\s*|import\s*\(?\s*)[\"']([^\"']+)[\"']", src))):
+        if re.match(r"(?:https?:|\.{0,2}/|data:|blob:)", spec):
+            continue
+        if not any(spec == k or (k.endswith("/") and spec.startswith(k)) for k in keys):
+            out.append(f"import '{spec}' has no matching importmap entry, so the module never loads: add it to the importmap in <head>.")
+    gl = bool(re.search(r"WebGLRenderer|getContext\(\s*[\"'](?:2d|webgl2?)", src))
+    if gl and not re.search(r"requestAnimationFrame|setAnimationLoop|\.render\(|setInterval", src):
+        out.append("Nothing is ever drawn: add an animate() loop with requestAnimationFrame that calls renderer.render(scene, camera).")
+    if "THREE" in src or "from 'three'" in src or 'from "three"' in src:
+        cam = re.search(r"camera\.position\.set\(([^)]*)\)", src)
+        nums = [abs(float(x)) for x in re.findall(r"[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?", cam.group(1) if cam else "", re.I)]
+        if nums and max(nums) >= 1e4:
+            out.append(f"The camera sits {max(nums):,.0f} units out because the scene uses raw km or metres: use one scene scale (Sun radius about 3, outer orbit under 60) "
+                       "for every radius and distance, keep each orbit radius larger than Sun radius + planet radius + 1, and place the camera about 1.5x the outer orbit away.")
+        if re.search(r"PointLight\(", src) and not re.search(r"decay\s*=\s*0|PointLight\([^)]*,[^)]*,[^)]*,\s*0\s*\)|AmbientLight|HemisphereLight", src):
+            out.append("The PointLight decays to nothing at scene distances: use new THREE.PointLight(color, intensity, 0, 0) and add an AmbientLight.")
+    return out[:5]
+
+
 def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
     if not reply_text:
         return False, ""
@@ -5911,7 +5945,23 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
     sim_issue = sim_physics_issues(reply_text)
     if sim_issue:
         return True, sim_issue
+    art = _extract_html_artifact(reply_text)
+    lint = html_static_lint(art) if art else []
+    if lint:
+        return True, "Preview lint: " + " ".join(lint)
     return False, ""
+
+
+def final_code_gate(reply_text: str, user_text: str = "") -> Tuple[bool, str]:
+    """Runs on every code reply before it is finalized: every tier, every model, cache hits and regenerates. Static only (no browser, no LLM)."""
+    if "```" not in (reply_text or ""):
+        return False, ""
+    need, reason = needs_self_audit(reply_text, True)
+    if need:
+        return True, reason
+    art = _extract_html_artifact(reply_text)
+    lint = html_static_lint(art, user_text) if art else []
+    return (True, "Preview lint: " + " ".join(lint)) if lint else (False, "")
 
 
 def box_missing_items(text: str) -> str:
@@ -13898,7 +13948,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 fast_raw = await asyncio.to_thread(call_fast_llm, fast_msgs, 700 if turn_kind == "search" else 400)
             except Exception:
                 fast_raw = ""
-            if fast_raw and str(fast_raw).strip() and not is_false_refusal(fast_raw):
+            if fast_raw and str(fast_raw).strip() and not is_false_refusal(fast_raw) and "```" not in str(fast_raw):
                 final = visible_reply(fast_raw, allow_identity_intro=True)
                 if first_exchange:
                     await maybe_apply_generated_title(db, conv, user_text, final)
@@ -14196,7 +14246,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
         ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
-        if version in ("sol", "astra"):
+        if version in ("sol", "astra") or _form_flag(regenerate) or str(edit_message_id or "").strip():
             cacheable = False
         cache_key = response_cache_key(user_plan, f"{active_model}|{version}", user_text) if cacheable else None
         cached = response_cache_get(cache_key) if cache_key else None
@@ -14457,6 +14507,20 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                         raw += ("\n\nThe printed values match the known answers: " + "; ".join(checked) + "." if checked else
                                 "\n\nThis is the output the server actually executed; it has not been independently checked against known answers.")
 
+        gate_failed = False
+        if "```" in (raw or ""):
+            gate_needed, gate_reason = final_code_gate(raw, user_text)
+            if gate_needed:
+                if cached is not None and cache_key:
+                    _RESPONSE_CACHE.pop(cache_key, None)
+                fixed_gate = await asyncio.to_thread(run_patch_heal_pass, user_text, raw, gate_reason, False, False, repair_model)
+                if fixed_gate and not final_code_gate(fixed_gate, user_text)[0]:
+                    raw = fixed_gate
+                    trace_log.append("Final Code Gate Repair")
+                else:
+                    gate_failed = True
+                    trace_log.append("Final Code Gate Flagged")
+                print(f"[gate] conv={conv.id} cached={cached is not None} reason={_cap(gate_reason, 160)} fixed={not gate_failed}", flush=True)
         raw = re.sub(r"(?im)^[^\n]*\b(?:output|results?|runtime)\b[^\n]{0,80}\b(?:will|would)\s+be\s+(?:inserted|appended|shown|added|displayed|pasted|executed)\b[^\n]*\n?|^[^\n]*\b(?:will|would)\s+be\s+executed\s+by\s+the\s+server\b[^\n]*\n?", "", raw or "")
         if not (raw or "").strip():
             raise RuntimeError("Empty model reply")
@@ -14520,7 +14584,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             trace_log.append(f"Verified {shown_res} Named Resource" + ("" if shown_res == 1 else "s") + (f", {miss} Not Found" if miss else ""))
         if re.search(r"\bbox(?:ed)?\s+(?:exactly\s+)?the\s+identity\s+as\s+stated|\bbox\s+exactly\s+the\s+(?:stated\s+)?identity", lowered_text):
             final = enforce_stated_identity(final, user_text)
-        if cache_key and cached is None and final and not is_false_refusal(final):
+        if cache_key and cached is None and final and not is_false_refusal(final) and not gate_failed:
             response_cache_set(cache_key, raw)
         stage_times["total"] = round(time.monotonic() - t_start, 2)
         print(f"[timing] conv={conv.id} " + " ".join(f"{k}={v}" for k, v in stage_times.items()), flush=True)
@@ -14924,6 +14988,13 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 if healed_draft != raw:
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
+        if code_payload and "```" in (raw or ""):
+            gate_needed, gate_reason = final_code_gate(raw, caption or fname)
+            if gate_needed:
+                fixed_gate = await asyncio.to_thread(run_patch_heal_pass, caption or fname, raw, gate_reason, False, False, MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID)
+                if fixed_gate and not final_code_gate(fixed_gate, caption or fname)[0]:
+                    raw = fixed_gate
+                    trace_log.append("Final Code Gate Repair")
 
         def _upload_tool_llm(msgs: List[dict]) -> str:
             return call_llm_with_failover(active_model, msgs, 0.1, min(get_max_tokens_for_plan(user_plan, is_coding=True), 2048), False, "low") or ""
