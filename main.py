@@ -13907,7 +13907,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 conv.updated_at = datetime.now(timezone.utc)
                 db.commit()
                 db.refresh(asst)
-                brand_label = served_brand("1.0", served_models)
+                brand_label = served_brand(version, served_models)
                 trace_log.append(brand_label + " · " + str(round(time.monotonic() - t_start, 2)) + "s")
                 return JSONResponse({
                     "reply": final, "title": conv.title, "model": brand_label,
