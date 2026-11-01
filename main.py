@@ -2133,9 +2133,11 @@ def _or12_pause(seconds: float) -> None:
 
 
 def _or12_allowed(model_id: str) -> bool:
-    """User-visible 1.2 accepts a :free id only. Laguna, GLM, and Groq names never answer that tier."""
+    """1.2 accepts :free ids, plus paid ids when ALLOW_PAID_12=1."""
     low = (model_id or "").strip().lower()
-    if not low.endswith(":free"):
+    if not low:
+        return False
+    if not low.endswith(":free") and os.getenv("ALLOW_PAID_12", "") != "1":
         return False
     return not any(token in low for token in _OR12_BLOCKED)
 
