@@ -2600,6 +2600,10 @@ def call_llm_with_failover(*args, **kwargs) -> str:
         if served is not None and _LLM_TL.model:
             served.append(_LLM_TL.model)
         return out
+    if PAID_CODING_MODEL and model == PAID_CODING_MODEL and "gpt-oss" not in model.lower():
+        out = call_openrouter(kwargs.get("messages", args[1] if len(args) > 1 else []), kwargs.get("temperature", args[2] if len(args) > 2 else 0.2), kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000), kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None), model=model)
+        if out:
+            _LLM_TL.model = "openrouter:" + model
     if USE_OPENROUTER.get() and "120b" in (model or "") and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False):
         msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
         temp = kwargs.get("temperature", args[2] if len(args) > 2 else 0.2)
@@ -13891,7 +13895,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             max_out = premium_12_max_tokens(max_out, complexity)
         temperature = get_temperature_for_task(user_plan, stem_mode, complexity)
         version = served_version(user_plan, model)
-        repair_model = MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID
+        repair_model = MODEL_FREE if (user_plan or "free").lower() == "free" else (active_model if PAID_CODING_MODEL and active_model == PAID_CODING_MODEL else MODEL_PAID)
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
