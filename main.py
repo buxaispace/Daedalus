@@ -2252,10 +2252,9 @@ def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
     deny does not. This function never sends either value.
     """
     free = (model_id or "").strip().lower().endswith(":free")
-    provider: Dict[str, Any] = {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
     if free:
-        return provider
-    return provider
+        return {"sort": "latency", "max_price": {"prompt": 0, "completion": 0}, "allow_fallbacks": False}
+    return {"sort": "latency"}
 
 
 def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model_id: str) -> Dict[str, Any]:
