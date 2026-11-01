@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Solar System Explorer</title>
+<style>
+  body{margin:0;overflow:hidden;background:#000;}
+  #gui{position:absolute;top:10px;left:10px;color:#fff;z-index:10;}
+  #timeSlider{width:200px;}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="gui">
+  <label for="timeSlider">Time Speed:</label>
+  <input id="timeSlider" type="range" min="1" max="2000" value="200">
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TextureLoader } from 'three';
+
+// ---------- Scene setup ----------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 1e9);
+camera.position.set(0, 5e6, 15e6);
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// ---------- Lighting ----------
+const sunLight = new THREE.PointLight(0xffffff, 1.5);
+sunLight.position.set(0,0,0);
+scene.add(sunLight);
+
+// ---------- Sun ----------
+const sunRadius = 696340; // km
+const sunGeom = new THREE.SphereGeometry(sunRadius, 32, 32);
+const sunMat = new THREE.MeshBasicMaterial({ color:0xffff00 });
+const sunMesh = new THREE.Mesh(sunGeom, sunMat);
+scene.add(sunMesh);
+
+// ---------- Planet data ----------
+const scale = 1e-5; // scale distances for visibility
+const planets = [
+  {name:'Mercury', radius:2439, distance:57910000, period:88, texture:'https://i.imgur.com/6yqkZ8a.jpg'},
+  {name:'Venus',   radius:6052, distance:108200000, period:225, texture:'https://i.imgur.com/4z6kKzF.jpg'},
+  {name:'Earth',   radius:6371, distance:149600000, period:365, texture:'https://i.imgur.com/9O4zv3l.jpg'},
+  {name:'Mars',    radius:3390, distance:227900000, period:687, texture:'https://i.imgur.com/5X7c8a9.jpg'},
+  {name:'Jupiter', radius:69911, distance:778500000, period:4333, texture:'https://i.imgur.com/7c8W4yL.jpg'},
+  {name:'Saturn',  radius:58232, distance:1434000000, period:10759, texture:'https://i.imgur.com/3Z8qH2g.jpg', ring:true},
+  {name:'Uranus',  radius:25362, distance:2871000000, period:30687, texture:'https://i.imgur.com/9m6XG4K.jpg', ring:true},
+  {name:'Neptune', radius:24622, distance:4495000000, period:60190, texture:'https://i.imgur.com/7y2kZ9P.jpg', ring:true}
+];
+
+const loader = new TextureLoader();
+const planetMeshes = [];
+
+// ---------- Create planets ----------
+planets.forEach(p=>{
+  const geom = new THREE.SphereGeometry(p.radius, 32, 32);
+  const mat = new THREE.MeshStandardMaterial({ map:loader.load(p.texture) });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.userData = { distance:p.distance*scale, period:p.period };
+  scene.add(mesh);
+  planetMeshes.push(mesh);
+
+  if(p.ring){
+    const ringGeom = new THREE.RingGeometry(p.radius*1.2, p.radius*2.5, 64);
+    const ringMat = new THREE.MeshBasicMaterial({ color:0xaaaaaa, side:THREE.DoubleSide, transparent:true, opacity:0.5 });
+    const ring = new THREE.Mesh(ringGeom, ringMat);
+    ring.rotation.x = Math.PI/2;
+    mesh.add(ring);
+  }
+});
+
+// ---------- Controls ----------
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// ---------- Time slider ----------
+const slider = document.getElementById('timeSlider');
+let timeScale = parseInt(slider.value);
+slider.addEventListener('input', e=>{ timeScale = parseInt(e.target.value); });
+
+// ---------- Animation ----------
+let elapsed = 0;
+function animate(){
+  requestAnimationFrame(animate);
+  const delta = timeScale * 0.01; // adjust speed
+  elapsed += delta;
+
+  planetMeshes.forEach((mesh,i)=>{
+    const p = planets[i];
+    const angle = (elapsed / p.period) * Math.PI * 2;
+    const x = Math.cos(angle) * mesh.userData.distance;
+    const z = Math.sin(angle) * mesh.userData.distance;
+    mesh.position.set(x,0,z);
+  });
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---------- Resize ----------
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
