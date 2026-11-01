@@ -2528,6 +2528,7 @@ window.previewHtmlArtifact = function(btn) {
     function applyStreamPartial(text) {
       text = stripToolJsonClient(text);
       if (!text) return;
+      { const fi = text.indexOf("```"); if (fi !== -1) text = text.slice(0, fi).trimEnd() + "\n\nWriting and checking the code…"; }
       let box = document.getElementById("stream-msg");
       const typing = document.getElementById("typing");
       if (!box) {
