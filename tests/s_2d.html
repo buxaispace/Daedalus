@@ -1,0 +1,1 @@
+<!DOCTYPE html><html><body style="margin:0;background:#111"><canvas id="c" width="600" height="400"></canvas><script>const c=document.getElementById('c'),g=c.getContext('2d');let t=0;function f(){g.fillStyle='#111';g.fillRect(0,0,600,400);g.fillStyle='#fff';g.beginPath();g.arc(300+100*Math.cos(t),200,12,0,7);g.fill();t+=0.05;requestAnimationFrame(f);}f();</script></body></html>
