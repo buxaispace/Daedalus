@@ -21,6 +21,13 @@ Legal notices are sent and received at that email address. We do not use a physi
 - **If you live in a country or region that sets a higher age for digital consent** (for example, some countries in the European Union, the European Economic Area, or the United Kingdom set it between 13 and 16), you may use the Service only if you meet that age or your parent or guardian has given consent.
 - By using the Service, you confirm that you meet these requirements.
 
+## 2A. Where the Service is offered
+
+- **Daedalus is offered only to users outside the European Union and the European Economic Area.** We do not market, direct, or make the Service available to people located in the EU or EEA.
+- By creating an account or using the Service, you confirm that you are not located in, and are not accessing the Service from, the EU or EEA.
+- If you are located in the EU or EEA, you may not use the Service. If we learn that an account is being used from the EU or EEA, we may suspend or close it.
+- You are responsible for complying with the laws that apply where you are. Using tools such as a VPN to hide your location does not make the Service offered to you, and any such use is at your own risk.
+
 ## 3. Your account
 
 - You must provide accurate information when you sign up and keep it up to date.
