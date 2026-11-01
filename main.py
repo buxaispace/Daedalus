@@ -312,6 +312,9 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # spend part of that budget before the visible answer, so it has to be large enough that the answer is not cut off.
 OPENROUTER_MODEL_12 = os.getenv("OPENROUTER_MODEL_12", "nvidia/nemotron-3-ultra-550b-a55b:free")
 OPENROUTER_MODEL_12_FALLBACK = os.getenv("OPENROUTER_MODEL_12_FALLBACK", "google/gemma-4-31b-it:free")
+# Optional 1.2 complexity routing (empty = off): MID for standard turns, HEAVY for hard turns or deep research.
+OPENROUTER_MODEL_12_MID = os.getenv("OPENROUTER_MODEL_12_MID", "").strip()
+OPENROUTER_MODEL_12_HEAVY = os.getenv("OPENROUTER_MODEL_12_HEAVY", "").strip()
 # Easy/search path. Groq 20B is used when GROQ_API_KEY is set; otherwise this free OpenRouter id.
 FAST_OPENROUTER_MODEL = (os.getenv("FAST_OPENROUTER_MODEL") or OPENROUTER_MODEL_12_FALLBACK).strip()
 # Optional stronger model for paid-plan coding tasks. Empty = off (use the plan's usual model).
@@ -346,6 +349,7 @@ HOLD_PRIMARY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("hold_prim
 # 1.1 answers only from Groq gpt-oss-120b. 1.2 answers only from the two free OpenRouter models above.
 # Neither tier may answer the user from gpt-oss-20b or from any other model.
 STRICT_TIER: "contextvars.ContextVar[str]" = contextvars.ContextVar("strict_tier", default="")
+OR12_ROUTE_MODEL: "contextvars.ContextVar[str]" = contextvars.ContextVar("or12_route_model", default="")
 STRICT_RAISE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("strict_raise", default=False)
 BUSY_MESSAGE = "Daedalus is busy right now, please try again in a minute."
 BUSY_STATUS = "busy, retrying…"
@@ -2145,7 +2149,7 @@ def _or12_allowed(model_id: str) -> bool:
 def openrouter_12_chain() -> List[str]:
     """Primary, then Gemma. No tertiary. Blocked or non-free ids are omitted rather than called."""
     seen: List[str] = []
-    for mid in (OPENROUTER_MODEL_12, OPENROUTER_MODEL_12_FALLBACK, OPENROUTER_12_TERTIARY):
+    for mid in (OR12_ROUTE_MODEL.get(), OPENROUTER_MODEL_12, OPENROUTER_MODEL_12_FALLBACK, OPENROUTER_12_TERTIARY):
         mid = (mid or "").strip()
         if mid and mid not in seen and _or12_allowed(mid):
             seen.append(mid)
@@ -13831,6 +13835,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         USE_OPENROUTER.set(version == "1.2")
         messages = build_messages_for_conversation(db, user, conv, complexity, version, desktop_flag)
         caps = run5.request_capabilities(db, user, conv, deep_research=_form_flag(deep_research))
+        _route = OPENROUTER_MODEL_12_HEAVY if (complexity == "hard" or caps.get("deep_research_on")) else (OPENROUTER_MODEL_12_MID if complexity == "standard" else "")
+        OR12_ROUTE_MODEL.set(_route if version == "1.2" else "")
         run5.apply_turn_context(messages, caps)
         turn_kind = run5.classify_turn(user_text)
         if _form_flag(deep_research) and not caps.get("deep_research"):
@@ -14882,6 +14888,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
         STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
+        OR12_ROUTE_MODEL.set(OPENROUTER_MODEL_12_HEAVY if version == "1.2" else "")
         if version in ("sol", "astra"):
             block = agent_tokens_block_reason(db, user)
             if block:
