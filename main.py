@@ -5915,6 +5915,8 @@ def html_static_lint(html_src: str, user_text: str = "") -> List[str]:
             continue
         if not any(spec == k or (k.endswith("/") and spec.startswith(k)) for k in keys):
             out.append(f"import '{spec}' has no matching importmap entry, so the module never loads: add it to the importmap in <head>.")
+    if re.search(r"examples/jsm/|three/addons/", src) and "three" not in keys:
+        out.append("A three.js addon (examples/jsm) imports 'three' but no importmap maps 'three', so the whole module fails and the page is blank: add an importmap in <head>.")
     gl = bool(re.search(r"WebGLRenderer|getContext\(\s*[\"'](?:2d|webgl2?)", src))
     if gl and not re.search(r"requestAnimationFrame|setAnimationLoop|\.render\(|setInterval", src):
         out.append("Nothing is ever drawn: add an animate() loop with requestAnimationFrame that calls renderer.render(scene, camera).")
@@ -5950,6 +5952,11 @@ def needs_self_audit(reply_text: str, is_coding: bool) -> Tuple[bool, str]:
     if lint:
         return True, "Preview lint: " + " ".join(lint)
     return False, ""
+
+
+def _gate_importmap(reply: str) -> str:
+    art = _extract_html_artifact(reply or "")
+    return _replace_html_artifact(reply, art, add_three_importmap(reply, art)) if art else reply
 
 
 def final_code_gate(reply_text: str, user_text: str = "") -> Tuple[bool, str]:
@@ -7823,15 +7830,17 @@ def add_three_importmap(reply: str, html_src: str) -> str:
     if not html_src or re.search(r"<script[^>]*type=[\"']importmap", html_src, re.I):
         return html_src
     code = html_src + "\n" + "\n".join(re.findall(r"```(?:js|javascript|mjs)\s*\n([\s\S]*?)```", reply or "", re.I))
-    if not re.search(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["']three(?:/addons/[^"']*|/examples/jsm/[^"']*)?["']""", code):
+    if not re.search(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](?:three(?:/addons/[^"']*|/examples/jsm/[^"']*)?|[^"']*/examples/jsm/[^"']*)["']""", code):
         return html_src
+    ver = re.search(r"three@(\d+\.\d+\.\d+)", code)
+    imap = THREE_IMPORTMAP.replace("three@" + THREE_PIN, "three@" + ver.group(1)) if ver else THREE_IMPORTMAP
     m = re.search(r"<head[^>]*>", html_src, re.I) or re.search(r"<html[^>]*>", html_src, re.I)
     first_module = re.search(r"<script[^>]*type=[\"']module", html_src, re.I)
     if m and (not first_module or m.end() < first_module.start()):
-        return html_src[:m.end()] + "\n" + THREE_IMPORTMAP + html_src[m.end():]
+        return html_src[:m.end()] + "\n" + imap + html_src[m.end():]
     if first_module:
-        return html_src[:first_module.start()] + THREE_IMPORTMAP + "\n" + html_src[first_module.start():]
-    return THREE_IMPORTMAP + "\n" + html_src
+        return html_src[:first_module.start()] + imap + "\n" + html_src[first_module.start():]
+    return imap + "\n" + html_src
 
 
 def inline_local_scripts(reply: str, html_src: str) -> Tuple[str, List[str]]:
@@ -14509,6 +14518,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         gate_failed = False
         if "```" in (raw or ""):
+            raw = _gate_importmap(raw)
             gate_needed, gate_reason = final_code_gate(raw, user_text)
             if gate_needed:
                 if cached is not None and cache_key:
@@ -14782,6 +14792,9 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
     if not is_owner(user) and not burst_allowed(f"fix:{user.id}"):
         return burst_response()
     code, err = (req.code or "")[:60000], (req.error or "")[:600]
+    mapped = add_three_importmap("", code)
+    if mapped != code:
+        return {"code": mapped}
     if not code.strip() or not err.strip():
         return JSONResponse({"error": "code and error are required"}, status_code=400)
     ok, charged = usage_charge(db, user, 1)
@@ -14989,6 +15002,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
         if code_payload and "```" in (raw or ""):
+            raw = _gate_importmap(raw)
             gate_needed, gate_reason = final_code_gate(raw, caption or fname)
             if gate_needed:
                 fixed_gate = await asyncio.to_thread(run_patch_heal_pass, caption or fname, raw, gate_reason, False, False, MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID)
