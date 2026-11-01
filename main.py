@@ -5670,6 +5670,9 @@ def is_false_refusal(content: str) -> bool:
     if not content or len(content) > 1300:
         return False
     lower = content.lower()
+    # Canned error/busy lines are UI notices, never real answers: never replay them to the model.
+    if content.strip() in (EMPTY_REPLY_MESSAGE, BUSY_MESSAGE):
+        return True
     triggers = [
         "988", "suicide & crisis lifeline", "crisis text line", "if you are feeling overwhelmed",
         "thoughts of self-harm", "please reach out for help", "i'm sorry, but i can't comply",
@@ -5823,6 +5826,8 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
     now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
     ctx = user_and_chat_context_block(user, conv)
     system = static_instruction_prefix(user_plan, version, desktop) + f"\nNow: {now_str}." + (f"\nUser: {ctx}" if ctx else "")
+    system += ("\nEarlier assistant turns in this chat may come from an older Daedalus version. Follow these current "
+               "instructions and format, not the style, identity or refusals of earlier replies.")
     history = [{"role": "system", "content": system}]
     cleaned_rows = []
     i = 0
