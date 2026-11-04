@@ -2547,6 +2547,7 @@ window.previewHtmlArtifact = function(btn) {
       chatEl.scrollTop = chatEl.scrollHeight;
     }
     function finishStream() {
+      stopStatusPoll();
       const box = document.getElementById("stream-msg");
       if (box) box.remove();
       hideTyping();
@@ -3016,6 +3017,7 @@ window.previewHtmlArtifact = function(btn) {
           if (gen !== statusPollGen || convId !== currentConvId) return;
           if (!r.ok) return;
           const d = await r.json();
+          if (gen !== statusPollGen || convId !== currentConvId) return;
           if (d && d.partial) applyStreamPartial(d.partial);
           if (d && d.steps && d.steps.length) renderAgentSteps(d.steps, d.status);
           if (d && d.status) setStatus(d.status);

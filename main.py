@@ -8562,8 +8562,21 @@ def extract_urls(text: str) -> List[str]:
     return re.findall(r'https?://[^\s<>"\')]+', text, flags=re.IGNORECASE)
 
 
-_LOOKUP_WORDS = re.compile(r"\b(?:search (?:the )?(?:web|online|internet)|search for|look\s?up|google|cite|sources?|citations?|references?|news|latest|recent(?:ly)?|today|tonight|this (?:week|month|year)|right now|current(?:ly)?|live|price|prices|stock|weather|forecast|score|released?|release date|announced?|20[12]\d|19\d\d|docs|documentation|paper|arxiv|study|studies|history|biography|who (?:is|was|won|invented|founded|discovered)|when (?:did|was|is|will)|where (?:is|was)|how (?:many|much) (?:people|money|did)|population|ceo|founder|company|mission|nasa|spacex|starship|nobel|election|president|pinn)\b", re.IGNORECASE)
+_LOOKUP_WORDS = re.compile(r"\b(?:search(?: up| for| (?:the )?(?:web|online|internet))?|look\s?up|google|cite|sources?|citations?|references?|news|latest|recent(?:ly)?|today|tonight|this (?:week|month|year)|right now|current(?:ly)? (?:price|status|version|ceo|president)|price|prices|stock price|weather|forecast|score|release date|announced?|20[2-9]\d|docs|documentation|arxiv|who (?:is the current|won)|how (?:many|much) (?:people|money)|ceo|election|president|nasa|spacex|starship)\b", re.IGNORECASE)
 _CASUAL_CHAT = re.compile(r"^\s*(?:hi|hey|hello|yo|sup|thanks?|thank you|ok(?:ay)?|cool|nice|lol|good (?:morning|night|evening)|how are you|what'?s up|tell me (?:a )?(?:joke|story|riddle)|write (?:a |me a )?(?:poem|story|haiku|joke|song)|can you help)\b", re.IGNORECASE)
+
+
+_NO_LOOKUP_TASK = re.compile(r"\b(?:code|coding|html|css|javascript|js|python|script|function|class|bug|debug|error|traceback|three\.?js|game|app|website|simulat\w*|program|build|write|make|create|explain|summari[sz]e|rewrite|translate|calculate|solve|prove|derive)\b", re.IGNORECASE)
+_EXPLICIT_LOOKUP = re.compile(r"\b(?:search|look\s?up|google|latest|news|today|right now|cite|sources?|docs|documentation)\b", re.IGNORECASE)
+_QUERY_FILLER = set("a an the and or but of to for in on at by with about from into is are was were be been am do does did can could would should will shall may might must i me my we our you your it its this that these those there here please tell show give find get let know want need like just really very some any what whats which who whom how why when where search look up lookup google web online internet browse hey hi hello so then also more most can't dont don't im i'm".split())
+
+
+def search_keywords(text: str, max_words: int = 8) -> str:
+    """A short keyword query from a chat message: filler words dropped, at most max_words words. Plain code, no model call."""
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9.+#'-]*", text or "")
+    keep = [w.strip(".'-") for w in words if w.lower().strip(".'-") not in _QUERY_FILLER and len(w.strip(".'-")) > 1]
+    q = " ".join(keep[:max_words])
+    return q if len(keep) >= 2 else re.sub(r"\s+", " ", text or "").strip()[:95]
 
 
 def needs_web_lookup(text: str) -> bool:
@@ -8571,7 +8584,11 @@ def needs_web_lookup(text: str) -> bool:
     t = (text or "").strip()
     if not t or _CASUAL_CHAT.match(t) and not re.search(r"\b(?:search|cite|sources?|news|latest)\b", t, re.IGNORECASE):
         return False
-    if _LOOKUP_WORDS.search(t) or extract_urls(t):
+    if extract_urls(t):
+        return True
+    if _NO_LOOKUP_TASK.search(t) and not _EXPLICIT_LOOKUP.search(t):
+        return False
+    if _LOOKUP_WORDS.search(t):
         return True
     # Factual questions about named things (two or more capitalized words not at the sentence start, e.g. "Grand Theft Auto")
     return bool(re.search(r"\b(?:who|what|when|where|which)\b", t, re.IGNORECASE)) and len(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-zA-Z]{2,}", t)) >= 2
@@ -9136,10 +9153,11 @@ def generate_smart_search_queries(messages: List[dict], user_text: str, user_pla
         if any(m_w in s.lower() for m_w in ["orbital velocity", "km/s", "altitude of", "vis-viva", "python script", "runge-kutta", "rk4", "fishing hook"]):
             continue
         s_clean = re.sub(r'\s+', ' ', re.sub(r'\[[^\]]*\]\s*:?', ' ', s)).strip()
-        if len(s_clean) > 5 and s_clean[:95] not in queries:
-            queries.append(s_clean[:95])
+        s_clean = search_keywords(s_clean)
+        if len(s_clean) > 5 and s_clean not in queries:
+            queries.append(s_clean)
     if not queries:
-        queries.append(re.sub(r'\s+', ' ', user_text).strip()[:95])
+        queries.append(search_keywords(user_text))
     return queries[:(3 if user_plan == "premium" else 2)]
 
 
@@ -13949,7 +13967,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             fast_msgs = list(messages)
             if turn_kind == "search":
                 try:
-                    hits = await run4.search_web(user_text, limit=5)
+                    hits = await run4.search_web(news_focus_query(user_text) if _query_is_news(user_text) else search_keywords(user_text), limit=5)
                 except Exception:
                     hits = []
                 cited_fast = [h for h in (hits or []) if h.get("url")]
@@ -14809,6 +14827,8 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
         version = "1.2"
     if (user_plan or "free").lower() == "free" or version == "1.0":
         active_model, tier = MODEL_FREE, ""
+    elif PAID_CODING_MODEL and _plan_tier(user_plan) in ("plus", "premium"):
+        active_model, tier = PAID_CODING_MODEL, ""
     elif version == "1.2":
         active_model, tier = MODEL_PAID, "1.2"
     else:
