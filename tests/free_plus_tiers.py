@@ -50,6 +50,9 @@ def main_check():
     check("preview fix charges usage", "usage_charge" in fix and "usage_refund" in fix)
     check("preview fix can stay on the free model", "MODEL_FREE" in fix and 'tier = MODEL_FREE, ""' in fix or "active_model, tier = MODEL_FREE, \"\"" in fix)
     check("preview fix strict-routes paid tiers", "STRICT_TIER.set" in fix)
+    check("preview fix persists repaired html", "save_repaired_assistant_html" in fix)
+    check("upload returns message_id", "message_id" in inspect.getsource(main.upload_file_or_image))
+    check("client persists preview repairs", "persistRepairedPreview" in page)
 
     upload = inspect.getsource(main.upload_file_or_image)
     check("plus uploads take the strict tier route", "STRICT_TIER.set" in upload and "answer_or_busy_retry" in upload)

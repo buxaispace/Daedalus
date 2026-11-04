@@ -160,6 +160,19 @@ def main_check():
         check("owner can read feedback", fb_data.status_code == 200 and any(row.get("rating") == "down" for row in (fb_data.json().get("feedback") or [])), str(fb_data.json())[:240])
         hidden = client.get("/admin/feedback/data", headers=host_headers)
         check("non-owner cannot read feedback", hidden.status_code == 404)
+        db = main.SessionLocal()
+        try:
+            row = db.query(main.Message).filter(main.Message.id == ai_id).one()
+            row.content = "Here is the explorer.\n\n```html\n<html><body>broken canvas</body></html>\n```\n"
+            db.commit()
+        finally:
+            db.close()
+        repaired = client.patch("/messages/%d" % ai_id, data={"content": "<html><body>fixed importmap</body></html>"}, headers=host_headers)
+        check("assistant html repair is saved", repaired.status_code == 200 and "fixed importmap" in (repaired.json().get("content") or "") and "broken canvas" not in (repaired.json().get("content") or ""), str(repaired.json())[:240])
+        hist_fix = client.get("/history", params={"conversation_id": conv_id}, headers=host_headers).json()
+        ai_reload = next(m["content"] for m in hist_fix["messages"] if m["role"] == "assistant")
+        check("reload shows the repaired preview", "fixed importmap" in ai_reload and "broken canvas" not in ai_reload)
+        check("html repair does not drop the user turn", any(m["role"] == "user" for m in hist_fix["messages"]))
         edited = client.patch("/messages/%d" % user_id, data={"content": "What is the ISS period now?"}, headers=host_headers)
         check("user message edited", edited.status_code == 200 and "now" in edited.json().get("content", ""))
         hist2 = client.get("/history", params={"conversation_id": conv_id}, headers=host_headers).json()

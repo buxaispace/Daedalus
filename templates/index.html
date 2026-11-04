@@ -1541,7 +1541,9 @@ window.previewHtmlArtifact = function(btn) {
       const canvasFix = '<script>window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll("canvas").forEach(function(c){if(!c.clientWidth||!c.clientHeight){c.style.display="block";c.style.width=c.width>300?c.width+"px":"100%";c.style.height=c.height>150?c.height+"px":"100%";window.dispatchEvent(new Event("resize"));}});},60);});<\/script>';
       const isGridApp = /game of life|conway|cellSize|CELL_SIZE|cell_size|\bgrid\[|\bcells\[|tileSize|TILE_SIZE|minesweeper|sudoku|tetris|snake/i.test(rawHtml);
       const isThree = /\bTHREE\b|three(?:\.module)?(?:\.min)?\.js|from\s+['"]three(?:\/[^'"]*)?['"]/.test(rawHtml);
+      const previewSrc = rawHtml;
       rawHtml = repairPreviewScripts(rawHtml);
+      if (rawHtml !== previewSrc) persistRepairedPreview(codeEl, rawHtml);
       const syntaxErr = previewSyntaxError(rawHtml);
       const scriptText = (rawHtml.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || []).join("\n");
       const fixedCanvas = !isGridApp && !isThree && !/\binner(?:Width|Height)\b|client(?:Width|Height)|offset(?:Width|Height)|getBoundingClientRect|ResizeObserver/.test(scriptText) &&
@@ -1684,6 +1686,23 @@ window.previewHtmlArtifact = function(btn) {
       }
       return lines.join("\n");
     }
+    function persistRepairedPreview(codeEl, html) {
+      if (!codeEl || !html) return;
+      if (codeEl.__persistedHtml === html) {
+        codeEl.__fixedHtml = html;
+        if (codeEl.textContent !== html) codeEl.textContent = html;
+        return;
+      }
+      codeEl.__fixedHtml = html;
+      codeEl.textContent = html;
+      codeEl.__persistedHtml = html;
+      const msg = codeEl.closest(".msg.ai");
+      const mid = msg && msg.dataset.mid;
+      if (!mid) return;
+      const f = new FormData();
+      f.append("content", html);
+      fetch("/messages/" + mid, { method: "PATCH", headers: authHeaders(), body: f }).catch(function () {});
+    }
     function repairPreviewScripts(html) {
       return html.replace(/(<script\b(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi, function(m, open, body, close) {
         let fixed = dedupeDestructuring(body.replace(/^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+)([^\n;]*)/gm, function(d, kw, list) {
@@ -1733,11 +1752,12 @@ window.previewHtmlArtifact = function(btn) {
       codeEl.__fixCount++; codeEl.__fixing = true;
       errBox.textContent = "Preview error: " + msg + "\nAsking Daedalus to fix it...";
       try {
-        const r = await fetch("/fix_preview", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify({ code: codeEl.textContent, error: msg }) });
+        const msgEl = codeEl.closest(".msg.ai");
+        const mid = msgEl && msgEl.dataset.mid ? Number(msgEl.dataset.mid) : undefined;
+        const r = await fetch("/fix_preview", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()), body: JSON.stringify({ code: codeEl.textContent, error: msg, message_id: mid }) });
         const j = await r.json();
         if (!r.ok || !j.code) throw new Error(j.error || "no fix returned");
-        codeEl.__fixedHtml = j.code;
-        codeEl.textContent = j.code;
+        persistRepairedPreview(codeEl, j.code);
         const btn = codeEl.closest(".code-block-wrap") && codeEl.closest(".code-block-wrap").querySelector("button");
         window.previewHtmlArtifact(btn || codeEl);
         const eb = document.getElementById("artifact-error");
@@ -3242,7 +3262,7 @@ window.previewHtmlArtifact = function(btn) {
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
         else if (data.error) addMessage("system", friendlyError(typeof data.error === "string" ? data.error : ""));
         else if (!String(data.reply || "").trim()) addMessage("system", "The server couldn't read that file. Please try again.");
-        else addMessage("ai", data.reply, data.trace, true, "", { model: data.model });
+        else addMessage("ai", data.reply, data.trace, true, "", { id: data.message_id, model: data.model });
         refreshConversations();
       } catch (err) {
         finishStream();
@@ -4087,7 +4107,7 @@ window.previewHtmlArtifact = function(btn) {
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
             else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
-            else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true, "", { model: data.model }); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
+            else if (convId === currentConvId) { addMessage("ai", data.reply, data.trace, true, "", { id: data.message_id, model: data.model }); if (data.mcp_confirm) window.renderMcpConfirm(data.mcp_confirm, convId); }
           } catch (e) { hideTyping(); addMessage("system", "Network error: " + e.message); }
           setGeneratingState(false);
         }

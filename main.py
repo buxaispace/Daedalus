@@ -765,7 +765,9 @@ BASE_SYSTEM_PROMPT = (
     "Exact names: github_list_repos, github_list_issues, github_list_files, github_list_prs, github_get_file, "
     "github_create_repo, github_commit_file, github_create_pr, github_create_issue, github_comment_issue, run_python, run_javascript. "
     "Never invent names such as hf_fs.\n"
-    "6. When a system note lists connected apps or live web search, use those tools and results. Never claim you cannot access a connected app or cannot search the web."
+    "6. When a system note lists connected apps or live web search, use those tools and results. Never claim you cannot access a connected app or cannot search the web.\n"
+    "7. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; "
+    "do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize. State well-established facts plainly and answer direct factual questions."
 )
 
 DESKTOP_CAPABILITY_NOTE = (
@@ -4473,14 +4475,28 @@ def coding_model_for_task(plan: str, requested_model: Optional[str], complexity:
 
 
 def call_fast_llm(messages: List[dict], max_tokens: int = 500) -> str:
-    """Easy/search replies: Groq 20B when GROQ_API_KEY is set, else a free OpenRouter model. Never Nemotron Ultra."""
+    """Easy/search replies: Groq 20B when GROQ_API_KEY is set, else a free OpenRouter model. Never Nemotron Ultra.
+
+    If Groq is configured but errors, rate-limits, or returns empty text, fall back to FAST_OPENROUTER_MODEL
+    through call_openrouter (free-model $0 cap and provider settings unchanged).
+    """
     saved_tier = STRICT_TIER.set("")
     saved_or = USE_OPENROUTER.set(False)
     try:
         if API_KEY:
-            return call_llm_with_failover(MODEL_FREE, messages, 0.6, max_tokens, False, "low") or ""
+            groq_out = ""
+            try:
+                groq_out = (call_llm_with_failover(MODEL_FREE, messages, 0.6, max_tokens, False, "low") or "").strip()
+            except Exception:
+                groq_out = ""
+            if groq_out:
+                return groq_out
+            print("[fast] Groq failed or empty; falling back to OpenRouter", flush=True)
         mid = FAST_OPENROUTER_MODEL or OPENROUTER_MODEL_12_FALLBACK
-        return call_openrouter(messages, 0.6, max_tokens, "low", model=mid) or ""
+        try:
+            return call_openrouter(messages, 0.6, max_tokens, "low", model=mid) or ""
+        except Exception:
+            return ""
     finally:
         STRICT_TIER.reset(saved_tier)
         USE_OPENROUTER.reset(saved_or)
@@ -7864,6 +7880,19 @@ def inline_local_scripts(reply: str, html_src: str) -> Tuple[str, List[str]]:
 
 def _replace_html_artifact(reply: str, old_html: str, new_html: str) -> str:
     return reply.replace(old_html, new_html, 1) if old_html in reply else reply
+
+
+def apply_repaired_html_to_reply(reply: str, new_html: str) -> str:
+    """Put the repaired HTML file into the stored assistant reply, keeping the surrounding prose."""
+    html = (new_html or "").strip()
+    if not html:
+        return reply or ""
+    art = _extract_html_artifact(reply or "")
+    if art:
+        return _replace_html_artifact(reply, art, html)
+    if re.search(r"<(?:html|body|script|canvas|svg)\b", html, re.I):
+        return ((reply or "").rstrip() + "\n\n```html\n" + html + "\n```").lstrip()
+    return reply or ""
 
 
 # Test hook: when DAEDALUS_RENDER_TEST_INJECT=1 (never set in production), POST /dev/inject-render lets a local test
@@ -13527,17 +13556,49 @@ async def export_conversation_pdf(conversation_id: int, user: User = Depends(get
     return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_export_filename(conv.title, ".pdf")}"'})
 
 
+def save_repaired_assistant_html(db: Session, user: User, message_id: Optional[int], new_html: str) -> Optional[str]:
+    """Write a repaired HTML artifact into the stored assistant message so a reload shows the fixed preview."""
+    if not message_id or not (new_html or "").strip():
+        return None
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return None
+    row = db.query(Message).filter(Message.id == mid).first()
+    if not row or row.role != "assistant":
+        return None
+    try:
+        conv = get_user_conversation(db, user, row.conversation_id)
+    except HTTPException:
+        return None
+    updated = apply_repaired_html_to_reply(row.content or "", new_html)
+    if updated == (row.content or ""):
+        return row.content
+    row.content = updated
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return row.content
+
+
 @app.patch("/messages/{message_id}")
 async def edit_message(message_id: int, content: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = db.query(Message).filter(Message.id == message_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     conv = get_user_conversation(db, user, row.conversation_id)
-    if row.role != "user":
-        return JSONResponse({"error": "Only your messages can be edited."}, status_code=400)
     text = (content or "").strip()
     if not text:
         return JSONResponse({"error": "Empty message"}, status_code=400)
+    if row.role == "assistant":
+        if re.search(r"<(?:html|body|script|canvas|svg)\b", text, re.I):
+            row.content = apply_repaired_html_to_reply(row.content or "", text)
+        else:
+            row.content = text
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return JSONResponse({"id": row.id, "content": row.content})
+    if row.role != "user":
+        return JSONResponse({"error": "Only your messages can be edited."}, status_code=400)
     hidden = ""
     raw = row.content or ""
     if "<!--DAEDALUS_CTX_START-->" in raw:
@@ -14804,6 +14865,7 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
 class PreviewFixRequest(BaseModel):
     code: str
     error: str
+    message_id: Optional[int] = None
 
 
 @app.post("/fix_preview")
@@ -14815,6 +14877,7 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
     code, err = (req.code or "")[:60000], (req.error or "")[:600]
     mapped = add_three_importmap("", code)
     if mapped != code:
+        save_repaired_assistant_html(db, user, req.message_id, mapped)
         return {"code": mapped}
     if not code.strip() or not err.strip():
         return JSONResponse({"error": "code and error are required"}, status_code=400)
@@ -14854,6 +14917,7 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
             usage_refund(db, user, charged)
             return JSONResponse({"error": "The preview couldn't be repaired. Please try again."}, status_code=502)
         charged = charge_preview_extra(db, user, subscription_plan(user), "```html\n" + fixed + "\n```", charged)
+        save_repaired_assistant_html(db, user, req.message_id, fixed)
         return {"code": fixed}
     finally:
         STRICT_TIER.reset(tier_token)
@@ -15059,9 +15123,10 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
 
         charged = charge_preview_extra(db, user, user_plan, final, charged)
         await maybe_apply_generated_title(db, conv, caption or f"File: {fname}", final)
-        db.add(Message(conversation_id=conv.id, role="assistant", content=final))
-        conv.updated_at = datetime.now(timezone.utc); db.commit()
-        return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log})
+        asst = Message(conversation_id=conv.id, role="assistant", content=final)
+        db.add(asst)
+        conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
+        return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "message_id": asst.id})
     except UploadReadError as e:
         usage_refund(db, user, charged)
         print(f"[upload] {e.kind}: {_cap(e, 200)}", flush=True)
@@ -15419,7 +15484,9 @@ AGENT_SYSTEM_PROMPT = (
     "click or double_click or right_click with x,y, drag, scroll, type_text) use screenshot pixels, and only after a screenshot. "
     "Call done when the task is finished. Purchases, sends and deletes are confirmed by the app before they run. "
     "Refuse requests to break into accounts, steal credentials, write malware, or hide what you are doing. "
-    "Do not invent element ids. If a tool result says the user denied it, do not retry that action."
+    "Do not invent element ids. If a tool result says the user denied it, do not retry that action. "
+    "Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; "
+    "do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize."
 )
 
 _AGENT_BLOCK = re.compile(
