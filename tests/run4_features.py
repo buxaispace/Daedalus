@@ -114,6 +114,7 @@ def main_check():
         note = main.live_capabilities_note([], web=True)
         check("prompt says it can search via duckduckgo", "duckduckgo" in note.lower() and "never say you cannot browse the web" in note.lower())
         check("base prompt forbids claiming no web search", "cannot search the web" in main.BASE_SYSTEM_PROMPT.lower())
+        check("dev coding prompt stays politically neutral", "partisan" in run4.format_dev_task_prompt("fix the login bug").lower())
         web_q = "Cite sources for the latest SpaceX news."
         check(
             "standard route uses web tools with duckduckgo-only config",

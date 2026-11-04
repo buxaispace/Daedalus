@@ -42,4 +42,5 @@ guard = chat[chat.rindex("\n", 0, chat.rindex("gate_needed, gate_reason", 0, g))
 assert "user_plan" not in guard and "cached is None" not in guard and "sol" not in guard, guard
 assert "and not gate_failed" in chat
 assert '_form_flag(regenerate) or str(edit_message_id or "").strip()' in chat
+assert "save_repaired_assistant_html" in SRC[SRC.index("async def fix_preview"):SRC.index("@app.post(\"/upload\")")]
 print("gate placement, cache and regenerate guards OK")

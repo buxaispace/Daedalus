@@ -737,6 +737,7 @@ def format_dev_task_prompt(prompt: str, ctx: Optional[Dict[str, Any]] = None) ->
         text,
         "",
         "Open a pull request. Do not merge. Do not push to the default branch.",
+        "Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize.",
     ]
     if goal and goal != text:
         bits.append("Shared Dev goal for this repo: " + goal[:500])
@@ -1183,7 +1184,7 @@ async def fire_routine(db, row) -> str:
             raw = await asyncio.to_thread(
                 _MAIN.call_llm_with_failover,
                 _MAIN.MODEL_FREE,
-                [{"role": "system", "content": "You are Daedalus running a scheduled user routine. Answer the prompt directly and briefly."},
+                [{"role": "system", "content": "You are Daedalus running a scheduled user routine. Answer the prompt directly and briefly. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take partisan sides or endorse candidates or parties."},
                  {"role": "user", "content": row.prompt[:4000]}],
                 0.2, 800, False, "low",
             )

@@ -78,6 +78,60 @@ def test_ladder():
         main.STRICT_RAISE.set(False)
 
     test_openrouter_429_order()
+    test_fast_llm_fallback()
+    test_repaired_html_persist()
+
+
+def test_fast_llm_fallback():
+    """Groq errors, rate limits, and empty text fall through to FAST_OPENROUTER_MODEL."""
+    saved_key = main.API_KEY
+    saved_failover = main.call_llm_with_failover
+    saved_or = main.call_openrouter
+    calls = {"or": []}
+
+    def fake_or(_msgs, _temp, _mt, _eff, model=None, **_k):
+        calls["or"].append(model)
+        return "from-openrouter"
+
+    mid = main.FAST_OPENROUTER_MODEL or main.OPENROUTER_MODEL_12_FALLBACK
+    main.call_openrouter = fake_or
+    main.API_KEY = "gsk-test"
+    try:
+        def boom(*_a, **_k):
+            raise RuntimeError("Error code: 429 - rate limit")
+
+        main.call_llm_with_failover = boom
+        out = main.call_fast_llm([{"role": "user", "content": "hi"}])
+        check("groq error falls back to openrouter", out == "from-openrouter" and calls["or"] == [mid])
+        calls["or"].clear()
+
+        main.call_llm_with_failover = lambda *_a, **_k: ""
+        out = main.call_fast_llm([{"role": "user", "content": "hi"}])
+        check("groq empty falls back to openrouter", out == "from-openrouter" and calls["or"] == [mid])
+        calls["or"].clear()
+
+        main.call_llm_with_failover = lambda *_a, **_k: "from-groq"
+        out = main.call_fast_llm([{"role": "user", "content": "hi"}])
+        check("groq success skips openrouter", out == "from-groq" and calls["or"] == [])
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), encoding="utf-8").read()
+        fast = src[src.index("def call_fast_llm"):src.index("def get_reasoning_effort_for_task")]
+        check("fast path logs one fallback line", "[fast] Groq failed or empty; falling back to OpenRouter" in fast)
+        check("fast path uses call_openrouter helper", "call_openrouter(" in fast and "FAST_OPENROUTER_MODEL" in fast)
+    finally:
+        main.API_KEY = saved_key
+        main.call_llm_with_failover = saved_failover
+        main.call_openrouter = saved_or
+
+
+def test_repaired_html_persist():
+    reply = "Here is the explorer.\n\n```html\n<html><body>broken</body></html>\n```\nThanks."
+    fixed = main.apply_repaired_html_to_reply(reply, "<html><body>fixed importmap</body></html>")
+    check("repaired html replaces the stored artifact", "fixed importmap" in fixed and "broken" not in fixed)
+    check("repaired html keeps surrounding prose", "Here is the explorer" in fixed and "Thanks." in fixed)
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), encoding="utf-8").read()
+    check("fix_preview writes the repaired file", "save_repaired_assistant_html" in src[src.index("async def fix_preview"):src.index("@app.post(\"/upload\")")])
+    page = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "index.html"), encoding="utf-8").read()
+    check("client persist uses PATCH /messages", "function persistRepairedPreview" in page and 'fetch("/messages/" + mid' in page and "method: \"PATCH\"" in page)
 
 
 class _Resp:
@@ -162,6 +216,10 @@ def test_live():
         main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), main.everyday_route(web_q)["everyday"], False, False) is True,
     )
     check("connected-app prompt exists", "connected app" in main.BASE_SYSTEM_PROMPT.lower() and "search the web" in main.WEB_CAPABILITY_NOTE.lower())
+    neut = main.BASE_SYSTEM_PROMPT.lower()
+    check("political neutrality in base prompt", "partisan" in neut and "loaded labels" in neut and "moralize" in neut and "well-established facts" in neut)
+    check("political neutrality is in every cached prefix", "partisan" in main.static_instruction_prefix("free", "1.0", False).lower() and "partisan" in main.static_instruction_prefix("premium", "1.2", True).lower())
+    check("political neutrality in agent prompt", "partisan" in main.AGENT_SYSTEM_PROMPT.lower() and "loaded labels" in main.AGENT_SYSTEM_PROMPT.lower())
     now = 1_800_000_000.0
     check("fresh headline passes", main.news_item_fresh(now - 3600, "latest news today", now=now))
     check("old headline fails a today question", not main.news_item_fresh(now - 10 * 86400, "latest news today", now=now))
