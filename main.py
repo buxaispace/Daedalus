@@ -137,6 +137,12 @@ async def _build_header(request, call_next):
             pass
         headers = {k: v for k, v in resp.headers.items() if k.lower() != "content-length"}
         return Response(content=body, status_code=resp.status_code, headers=headers, media_type="application/json")
+    acao = resp.headers.get("access-control-allow-origin")
+    cred = (resp.headers.get("access-control-allow-credentials") or "").lower() == "true"
+    if acao == "*" and (cred or request.headers.get("authorization") or request.headers.get("cookie")):
+        del resp.headers["access-control-allow-origin"]
+        if "access-control-allow-credentials" in resp.headers:
+            del resp.headers["access-control-allow-credentials"]
     return resp
 templates = Jinja2Templates(directory="templates")
 os.makedirs("static", exist_ok=True)
@@ -208,6 +214,7 @@ def _load_secret_key() -> str:
 
 
 SECRET_KEY = _load_secret_key()
+API_KEY_PREFIX = "dk_"
 APP_URL = os.getenv("APP_URL", "").rstrip("/")
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 FROM_EMAIL = os.getenv("FROM_EMAIL", "onboarding@resend.dev")
@@ -3892,6 +3899,20 @@ class MessageFeedback(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class UserApiKey(Base):
+    """Personal API keys. The plaintext is shown once at creation; only a peppered sha256 hash is stored."""
+    __tablename__ = "user_api_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String(80), nullable=False, default="API key")
+    key_hash = Column(String(64), unique=True, index=True, nullable=False)
+    key_prefix = Column(String(16), nullable=False)
+    last4 = Column(String(4), nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 run4.register_models(Base)
 run4.bind_app(app, sys.modules[__name__])
 run5.bind_app(app, sys.modules[__name__])
@@ -3913,6 +3934,8 @@ FREE_DAILY_LIMIT = _env_int("FREE_DAILY_LIMIT", 25)
 PLUS_WEEKLY_LIMIT = _env_int("PLUS_WEEKLY_LIMIT", 400)
 PLUS_HEAVY_COST = _env_int("PLUS_HEAVY_COST", 2)
 BURST_PER_MINUTE = _env_int("BURST_PER_MINUTE", 20)
+API_KEY_CAP = _env_int("API_KEY_CAP", 5)
+API_KEY_PER_MINUTE = _env_int("API_KEY_PER_MINUTE", 20)
 USAGE_TZ_NAME = "America/New_York"
 
 OWNER_EMAILS = {e.strip().lower() for e in os.getenv("OWNER_EMAILS", "buxsoftware@gmail.com").split(",") if e.strip()}
@@ -4279,6 +4302,8 @@ def on_startup():
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_referral_code ON users (referral_code)",
                 "CREATE INDEX IF NOT EXISTS ix_users_referred_by_id ON users (referred_by_id)",
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_shares_token ON chat_shares (token)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_api_keys_key_hash ON user_api_keys (key_hash)",
+                "CREATE INDEX IF NOT EXISTS ix_user_api_keys_user_id ON user_api_keys (user_id)",
             ):
                 try:
                     conn.execute(text(stmt))
@@ -4374,6 +4399,84 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
 def require_verified(user: User) -> None:
     if not user.email_verified:
         raise HTTPException(status_code=403, detail="Please verify your email first")
+
+
+def api_key_pepper() -> str:
+    return (os.getenv("API_KEY_PEPPER", "") or SECRET_KEY or "").strip() or "daedalus-api-key"
+
+
+def hash_api_key(raw: str) -> str:
+    """Peppered sha256. The pepper is API_KEY_PEPPER, or SECRET_KEY if that env var is unset."""
+    return hashlib.sha256((api_key_pepper() + "|api|" + (raw or "")).encode()).hexdigest()
+
+
+def mint_personal_api_key() -> str:
+    return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def api_key_public(row: "UserApiKey") -> dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "prefix": row.key_prefix,
+        "last4": row.last4,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+    }
+
+
+def active_api_keys_query(db: Session, user_id: int):
+    return db.query(UserApiKey).filter(UserApiKey.user_id == user_id, UserApiKey.revoked_at.is_(None))
+
+
+def create_personal_api_key(db: Session, user: User, name: str) -> Tuple["UserApiKey", str]:
+    label = (name or "").strip()[:80] or "API key"
+    if active_api_keys_query(db, user.id).count() >= API_KEY_CAP:
+        raise ValueError(f"You can have at most {API_KEY_CAP} API keys. Revoke one to create another.")
+    for _ in range(8):
+        raw = mint_personal_api_key()
+        digest = hash_api_key(raw)
+        if db.query(UserApiKey.id).filter(UserApiKey.key_hash == digest).first():
+            continue
+        row = UserApiKey(user_id=user.id, name=label, key_hash=digest, key_prefix=raw[:10], last4=raw[-4:])
+        db.add(row)
+        try:
+            db.commit()
+            db.refresh(row)
+            return row, raw
+        except Exception:
+            db.rollback()
+    raise ValueError("Could not create an API key. Please try again.")
+
+
+def revoke_personal_api_key(db: Session, user: User, key_id: int) -> bool:
+    row = db.query(UserApiKey).filter(UserApiKey.id == key_id, UserApiKey.user_id == user.id, UserApiKey.revoked_at.is_(None)).first()
+    if not row:
+        return False
+    row.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+    return True
+
+
+def authenticate_personal_api_key(credentials: Optional[HTTPAuthorizationCredentials], db: Session) -> Tuple["User", "UserApiKey"]:
+    raw = ((credentials.credentials if credentials else "") or "").strip()
+    if not raw.startswith(API_KEY_PREFIX) or len(raw) < 12:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    row = db.query(UserApiKey).filter(UserApiKey.key_hash == hash_api_key(raw)).first()
+    if not row or row.revoked_at is not None:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    user = db.query(User).filter(User.id == row.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    if getattr(user, "banned", False):
+        raise HTTPException(status_code=403, detail="This account is closed.")
+    check_and_enforce_plan_expiration(db, user)
+    row.last_used_at = datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+    return user, row
 
 
 PLAN_MODEL_ACCESS = {
@@ -5690,6 +5793,24 @@ def visible_reply(text: str, allow_identity_intro: bool = False) -> str:
     """User-visible reply. A reply that was only planning or tool text becomes a short readable line."""
     final = sanitize_response(text, allow_identity_intro=allow_identity_intro)
     return final if (final or "").strip() else EMPTY_REPLY_MESSAGE
+
+
+def strip_api_status_text(reply: str) -> str:
+    """Drop leftover chat-status labels so a personal-API reply is only the answer."""
+    text = (reply or "").strip()
+    labels = (THINKING_STATUS, BUSY_STATUS, STILL_WORKING_STATUS, "Thinking...", "Searching…", "Searching...")
+    changed = True
+    while changed and text:
+        changed = False
+        for label in labels:
+            if text.startswith(label):
+                text = text[len(label):].lstrip(" \n-:•")
+                changed = True
+            if text.endswith(label):
+                text = text[:-len(label)].rstrip(" \n-:•")
+                changed = True
+    text = re.sub(r"^(?:Thinking|Searching|Reading|Analyzing|Busy)[….]*\s*", "", text, flags=re.I)
+    return text.strip()
 
 
 def is_false_refusal(content: str) -> bool:
@@ -13272,6 +13393,38 @@ async def me(user: User = Depends(get_current_user), db: Session = Depends(get_d
     return JSONResponse(data)
 
 
+@app.get("/me/api-keys")
+async def list_personal_api_keys(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    rows = active_api_keys_query(db, user.id).order_by(UserApiKey.id.desc()).all()
+    return JSONResponse({"keys": [api_key_public(r) for r in rows], "cap": API_KEY_CAP})
+
+
+@app.post("/me/api-keys")
+async def create_personal_api_key_route(name: str = Form(""), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    try:
+        row, raw = create_personal_api_key(db, user, name)
+    except ValueError as e:
+        return JSONResponse({"error": str(e), "cap": API_KEY_CAP}, status_code=400)
+    print(f"[api-key] created prefix={row.key_prefix} user_id={user.id}", flush=True)
+    body = api_key_public(row)
+    body["key"] = raw
+    return JSONResponse(body)
+
+
+@app.delete("/me/api-keys/{key_id}")
+async def revoke_personal_api_key_route(key_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = db.query(UserApiKey).filter(UserApiKey.id == key_id, UserApiKey.user_id == user.id).first()
+    prefix = row.key_prefix if row else None
+    if not revoke_personal_api_key(db, user, key_id):
+        raise HTTPException(status_code=404, detail="Not found")
+    if prefix:
+        print(f"[api-key] revoked prefix={prefix} user_id={user.id}", flush=True)
+    return JSONResponse({"ok": True})
+
+
 @app.get("/usage")
 async def usage(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return JSONResponse(usage_status(db, user))
@@ -14862,6 +15015,64 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
     return None
 
 
+def decode_data_image(raw: str) -> Tuple[bytes, str, str]:
+    """Parse a data:image/...;base64 URL into bytes, mime, and a filename for the existing upload path."""
+    s = (raw or "").strip()
+    m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", s, re.S | re.I)
+    if not m:
+        raise ValueError("image must be a data:image/...;base64 URL")
+    mime = m.group(1).lower()
+    try:
+        data = base64.b64decode(m.group(2), validate=False)
+    except Exception:
+        raise ValueError("invalid image data")
+    if not data:
+        raise ValueError("invalid image data")
+    if len(data) > MAX_FILE_SIZE:
+        raise ValueError("image too large")
+    subtype = mime.split("/", 1)[-1].split("+", 1)[0].lower()
+    if subtype == "jpeg":
+        subtype = "jpg"
+    ext = "." + subtype
+    allowed = IMAGE_EXTENSIONS | {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+    if ext not in allowed and mime not in ("image/jpeg", "image/jpg"):
+        raise ValueError("unsupported image type")
+    if ext not in IMAGE_EXTENSIONS:
+        ext = ".jpg"
+    return data, mime, "upload" + ext
+
+
+def upload_file_from_bytes(data: bytes, filename: str, mime: str) -> UploadFile:
+    from starlette.datastructures import Headers
+    return UploadFile(file=io.BytesIO(data), size=len(data), filename=filename, headers=Headers({"content-type": mime}))
+
+
+def _response_json(resp) -> dict:
+    try:
+        parsed = json.loads(getattr(resp, "body", b"") or b"")
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def api_chat_payload(resp, conversation_id: int) -> JSONResponse:
+    payload = _response_json(resp)
+    status = int(getattr(resp, "status_code", 200) or 200)
+    if status >= 400:
+        return JSONResponse(payload if payload else {"error": "Request failed"}, status_code=status)
+    reply = strip_api_status_text(str(payload.get("reply") or ""))
+    if not reply:
+        reply = EMPTY_REPLY_MESSAGE
+    return JSONResponse({"reply": reply, "conversation_id": conversation_id, "model": payload.get("model") or ""})
+
+
+class ApiChatBody(BaseModel):
+    message: str = ""
+    image: Optional[str] = None
+    conversation_id: Optional[int] = None
+    model: Optional[str] = None
+
+
 class PreviewFixRequest(BaseModel):
     code: str
     error: str
@@ -15147,6 +15358,42 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         log_user_facing_error("/upload", "server", normalize_model_slug(model))
         usage_refund(db, user, charged)
         return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(file.filename or "", file.content_type or "", b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
+
+
+@app.post("/api/v1/chat")
+async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
+    """Bearer personal API key. Same chat/upload pipeline as the signed-in app, JSON in and JSON out."""
+    user, key_row = authenticate_personal_api_key(credentials, db)
+    require_verified(user)
+    print(f"[api-v1] prefix={key_row.key_prefix} user_id={user.id}", flush=True)
+    if not is_owner(user) and not burst_allowed(f"ak:{key_row.id}", API_KEY_PER_MINUTE):
+        return burst_response()
+    message = (body.message or "").strip()
+    image = (body.image or "").strip()
+    if not message and not image:
+        return JSONResponse({"error": "Empty message"}, status_code=400)
+    if body.conversation_id:
+        conv = get_user_conversation(db, user, body.conversation_id)
+        conv_id = conv.id
+    else:
+        created = await create_conversation(temporary=None, folder=None, user=user, db=db)
+        conv_id = int(_response_json(created).get("id") or 0)
+        if not conv_id:
+            return JSONResponse({"error": "Could not start a chat."}, status_code=500)
+    if image:
+        try:
+            data, mime, fname = decode_data_image(image)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        upload = upload_file_from_bytes(data, fname, mime)
+        resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+        return api_chat_payload(resp, conv_id)
+    resp = await chat(
+        message=message, conversation_id=conv_id, model=body.model,
+        mcp_decision=None, desktop_app=None, regenerate=None, edit_message_id=None, deep_research=None,
+        user=user, db=db,
+    )
+    return api_chat_payload(resp, conv_id)
 
 
 @app.post("/reset")

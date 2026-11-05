@@ -708,7 +708,7 @@
     .provider-row, .routine-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 8px 0; background: #111116; }
     .provider-row h3, .routine-row h3 { font-size: 0.92rem; margin: 0 0 4px; }
     .provider-row p, .routine-row p { font-size: 0.78rem; color: #9a9aa4; margin: 0 0 8px; line-height: 1.45; }
-    .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
+    .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt, #api-key-name { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
     .provider-row .off { color: #a1a1aa; font-size: 0.78rem; }
     .dev-confirm { margin-top: 12px; border: 1px solid rgba(251,191,36,0.35); background: rgba(251,191,36,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
     /* Original chat chrome with spaced header and a username dropdown. */
@@ -770,7 +770,7 @@
     .account-menu button:hover, .account-menu a:hover { background: rgba(255,255,255,0.06); }
     .account-menu #logout-btn, .account-menu #plans-btn, .account-menu #dev-btn,
     .account-menu #routines-btn, .account-menu #admin-link, .account-menu #reset-btn, .account-menu #memory-btn,
-    .account-menu #invite-open, .account-menu #temp-chat-btn, .account-menu #share-chat-btn {
+    .account-menu #settings-btn, .account-menu #invite-open, .account-menu #temp-chat-btn, .account-menu #share-chat-btn {
       display: block; width: 100%; max-width: none; height: auto; min-height: 0; background: transparent;
       border: none; border-radius: 7px; padding: 8px 10px; color: #ececf1; font-size: 0.82rem; font-weight: 500;
     }
@@ -806,8 +806,8 @@
     .msg-actions button:hover { background: rgba(255,255,255,0.06); color: #f4f4f6; }
     .msg-actions button.on { color: #f4f4f6; border-color: rgba(255,255,255,0.28); }
     @media (hover: none) { .msg-actions { opacity: 0.9; } .conv-item .more { opacity: 1; } }
-    #memory-modal, #invite-modal, #routines-modal, #dev-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
-    #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open { display: flex; }
+    #memory-modal, #invite-modal, #routines-modal, #dev-modal, #settings-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
+    #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open, #settings-modal.open { display: flex; }
     .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
     .sheet-card h2 { font-size: 1.1rem; font-weight: 650; }
     .sheet-card p { color: #9a9aa4; font-size: 0.86rem; line-height: 1.55; margin: 8px 0 14px; }
@@ -976,6 +976,12 @@
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium’s first month is $4.50, then $8. Dev’s first month is $7.50, then $15. Those first-month prices are once per account and once per Cash App handle.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>The desktop app is not publicly released. Computer use is not included with Free, Plus, or Premium.</p></details>
+          <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Example:</p>
+            <p style="font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#c9c9d3;background:#0c0c10;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 12px;overflow-x:auto;white-space:pre;margin:8px 0 0">curl https://astrovect.online/api/v1/chat \
+  -H "Authorization: Bearer dk_your_key" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Hello Daedalus"}'</p>
+            <p>Optional JSON fields: <code>conversation_id</code>, <code>model</code>, and <code>image</code> as a <code>data:image/...</code> base64 URL. The response is <code>{"reply","conversation_id","model"}</code>.</p></details>
         </div>
       </div>
     </section>
@@ -1070,6 +1076,7 @@
                   <button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary chat</button>
                   <button type="button" id="share-chat-btn" title="Copy a read-only share link">Share chat</button>
                   <button type="button" id="memory-btn">Memory</button>
+                  <button type="button" id="settings-btn">Settings</button>
                   <button type="button" id="routines-btn">Routines</button>
                   <button type="button" id="dev-btn" style="display:none">Dev</button>
                   <button type="button" id="plans-btn">Plans</button>
@@ -1229,6 +1236,23 @@
         <button type="button" class="sheet-go" id="memory-save">Save</button>
         <button type="button" class="sheet-ghost" id="memory-clear">Delete all</button>
         <button type="button" class="sheet-ghost" id="memory-close">Close</button>
+      </div>
+    </div>
+  </div>
+  <div id="settings-modal">
+    <div class="sheet-card" style="max-width:520px">
+      <h2>Settings</h2>
+      <p>Personal API keys let your own client (for example a private in-game assistant) call Daedalus as you. Keys are issued by AstroVectAI. The full key is shown once. We store only a hash.</p>
+      <p id="api-keys-cap" style="font-size:0.8rem;color:#9a9aa4"></p>
+      <div id="api-keys-list"></div>
+      <div id="api-key-once" style="display:none;margin:10px 0 0;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#f4f4f6;background:#0c0c10;border:1px solid rgba(255,255,255,0.16);border-radius:10px;padding:10px 12px"></div>
+      <h3 style="font-size:0.95rem;margin-top:14px">New key</h3>
+      <input id="api-key-name" placeholder="Name (e.g. game mod)" maxlength="80" />
+      <p id="api-keys-err" style="display:none;font-size:0.8rem;color:#c9c9d3;margin:8px 0 0"></p>
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="api-key-create">Create key</button>
+        <button type="button" class="sheet-ghost" id="api-key-copy" style="display:none">Copy key</button>
+        <button type="button" class="sheet-ghost" id="settings-close">Close</button>
       </div>
     </div>
   </div>
@@ -2063,6 +2087,7 @@ window.previewHtmlArtifact = function(btn) {
     const tempChatBtn = document.getElementById("temp-chat-btn"), convSearch = document.getElementById("conv-search");
     const convFolders = document.getElementById("conv-folders"), memoryBtn = document.getElementById("memory-btn");
     const memoryModal = document.getElementById("memory-modal"), inviteModal = document.getElementById("invite-modal");
+    const settingsBtn = document.getElementById("settings-btn"), settingsModal = document.getElementById("settings-modal");
     const tempBanner = document.getElementById("temp-banner");
     const menuBtn = document.getElementById("menu-btn"), sidebar = document.getElementById("sidebar");
     const sidebarOverlay = document.getElementById("sidebar-overlay"), verifyBanner = document.getElementById("verify-banner");
@@ -3357,6 +3382,81 @@ window.previewHtmlArtifact = function(btn) {
     if (memoryClose) memoryClose.addEventListener("click", () => memoryModal.classList.remove("open"));
     if (memorySave) memorySave.addEventListener("click", () => saveMemory(false));
     if (memoryClear) memoryClear.addEventListener("click", () => { if (confirm("Delete all stored memories?")) saveMemory(true); });
+    let revealedApiKey = "";
+    function fmtKeyDate(iso) {
+      if (!iso) return "never";
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? String(iso) : d.toISOString().slice(0, 10);
+    }
+    function showApiKeysErr(msg) {
+      const el = document.getElementById("api-keys-err");
+      if (!el) return;
+      el.textContent = msg || "";
+      el.style.display = msg ? "block" : "none";
+    }
+    async function loadApiKeys() {
+      const r = await fetch("/me/api-keys", { headers: authHeaders() });
+      if (!r.ok) return;
+      const d = await r.json();
+      const cap = document.getElementById("api-keys-cap");
+      const keys = d.keys || [];
+      if (cap) cap.textContent = keys.length + " of " + (d.cap || 0) + " keys on this AstroVectAI account.";
+      const list = document.getElementById("api-keys-list");
+      if (!list) return;
+      list.innerHTML = "";
+      keys.forEach(function (row) {
+        const box = document.createElement("div"); box.className = "routine-row";
+        const title = document.createElement("h3");
+        title.textContent = (row.name || "API key") + " · " + (row.prefix || "") + "…" + (row.last4 || "");
+        const meta = document.createElement("p");
+        meta.textContent = "Created " + fmtKeyDate(row.created_at) + " · Last used " + fmtKeyDate(row.last_used_at);
+        const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Revoke";
+        del.onclick = async function () {
+          await fetch("/me/api-keys/" + row.id, { method: "DELETE", headers: authHeaders() });
+          loadApiKeys();
+        };
+        box.appendChild(title); box.appendChild(meta); box.appendChild(del);
+        list.appendChild(box);
+      });
+    }
+    function showOnceKey(key) {
+      revealedApiKey = key || "";
+      const once = document.getElementById("api-key-once");
+      const copy = document.getElementById("api-key-copy");
+      if (once) {
+        once.textContent = revealedApiKey ? ("Copy this key now. It will not be shown again.\n" + revealedApiKey) : "";
+        once.style.display = revealedApiKey ? "block" : "none";
+      }
+      if (copy) copy.style.display = revealedApiKey ? "inline-flex" : "none";
+    }
+    async function openSettings() {
+      showApiKeysErr("");
+      showOnceKey("");
+      if (settingsModal) settingsModal.classList.add("open");
+      await loadApiKeys();
+    }
+    if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
+    const settingsClose = document.getElementById("settings-close");
+    if (settingsClose) settingsClose.addEventListener("click", () => { if (settingsModal) settingsModal.classList.remove("open"); showOnceKey(""); });
+    const apiKeyCreate = document.getElementById("api-key-create");
+    if (apiKeyCreate) apiKeyCreate.addEventListener("click", async () => {
+      showApiKeysErr("");
+      const nameEl = document.getElementById("api-key-name");
+      const f = new FormData();
+      f.append("name", (nameEl && nameEl.value) || "");
+      const r = await fetch("/me/api-keys", { method: "POST", headers: authHeaders(), body: f });
+      const d = await r.json().catch(function () { return {}; });
+      if (!r.ok) { showApiKeysErr(d.error || "Could not create that key."); return; }
+      if (nameEl) nameEl.value = "";
+      showOnceKey(d.key || "");
+      loadApiKeys();
+    });
+    const apiKeyCopy = document.getElementById("api-key-copy");
+    if (apiKeyCopy) apiKeyCopy.addEventListener("click", async () => {
+      if (!revealedApiKey) return;
+      try { await navigator.clipboard.writeText(revealedApiKey); }
+      catch (e) { prompt("API key:", revealedApiKey); }
+    });
     function inviteUrl() { return referralCode ? (location.origin.replace(/\/$/, "") + "/?ref=" + encodeURIComponent(referralCode)) : ""; }
     function openInvite() {
       applyAccountExtras({ referral_code: referralCode, referral_plus_days: referralDays, memory_enabled: memoryEnabled });

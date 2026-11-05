@@ -1,6 +1,6 @@
 # Database backups and restore
 
-The web app keeps accounts, conversations, messages, usage counters, connected-app records, contact messages, and the first-party counts in **`DATABASE_URL`**. In production that is a Neon Postgres database. It is not a file in this repo, and the desktop app is not part of this backup.
+The web app keeps accounts, conversations, messages, usage counters, hashed personal API keys, connected-app records, contact messages, and the first-party counts in **`DATABASE_URL`**. In production that is a Neon Postgres database. It is not a file in this repo, and the desktop app is not part of this backup.
 
 Neon keeps its own point-in-time history in the Neon console. The script here is a second copy you can store somewhere else.
 
@@ -55,6 +55,18 @@ No new variable is required to boot. Set these only when you want the extra beha
 | `SIGNUP_IP_ACCOUNT_DAYS` | 7 | Length of that window. |
 | `SIGNUP_DEVICE_ACCOUNT_CAP` | 4 | Accounts one browser device id can create. |
 | `BACKUP_DIR` | `backups` | Default folder for `scripts/backup_db.py`. |
+| `API_KEY_PEPPER` | `SECRET_KEY` | Pepper for hashing personal API keys (`dk_…`). Only the hash is stored. |
+| `API_KEY_CAP` | 5 | Active personal API keys per account. |
+| `API_KEY_PER_MINUTE` | 20 | Per-key burst limit for `POST /api/v1/chat`. |
+
+Personal API keys are created in Settings. The full key is shown once. Clients call `POST /api/v1/chat` with `Authorization: Bearer dk_…`. That request uses the account's plan, models, and usage limits. Example:
+
+```bash
+curl https://astrovect.online/api/v1/chat \
+  -H "Authorization: Bearer dk_your_key" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Hello Daedalus"}'
+```
 
 Sign-up burst limits that were already in place (`SIGNUP_IP_PER_10MIN`, `SIGNUP_IP_PER_HOUR`, `SIGNUP_IP_PER_DAY`, and the global windows) are unchanged.
 
