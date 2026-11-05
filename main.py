@@ -23,6 +23,7 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import traceback
 import threading
 import contextvars
 import hashlib
@@ -2138,6 +2139,9 @@ _OR12_PRIMARY_TIMEOUT_S = 22.0
 _OR12_FALLBACK_TIMEOUT_S = 45.0
 _OR12_RATE_COOLDOWN_S = 20.0
 _OR12_TRANSIENT_COOLDOWN_S = 8.0
+# PAID_CODING_MODEL: a single failure cools down only briefly; a second failure in a row gets the full cooldown.
+_PAID_FIRST_FAIL_COOLDOWN_S = 3.0
+_OR_FAIL_STREAK: Dict[str, int] = {}
 _OR12_LENGTH_CONTINUE_CHARS = 180
 _OR12_BLOCKED = ("laguna", "glm", "gpt-oss", "groq")
 
@@ -2311,12 +2315,17 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
 
     def cool(kind: str, response: Any) -> None:
         seconds = openrouter_12_cooldown_seconds(kind, _retry_after_seconds(getattr(response, "headers", None)))
+        if PAID_CODING_MODEL and model_id == PAID_CODING_MODEL:
+            _OR_FAIL_STREAK[model_id] = _OR_FAIL_STREAK.get(model_id, 0) + 1
+            if _OR_FAIL_STREAK[model_id] == 1:
+                seconds = min(seconds, _PAID_FIRST_FAIL_COOLDOWN_S)
         if seconds > 0:
             _OR_COOLDOWN_UNTIL[model_id] = time.monotonic() + seconds
 
     def accept(content: str, finish: str, served: str) -> Optional[str]:
         if content and finish != "length":
             _LLM_TL.model = "openrouter:" + (served or model_id)
+            _OR_FAIL_STREAK.pop(model_id, None)
             return content
         return None
 
@@ -2608,10 +2617,29 @@ def call_llm_with_failover(*args, **kwargs) -> str:
         if served is not None and _LLM_TL.model:
             served.append(_LLM_TL.model)
         return out
+    paid_skip = ""
     if PAID_CODING_MODEL and model == PAID_CODING_MODEL and "gpt-oss" not in model.lower():
-        out = call_openrouter(kwargs.get("messages", args[1] if len(args) > 1 else []), kwargs.get("temperature", args[2] if len(args) > 2 else 0.2), kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000), kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None), model=model)
-        if out:
-            _LLM_TL.model = "openrouter:" + model
+        paid_msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        if kwargs.get("vision_mode", args[4] if len(args) > 4 else False) or _messages_include_image(paid_msgs):
+            # Image turns always go to Daedalus Vision, never the paid text model.
+            if len(args) > 4:
+                args = args[:4] + (True,) + args[5:]
+            else:
+                kwargs["vision_mode"] = True
+        else:
+            left = _OR_COOLDOWN_UNTIL.get(model, 0.0) - time.monotonic()
+            if left > 0:
+                paid_skip = f"cooldown {left:.0f}s left"
+            elif not os.getenv("OPENROUTER_API_KEY", "").strip():
+                paid_skip = "OPENROUTER_API_KEY is not set"
+            elif not _or12_allowed(model):
+                paid_skip = "paid model refused (ALLOW_PAID_12 is off)"
+            else:
+                out = call_openrouter(paid_msgs, kwargs.get("temperature", args[2] if len(args) > 2 else 0.2), kwargs.get("max_tokens", args[3] if len(args) > 3 else 8000), kwargs.get("reasoning_effort", args[5] if len(args) > 5 else None), model=model)
+                if out:
+                    _LLM_TL.model = "openrouter:" + model
+                else:
+                    paid_skip = "OpenRouter call failed (see the [openrouter] line above)"
     if USE_OPENROUTER.get() and "120b" in (model or "") and not kwargs.get("vision_mode", args[4] if len(args) > 4 else False):
         msgs = kwargs.get("messages", args[1] if len(args) > 1 else [])
         temp = kwargs.get("temperature", args[2] if len(args) > 2 else 0.2)
@@ -2620,6 +2648,8 @@ def call_llm_with_failover(*args, **kwargs) -> str:
         out = call_openrouter(msgs, temp, mt, eff)
     if out is None:
         out = _call_llm_cascade(*args, **kwargs)
+        if paid_skip:
+            print(f"[paid-coding] {model} skipped: {paid_skip}; replaced by {_LLM_TL.model or 'unknown'}", flush=True)
     served = SERVED_MODELS.get()
     if served is not None and _LLM_TL.model:
         served.append(_LLM_TL.model)
@@ -2643,6 +2673,17 @@ def _messages_include_image(messages: List[dict]) -> bool:
         elif isinstance(content, str) and content.lstrip().startswith("data:image/"):
             return True
     return False
+
+
+class GroqStreamCut(RuntimeError):
+    """A Groq stream broke after some tokens. Treated as a failure; the partial text is kept only as a last resort."""
+
+    def __init__(self, partial: str, cause: Exception):
+        super().__init__(f"groq stream cut after {len(partial)} chars: {type(cause).__name__}")
+        self.partial = partial
+
+
+STREAM_CUT_NOTE = "\n\n_(This reply was cut off by a connection problem. Ask me to continue.)_"
 
 
 def _groq_complete(g_client, **kwargs) -> Tuple[str, str]:
@@ -2671,9 +2712,9 @@ def _groq_complete(g_client, **kwargs) -> Tuple[str, str]:
             if reason:
                 finish = reason
         return "".join(parts), finish
-    except Exception:
+    except Exception as exc:
         if parts:
-            return "".join(parts), finish or "stop"
+            raise GroqStreamCut("".join(parts), exc)
         kwargs.pop("stream", None)
         comp = g_client.chat.completions.create(**kwargs)
         return (comp.choices[0].message.content or ""), getattr(comp.choices[0], "finish_reason", "") or ""
@@ -2722,6 +2763,7 @@ def _call_llm_cascade(
         model_cascade = [MODEL_FREE, VISION_MODEL] if _messages_include_image(messages) else [MODEL_FREE]
 
     t_call = time.monotonic()
+    best_partial = ""
     for target_model in model_cascade:
         if target_model == "wait":
             # 1.1/1.2: a short wait for a 120B key beats a weaker answer from a fallback model.
@@ -2771,6 +2813,11 @@ def _call_llm_cascade(
                 continue
             except Exception as e:
                 last_err = e
+                if isinstance(e, GroqStreamCut):
+                    print(f"[groq] {e} on {target_model}; trying the next key/model", flush=True)
+                    if len(e.partial) > len(best_partial):
+                        best_partial = e.partial
+                    continue
                 err_s = str(e).lower()
                 if "reasoning_effort" in err_s and extra:
                     extra = {}
@@ -2819,6 +2866,9 @@ def _call_llm_cascade(
                     if _is_rate_limit(e):
                         _mark_rate_limited(idx, target_model, e)
 
+    if best_partial.strip():
+        print(f"[groq] every retry failed; returning a flagged partial reply ({len(best_partial)} chars)", flush=True)
+        return best_partial + STREAM_CUT_NOTE
     if last_err:
         raise last_err
     raise RuntimeError("All Groq API keys are currently busy.")
@@ -4157,7 +4207,12 @@ def usage_charge(db: Session, user: User, cost: int) -> Tuple[bool, int]:
 
 
 def usage_refund(db: Session, user: User, units: int) -> None:
-    """Give units back when a request failed on our side, so errors never eat into a user's allowance."""
+    """Give units back when a request failed on our side, so errors never eat into a user's allowance.
+    Always rolls the session back first, on every plan, so the caller can keep using it after a failure."""
+    try:
+        db.rollback()
+    except Exception:
+        pass
     if units <= 0:
         return
     win = usage_window(user.plan or "free")
@@ -4328,6 +4383,9 @@ def get_db():
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -8650,6 +8708,37 @@ def cashapp_plan_from_receipt(text: str, payment_code: str, expected_plan: str, 
     return expected
 
 
+_CASHAPP_SENDER_DOMAINS = ("cash.app", "square.com", "squareup.com")
+
+
+def cashapp_sender_verified(msg) -> Tuple[bool, str]:
+    """(ok, reason). The From address domain must be exactly a Cash App/Square domain, and the receiving
+    server's own Authentication-Results (the topmost one) must show dkim=pass for one of those domains
+    plus dmarc=pass or an aligned spf=pass. Lower Authentication-Results headers can be forged by the sender."""
+    from email.utils import parseaddr
+    raw_from = "".join(p.decode(e or "utf-8", errors="ignore") if isinstance(p, bytes) else str(p) for p, e in decode_header(msg.get("From", "")))
+    addr = parseaddr(raw_from)[1].strip().lower()
+    from_domain = addr.rsplit("@", 1)[1].strip(" .>") if addr.count("@") == 1 else ""
+    if from_domain not in _CASHAPP_SENDER_DOMAINS:
+        return False, f"sender domain {from_domain or 'missing'} is not Cash App"
+    results = msg.get_all("Authentication-Results") or []
+    if not results:
+        return False, "no Authentication-Results header"
+    ar = re.sub(r"\s+", " ", str(results[0])).lower()
+    dkim_ok = any(
+        d.strip(".") in _CASHAPP_SENDER_DOMAINS
+        for d in re.findall(r"\bdkim=pass\b[^;]*?\bheader\.(?:d=|i=@)([a-z0-9.-]+)", ar)
+    )
+    if not dkim_ok:
+        return False, "no dkim=pass for a Cash App domain"
+    dmarc_ok = re.search(r"\bdmarc=pass\b", ar) is not None
+    spf_domains = re.findall(r"\bspf=pass\b[^;]*?\bsmtp\.mailfrom=(?:[^@;\s]*@)?([a-z0-9.-]+)", ar)
+    spf_aligned = any(d.strip(".") == from_domain or d.strip(".").endswith("." + from_domain) for d in spf_domains)
+    if not (dmarc_ok or spf_aligned):
+        return False, "no dmarc=pass or aligned spf=pass"
+    return True, "ok"
+
+
 def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_expected_dollars) -> Optional[str]:
     if not EMAIL_USER or not EMAIL_APP_PASSWORD or not payment_code:
         return None
@@ -8691,7 +8780,11 @@ def check_imap_for_cashapp_receipt(payment_code: str, expected_plan: str, min_ex
                             if pl:
                                 body += " " + unescape(re.sub(r"<[^>]+>", " ", pl.decode(w.get_content_charset() or "utf-8", errors="ignore")))
                     combined = f"{subj} {body}"
-                    if not any(d in from_h for d in ["square.com", "cash.app", "squareup.com"]) or code_lower not in combined.lower():
+                    if code_lower not in combined.lower():
+                        continue
+                    sender_ok, sender_reason = cashapp_sender_verified(msg)
+                    if not sender_ok:
+                        print(f"[cashapp] rejected receipt for code {code_lower[:4]}…: {sender_reason}", flush=True)
                         continue
                     plan = cashapp_plan_from_receipt(combined, payment_code, expected_plan, min_expected_dollars)
                     if plan:
@@ -12637,6 +12730,7 @@ pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;borde
   if (!token) {{ msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }}
   function hdr() {{ return {{ Authorization: "Bearer " + token, Accept: "application/json" }}; }}
   function fail() {{ msg.textContent = "This page is for the operator account."; }}
+  function esc(v) {{ return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }}
   {script}
 }})();
 </script></body></html>"""
@@ -12656,7 +12750,7 @@ async def admin_users_page():
         var body = document.querySelector("#table tbody"); body.innerHTML = "";
         (res.d.users || []).forEach(function (u) {
           var tr = document.createElement("tr");
-          tr.innerHTML = "<td>" + u.email + "<br><span style='color:#9a9aa6'>" + (u.display_name || "") + " · #" + u.id + "</span></td><td class='plan'></td><td>" + (u.banned ? "banned" : (u.email_verified ? "verified" : "unverified")) + "</td><td class='acts'></td>";
+          tr.innerHTML = "<td>" + esc(u.email) + "<br><span style='color:#9a9aa6'>" + esc(u.display_name || "") + " · #" + esc(u.id) + "</span></td><td class='plan'></td><td>" + (u.banned ? "banned" : (u.email_verified ? "verified" : "unverified")) + "</td><td class='acts'></td>";
           var sel = document.createElement("select");
           ["free","plus","premium","dev","pilot","commander"].forEach(function (p) { var o = document.createElement("option"); o.value = p; o.textContent = p; if (p === u.plan) o.selected = true; sel.appendChild(o); });
           tr.querySelector(".plan").appendChild(sel);
@@ -12747,7 +12841,7 @@ async def admin_payments_page():
       var body = document.querySelector("#table tbody");
       (res.d.pending || []).forEach(function (u) {
         var tr = document.createElement("tr");
-        tr.innerHTML = "<td>" + u.email + "</td><td>" + (u.payment_code || "") + "</td><td>" + (u.pending_plan || "") + "</td><td></td>";
+        tr.innerHTML = "<td>" + esc(u.email) + "</td><td>" + esc(u.payment_code || "") + "</td><td>" + esc(u.pending_plan || "") + "</td><td></td>";
         var b = document.createElement("button"); b.textContent = "Approve";
         b.onclick = function () { fetch("/admin/payments/" + u.id + "/approve", { method: "POST", headers: hdr() }).then(function () { location.reload(); }); };
         tr.lastChild.appendChild(b); body.appendChild(tr);
@@ -12854,7 +12948,7 @@ async def admin_usage_page():
       });
       var body = document.querySelector("#table tbody");
       Object.keys(res.d.by_plan || {}).forEach(function (plan) {
-        var tr = document.createElement("tr"); tr.innerHTML = "<td>" + plan + "</td><td>" + res.d.by_plan[plan] + "</td>"; body.appendChild(tr);
+        var tr = document.createElement("tr"); tr.innerHTML = "<td>" + esc(plan) + "</td><td>" + esc(res.d.by_plan[plan]) + "</td>"; body.appendChild(tr);
       });
       document.getElementById("table").hidden = false;
     }).catch(fail);
@@ -12927,9 +13021,9 @@ async def admin_abuse_page():
         var c = document.createElement("div"); c.className = "card"; c.innerHTML = "<span>" + pair[0] + "</span><b>" + pair[1] + "</b>"; document.getElementById("cards").appendChild(c);
       });
       var bannedBody = document.querySelector("#banned tbody");
-      (res.d.banned || []).forEach(function (u) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + u.email + "</td><td>" + u.plan + "</td>"; bannedBody.appendChild(tr); });
+      (res.d.banned || []).forEach(function (u) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + esc(u.email) + "</td><td>" + esc(u.plan) + "</td>"; bannedBody.appendChild(tr); });
       var buck = document.querySelector("#buckets tbody");
-      (res.d.buckets || []).forEach(function (row) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + row.bucket + "</td><td>" + row.hits + "</td>"; buck.appendChild(tr); });
+      (res.d.buckets || []).forEach(function (row) { var tr = document.createElement("tr"); tr.innerHTML = "<td>" + esc(row.bucket) + "</td><td>" + esc(row.hits) + "</td>"; buck.appendChild(tr); });
     }).catch(fail);
 """
     return _admin_shell("Abuse watch", markup, script)
@@ -13155,6 +13249,8 @@ async def register(request: Request, email: str = Form(...), password: str = For
             return JSONResponse({"error": "Invalid registration details"}, status_code=400)
         if not email_n or len(password) < 6 or not name or len(name) > 100:
             return JSONResponse({"error": "Invalid registration details"}, status_code=400)
+        if "<" in name or ">" in name:
+            return JSONResponse({"error": "Display names can't contain < or >."}, status_code=400)
         bday = parse_birthday(birthday)
         if birthday and str(birthday).strip() and bday is None:
             return JSONResponse({"error": "Invalid birthday date format"}, status_code=400)
@@ -13536,6 +13632,8 @@ async def routines_delete(routine_id: int, user: User = Depends(get_current_user
 @app.post("/update-profile")
 async def update_profile(display_name: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     name = (display_name or "").strip()[:100]
+    if "<" in name or ">" in name:
+        return JSONResponse({"error": "Display names can't contain < or >."}, status_code=400)
     if name and signup_guard.identity_has_blocked_language(name):
         return JSONResponse({"error": signup_guard.NAME_MESSAGE}, status_code=400)
     user.display_name = name or "Friend"
@@ -14874,7 +14972,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
     except Exception as e:
-        print(f"Chat error: {type(e).__name__}", flush=True)
+        print(f"Chat error: {type(e).__name__}: {_cap(e, 300)}\n{traceback.format_exc()}", flush=True)
         log_user_facing_error("/chat", type(e).__name__, normalize_model_slug(model) if model else None)
         usage_refund(db, user, charged)
         return JSONResponse({"error": "Daedalus encountered a temporary issue processing that request. Please try again."}, status_code=500)
@@ -15354,7 +15452,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             body["limit_reached"] = True
         return JSONResponse(body, status_code=e.status)
     except Exception as e:
-        print(f"Upload error: {type(e).__name__}", flush=True)
+        print(f"Upload error: {type(e).__name__}: {_cap(e, 300)}\n{traceback.format_exc()}", flush=True)
         log_user_facing_error("/upload", "server", normalize_model_slug(model))
         usage_refund(db, user, charged)
         return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(file.filename or "", file.content_type or "", b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
