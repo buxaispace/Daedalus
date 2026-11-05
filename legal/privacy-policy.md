@@ -26,6 +26,7 @@ Legal notices are sent and received at that email address. We do not use a physi
 **Information you give us**
 
 - **Account information:** your email address, login credentials, and any profile details you provide.
+- **Personal API keys:** if you create a key in Settings, we store a name, a one-way hash of the key, a prefix, the last four characters, and created/last-used times. The full key is shown once and is not stored.
 - **Conversations and content:** your prompts, messages, the AI's responses, and conversation history. This includes files you upload (such as PDFs), code you ask to run, and anything else you put into a chat.
 - **Connected apps:** if you use "Connect Apps," we store records of the connections you set up, such as which app is connected and the access details needed to keep the connection working.
 - **Contact form messages:** your name, email address, and message if you contact us through the site.
