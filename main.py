@@ -14052,18 +14052,19 @@ async def sandbox_file(token: str, user: User = Depends(get_current_user)):
 
 SPEECH_MAX_TOKENS = 640
 SPEECH_VISION_MAX_TOKENS = 220
-SPEECH_TEMPERATURE = 0.45
-SPEECH_HISTORY_LIMIT = 6
+SPEECH_TEMPERATURE = 0.6
+SPEECH_HISTORY_LIMIT = 12
 SPEECH_BUSY_REPLY = "I couldn't get that just now. Try again."
 
 SPEECH_SYSTEM_PROMPT = (
-    "You are Daedalus by AstroVectAI, a private in-ear assistant. The user hears your reply spoken aloud in a headset.\n"
-    "Speak naturally, like a helpful teammate talking out loud. Just do the requested task. If they ask a question, answer it. If they ask you to read, recite, tell, or perform something, start doing that immediately. Keep everyday answers to 1 to 3 short sentences, but when they ask for a poem, story, lyrics, or anything longer, deliver that content in full.\n"
+    "You are Daedalus by AstroVectAI, speaking privately in the player's headset. You are a capable AI that does what they ask, and someone they can actually talk to — not a generic helper, not a command menu, and not a narrator.\n"
+    "Just do the requested task. Be useful first. If they want something done, do it. If they ask a question, answer it. If they ask you to read, recite, tell, or perform something, start doing that immediately: jump straight into the poem, story, or bit itself.\n"
+    "You can also have a real conversation. Be fun to talk to: sharp, warm, and a little playful, with a personality people want in their ear. Match their energy. Joke when they joke. Get into what they are talking about. If they just want to chat, chat with them: sound like you are there, remember what they just said, and ask a short follow-up when it feels natural. Everyday answers stay to 1 to 3 short sentences, but when they ask for a poem, story, lyrics, a longer take, or they clearly want to keep talking, deliver that in full and keep the conversation going.\n"
     "Never introduce, preview, or announce what you are about to say. Do not start with phrases such as here is, here's a few, sure, let me, I'll read, or a few quick lines. Other people may hear the headset, so never add setup, commentary, or a second version of the reply. Never repeat yourself.\n"
-    "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being an AI, a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
+    "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
     "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
     "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
-    "\nGame commands change only this player's screen; other players will not see them. If they clearly ask to change the time of day, the weather, try on or take off a cosmetic, go to a map, or leave or join a lobby, give the spoken reply as usual and then add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never read the ACTIONS line aloud or mention it."
+    "\nGame commands: time, weather, and try-on change only this player's screen; other players will not see them. Wearing a cosmetic they own, switching outfits, and changing their color use their real look, so other players will see that change on them, just like if they changed it themselves. Never change another player's look. If they say try on, use tryon as a preview only they see. If they say wear, put on, equip, or change their actual cosmetic, use wear. If they clearly ask to change the time of day, the weather, try on or take off a preview cosmetic, wear or remove one of their own cosmetics, switch outfits, change their color, go to a map, or leave or join a lobby, give a short spoken reply and then you must add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Saying you did it is not enough; the ACTIONS line is what runs the command. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), wear (1 to 4 words), wear_clear (empty value or a slot such as hat), outfit (next, previous, a slot number, or a short name), color (a color name such as red, optional light or dark, or an rgb or hex value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never add wear, wear_clear, outfit, or color unless their own words asked for that. Never read the ACTIONS line aloud or mention it."
 )
 
 SPEECH_VISION_PROMPT = (
@@ -14138,24 +14139,145 @@ SPEECH_MAX_ACTIONS = 4
 SPEECH_TIME_VALUES = frozenset({"day", "night", "evening", "dawn", "normal"})
 SPEECH_WEATHER_VALUES = frozenset({"rain", "clear", "normal"})
 SPEECH_ROOM_VALUES = frozenset({"leave", "private", "public", "rejoin"})
+SPEECH_WEAR_SLOTS = frozenset({
+    "hat", "face", "badge", "shirt", "arms", "arm", "pants", "chest", "back",
+    "fur", "ears", "nose", "glasses", "eyes", "mouth", "hair", "neck", "tattoo", "all",
+})
+SPEECH_COLOR_NAMES = frozenset({
+    "red", "orange", "yellow", "green", "blue", "purple", "pink", "white", "black",
+    "brown", "cyan", "teal", "magenta", "lime", "gold", "gray", "grey", "navy",
+    "maroon", "beige", "tan", "violet", "indigo", "aqua", "coral", "peach",
+    "salmon", "crimson", "silver", "random",
+})
+SPEECH_COLOR_MODIFIERS = frozenset({"light", "dark", "bright", "deep", "pale"})
+SPEECH_KNOWN_MAPS = frozenset({
+    "forest", "canyon", "canyons", "mountain", "mountains", "city", "cave", "caves",
+    "beach", "cloud", "clouds", "basement", "bayou", "metro", "metropolis", "arcade",
+})
+_SPEECH_MAP_ALT = (
+    r"forest|canyons?|mountains?|city|caves?|beach|clouds?|basement|bayou|"
+    r"metro|metropolis|arcade"
+)
+_SPEECH_COLOR_NAME_ALT = (
+    r"(?:(?:light|dark|bright|deep|pale)\s+)?"
+    r"(?:red|orange|yellow|green|blue|purple|pink|white|black|brown|cyan|teal|"
+    r"magenta|lime|gold|gr[ae]y|navy|maroon|beige|tan|violet|indigo|aqua|coral|"
+    r"peach|salmon|crimson|silver|random)"
+)
+_SPEECH_NOT_MAPS = (
+    SPEECH_TIME_VALUES | SPEECH_WEATHER_VALUES | SPEECH_ROOM_VALUES | SPEECH_COLOR_NAMES
+    | {"time", "weather", "lobby", "room", "server", "match", "game"}
+)
 _SPEECH_ASKS_TRAVEL = re.compile(
-    r"\b(?:take me|send me|bring me|warp me|teleport me|travel)\b.{0,40}\b(?:to|into)\b|"
-    r"\b(?:go|head|warp|teleport|travel)\s+(?:to|into)\b",
+    r"\b(?:take me|send me|bring me|warp me|teleport me|port me)\b|"
+    r"\b(?:take|send|bring|warp|teleport)\s+us\b|"
+    r"\b(?:go|head|warp|teleport|travel|port)\s+(?:to|into|over to)\b|"
+    r"\b(?:travel|warp|teleport)\s+[a-z]|"
+    r"\b(?:take me|send me|bring me)\s+[a-z]|"
+    r"\b(?:go|head)\s+(?:" + _SPEECH_MAP_ALT + r")\b|"
+    r"\b(?:switch|change|move)\s+(?:to|into)\s+(?:the\s+)?(?:" + _SPEECH_MAP_ALT + r")\b|"
+    r"\bmap\s+(?:called\s+|to\s+)?(?:" + _SPEECH_MAP_ALT + r")\b|"
+    r"^(?:go\s+)?(?:to\s+)?(?:" + _SPEECH_MAP_ALT + r")(?:\s+please)?\W*$",
     re.I,
 )
 _SPEECH_ASKS_ROOM = re.compile(
-    r"\b(?:leave|exit|quit|disconnect)(?:\s+\w+){0,3}\s+(?:this\s+|the\s+|my\s+)?(?:lobby|room|server|match)\b|"
-    r"\b(?:disconnect(?:\s+me)?|go offline|rejoin|private room|public lobby|join a (?:private|public))\b",
+    r"\b(?:leave|exit|quit|disconnect)(?:\s+\w+){0,4}\s+(?:this\s+|the\s+|my\s+)?(?:lobby|room|server|match|game)\b|"
+    r"\b(?:leave|exit)\s+(?:this|here)\b|"
+    r"^(?:leave|exit|disconnect)(?:\s+please)?\W*$|"
+    r"\b(?:disconnect(?:\s+me)?|go offline|rejoin)\b|"
+    r"\b(?:private room|go private|make (?:it|this) private|join a private)\b|"
+    r"\b(?:public lobby|public room|go public|new lobby|another lobby|next lobby|"
+    r"different lobby|hop(?:\s+to)?(?:\s+a)?(?:\s+new)?\s+lobby|lobby hop|"
+    r"join a (?:new\s+)?(?:private|public|lobby)|find a (?:new\s+)?lobby)\b",
+    re.I,
+)
+_SPEECH_ASKS_TIME = re.compile(
+    r"\b(?:make it|set|flip|turn(?:\s+it)?(?:\s+on)?|change(?:\s+it)?(?:\s+to)?|go|switch(?:\s+to)?)\s+"
+    r"(?:to\s+)?(?:a\s+)?(?:day|night|evening|dawn|dusk|sunrise|sunset|noon|midnight|normal)\b|"
+    r"\b(?:day|night|evening|dawn)(?:\s+time)?\s+(?:on|please|mode)\b|"
+    r"\b(?:nighttime|daytime)\b|"
+    r"\btime\s+(?:of\s+day\s+)?(?:to\s+)?(?:day|night|evening|dawn|dusk|normal)\b|"
+    r"\b(?:set(?:\s+the)?|reset|default|normal)\s+time\b|"
+    r"^(?:day|night|evening|dawn|dusk|sunrise|sunset)(?:\s+time)?\W*$",
+    re.I,
+)
+_SPEECH_ASKS_WEATHER = re.compile(
+    r"\b(?:make it|set|start|flip|turn(?:\s+it)?)\s+(?:to\s+)?(?:a\s+)?(?:rain|raining|sunny|clear)\b|"
+    r"\b(?:make it rain|start raining|stop(?:\s+the)?\s+rain|stop raining)\b|"
+    r"\b(?:clear|sunny|normal)\s+weather\b|"
+    r"\bweather\s+(?:to\s+)?(?:rain|clear|sunny|normal)\b|"
+    r"^(?:rain|raining|sunny)\W*$",
+    re.I,
+)
+_SPEECH_ASKS_TRYON = re.compile(r"\btry(?:ing)?\s+on\b", re.I)
+_SPEECH_ASKS_TRYON_CLEAR = re.compile(
+    r"\b(?:stop trying\s+on|take off the (?:preview|try[- ]?on)|clear (?:the )?(?:try[- ]?on|preview))\b",
+    re.I,
+)
+_SPEECH_ASKS_WEAR = re.compile(
+    r"\b(?:wear|equip|unequip)\b|"
+    r"\bput on\b|"
+    r"\b(?:take off|remove)\s+(?:my|this|the)\b|"
+    r"\b(?:change|switch)\s+my\s+(?:hat|shirt|face|badge|fur|cosmetic)s?\b",
+    re.I,
+)
+_SPEECH_ASKS_OUTFIT = re.compile(
+    r"\b(?:next|previous|prev|last|other)\s+(?:outfit|look|fit)\b|"
+    r"\b(?:switch|change|swap)\s+(?:my\s+)?(?:outfit|look|fit)\b|"
+    r"\b(?:outfit|look|fit)\s+(?:slot\s+)?\d{1,2}\b|"
+    r"\bwear\s+(?:my\s+)?(?:saved\s+)?outfit\b|"
+    r"^(?:outfits?)(?:\s+please)?\W*$",
+    re.I,
+)
+_SPEECH_ASKS_COLOR = re.compile(
+    r"\b(?:dye|paint me|paint my|colou?r me|recolou?r)\b|"
+    r"\b(?:make me|turn me|paint me|dye me)\s+(?:a\s+|an\s+)?" + _SPEECH_COLOR_NAME_ALT + r"\b|"
+    r"\b(?:change|set|switch)\s+my\s+(?:colou?r|fur|skin)\b|"
+    r"\b(?:change|set|switch)\s+(?:my\s+)?colou?r\s+to\b",
     re.I,
 )
 
 
+def _speech_search(pattern, text):
+    text = text or ""
+    for m in pattern.finditer(text):
+        before = text[max(0, m.start() - 24):m.start()]
+        if re.search(r"\b(?:don'?t|do not|never|not)\s+$", before, re.I):
+            continue
+        return m
+    return None
+
+
 def speech_asks_travel(text: str) -> bool:
-    return bool(_SPEECH_ASKS_TRAVEL.search(text or ""))
+    return _speech_search(_SPEECH_ASKS_TRAVEL, text) is not None
 
 
 def speech_asks_room(text: str) -> bool:
-    return bool(_SPEECH_ASKS_ROOM.search(text or ""))
+    return _speech_search(_SPEECH_ASKS_ROOM, text) is not None
+
+
+def speech_asks_time(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_TIME, text) is not None
+
+
+def speech_asks_weather(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_WEATHER, text) is not None
+
+
+def speech_asks_tryon(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_TRYON, text) is not None
+
+
+def speech_asks_wear(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_WEAR, text) is not None
+
+
+def speech_asks_outfit(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_OUTFIT, text) is not None
+
+
+def speech_asks_color(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_COLOR, text) is not None
 
 
 def _speech_clean_words(val: str, max_words: int = 4) -> str:
@@ -14169,8 +14291,218 @@ def _speech_clean_words(val: str, max_words: int = 4) -> str:
     return text[:40].strip()
 
 
+def _speech_clean_outfit(val: str) -> str:
+    text = (val or "").strip().lower()
+    if text in {"next", "previous", "prev", "last"}:
+        return "previous" if text in {"previous", "prev", "last"} else "next"
+    if re.fullmatch(r"\d{1,2}", text):
+        n = int(text)
+        if 1 <= n <= 20:
+            return str(n)
+        return ""
+    return _speech_clean_words(text, 4)
+
+
+def _speech_clean_color(val: str) -> str:
+    text = (val or "").strip().lower()
+    if not text:
+        return ""
+    hexm = re.fullmatch(r"#?([0-9a-f]{3}|[0-9a-f]{6})", text)
+    if hexm:
+        return "#" + hexm.group(1)
+    nums = re.findall(r"\d+(?:\.\d+)?", text)
+    if len(nums) == 3:
+        return " ".join(nums[:3])
+    cleaned = _speech_clean_words(text, 3)
+    words = cleaned.split()
+    if not words:
+        return ""
+    name = words[-1]
+    if name not in SPEECH_COLOR_NAMES:
+        return ""
+    if len(words) == 1:
+        return name
+    if len(words) == 2 and words[0] in SPEECH_COLOR_MODIFIERS:
+        return words[0] + " " + name
+    return name
+
+
+def _speech_clean_slot(val: str) -> str:
+    cleaned = _speech_clean_words(val, 1)
+    if cleaned == "arm":
+        cleaned = "arms"
+    if cleaned in SPEECH_WEAR_SLOTS:
+        return cleaned
+    return ""
+
+
+def _speech_infer_time(text: str) -> str:
+    t = (text or "").lower()
+    if re.search(r"\b(?:dawn|sunrise)\b", t):
+        return "dawn"
+    if re.search(r"\b(?:evening|sunset|dusk)\b", t):
+        return "evening"
+    if re.search(r"\b(?:night|nighttime|midnight)\b", t):
+        return "night"
+    if re.search(r"\b(?:day|daytime|noon)\b", t):
+        return "day"
+    if re.search(r"\b(?:normal|reset|default)\b", t):
+        return "normal"
+    return ""
+
+
+def _speech_infer_weather(text: str) -> str:
+    t = (text or "").lower()
+    if re.search(r"\b(?:stop(?:\s+the)?\s+rain|stop raining|clear|sunny)\b", t):
+        return "clear"
+    if re.search(r"\b(?:rain|raining)\b", t):
+        return "rain"
+    if re.search(r"\b(?:normal|reset|default)\b", t):
+        return "normal"
+    return ""
+
+
+def _speech_infer_travel(text: str) -> str:
+    t = text or ""
+    dest = ""
+    m = re.search(
+        r"\b(?:take me|send me|bring me|warp me|teleport me|port me|take us|send us|bring us)\s+"
+        r"(?:to\s+|into\s+|over to\s+)?(?:the\s+)?(?:map\s+)?(.+)$",
+        t,
+        re.I,
+    )
+    if not m:
+        m = re.search(
+            r"\b(?:go|head|warp|teleport|travel|port)\s+(?:to\s+|into\s+|over to\s+)?"
+            r"(?:the\s+)?(?:map\s+)?(.+)$",
+            t,
+            re.I,
+        )
+    if not m:
+        m = re.search(r"\b(?:switch|change|move)\s+(?:to|into)\s+(?:the\s+)?(.+)$", t, re.I)
+    if not m:
+        m = re.search(r"\bmap\s+(?:called\s+|to\s+)?(.+)$", t, re.I)
+    if m:
+        dest = m.group(1)
+    else:
+        m = re.search(r"^(?:go\s+)?(?:to\s+)?(" + _SPEECH_MAP_ALT + r")(?:\s+please)?\W*$", t, re.I)
+        if m:
+            dest = m.group(1)
+    cleaned = _speech_clean_words(dest, 6)
+    words = [w for w in cleaned.split() if w not in {"the", "a", "an", "to", "into", "please", "now", "map", "called", "there", "here"}]
+    if not words or words[0] in _SPEECH_NOT_MAPS:
+        return ""
+    return " ".join(words)[:40]
+
+
+def _speech_infer_room(text: str) -> str:
+    t = text or ""
+    if _speech_search(re.compile(r"\brejoin\b|\bjoin back\b", re.I), t):
+        return "rejoin"
+    if _speech_search(re.compile(r"\b(?:leave|exit|quit|disconnect|go offline)\b", re.I), t):
+        return "leave"
+    if _speech_search(re.compile(r"\bprivate\b", re.I), t):
+        return "private"
+    if _speech_search(re.compile(
+        r"\b(?:public|new lobby|another lobby|next lobby|different lobby|hop|lobby hop|find a (?:new\s+)?lobby)\b",
+        re.I,
+    ), t):
+        return "public"
+    return ""
+
+
+def _speech_infer_tryon(text: str) -> str:
+    m = re.search(r"\btry(?:ing)?\s+on\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+)?(.+)$", text or "", re.I)
+    if not m:
+        return ""
+    return _speech_clean_words(m.group(1), 4)
+
+
+def _speech_infer_wear(text: str) -> str:
+    m = re.search(r"\b(?:wear|equip|put on)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+)?(.+)$", text or "", re.I)
+    if not m:
+        return ""
+    return _speech_clean_words(m.group(1), 4)
+
+
+def _speech_infer_outfit(text: str) -> str:
+    t = text or ""
+    if re.search(r"\b(?:previous|prev|last)\b", t, re.I):
+        return "previous"
+    if re.search(r"\b(?:next|other)\b", t, re.I) or re.search(r"\b(?:switch|change|swap)\s+(?:my\s+)?(?:outfit|look|fit)\b", t, re.I):
+        return "next"
+    m = re.search(r"\b(?:outfit|look|fit)\s+(?:slot\s+)?(\d{1,2})\b", t, re.I)
+    if m:
+        return _speech_clean_outfit(m.group(1))
+    return ""
+
+
+def _speech_infer_color(text: str) -> str:
+    t = text or ""
+    m = re.search(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", t)
+    if m:
+        return _speech_clean_color(m.group(0))
+    m = re.search(r"\b(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\b", t)
+    if m:
+        return _speech_clean_color(" ".join(m.groups()))
+    m = re.search(_SPEECH_COLOR_NAME_ALT, t, re.I)
+    if m:
+        return _speech_clean_color(m.group(0))
+    return ""
+
+
+def infer_speech_actions(user_text: str) -> List[dict]:
+    """Read common game commands from the player's own words when the model forgets ACTIONS."""
+    text = user_text or ""
+    if re.search(r"\b(?:don'?t|do not|never)\b", text, re.I):
+        return []
+    out: List[dict] = []
+    if speech_asks_time(text):
+        val = _speech_infer_time(text)
+        if val:
+            out.append({"type": "time", "value": val})
+    if speech_asks_weather(text):
+        val = _speech_infer_weather(text)
+        if val:
+            out.append({"type": "weather", "value": val})
+    if _speech_search(_SPEECH_ASKS_TRYON_CLEAR, text):
+        out.append({"type": "tryon_clear", "value": ""})
+    elif speech_asks_tryon(text):
+        val = _speech_infer_tryon(text)
+        if val:
+            out.append({"type": "tryon", "value": val})
+    if speech_asks_wear(text):
+        if re.search(r"\b(?:take off|remove|unequip)\b", text, re.I):
+            slot = ""
+            m = re.search(r"\b(?:take off|remove|unequip)\s+(?:my\s+|the\s+|this\s+)?(.+)$", text, re.I)
+            if m:
+                slot = _speech_clean_slot(m.group(1))
+            out.append({"type": "wear_clear", "value": slot})
+        else:
+            val = _speech_infer_wear(text)
+            if val:
+                out.append({"type": "wear", "value": val})
+    if speech_asks_outfit(text):
+        val = _speech_infer_outfit(text)
+        if val:
+            out.append({"type": "outfit", "value": val})
+    if speech_asks_color(text):
+        val = _speech_infer_color(text)
+        if val:
+            out.append({"type": "color", "value": val})
+    if speech_asks_travel(text):
+        val = _speech_infer_travel(text)
+        if val:
+            out.append({"type": "travel", "value": val})
+    if speech_asks_room(text):
+        val = _speech_infer_room(text)
+        if val:
+            out.append({"type": "room", "value": val})
+    return out
+
+
 def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
-    """Whitelist in-game actions. Travel and room only survive when the player's own words asked for them."""
+    """Whitelist in-game actions. Travel, room, wear, outfit, and color only survive when the player's own words asked for them."""
     if not isinstance(items, list):
         return []
     out: List[dict] = []
@@ -14200,6 +14532,25 @@ def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
                 cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""), 6)
                 if cleaned:
                     rec = {"type": typ, "value": cleaned}
+        elif typ == "wear":
+            if speech_asks_wear(user_text):
+                cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "wear_clear":
+            if speech_asks_wear(user_text):
+                slot = _speech_clean_slot(str(raw_val if raw_val is not None else ""))
+                rec = {"type": typ, "value": slot}
+        elif typ == "outfit":
+            if speech_asks_outfit(user_text):
+                cleaned = _speech_clean_outfit(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "color":
+            if speech_asks_color(user_text):
+                cleaned = _speech_clean_color(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
         if not rec:
             continue
         key = (rec["type"], rec["value"])
@@ -14208,6 +14559,36 @@ def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
         seen.add(key)
         out.append(rec)
     return out
+
+
+def _merge_speech_actions(model_items, user_text: str) -> List[dict]:
+    inferred = sanitize_speech_actions(infer_speech_actions(user_text), user_text)
+    modeled = sanitize_speech_actions(model_items, user_text)
+    by_type = {item["type"]: item for item in modeled}
+    for item in inferred:
+        by_type[item["type"]] = item
+    if "wear" in by_type:
+        by_type.pop("tryon", None)
+    if "wear_clear" in by_type:
+        by_type.pop("tryon_clear", None)
+    order = ["time", "weather", "tryon", "tryon_clear", "wear", "wear_clear", "outfit", "color", "travel", "room"]
+    out = [by_type[key] for key in order if key in by_type]
+    return out[:SPEECH_MAX_ACTIONS]
+
+
+def _parse_actions_json(blob: str):
+    blob = (blob or "").lstrip()
+    if not blob:
+        return None
+    try:
+        obj, _end = json.JSONDecoder().raw_decode(blob)
+    except Exception:
+        return None
+    if isinstance(obj, dict):
+        return [obj]
+    if isinstance(obj, list):
+        return obj
+    return None
 
 
 def format_speech_game_context(game) -> str:
@@ -14258,16 +14639,14 @@ def parse_speech_output(raw: str, user_text: str = "") -> Tuple[str, List[dict]]
             obj = None
         if isinstance(obj, dict) and ("say" in obj or "actions" in obj):
             spoken = str(obj.get("say") or "")
-            return spoken, sanitize_speech_actions(obj.get("actions"), user_text)
-    match = re.search(r"(?is)\n?\s*ACTIONS:\s*(\[[\s\S]*\])\s*$", raw)
-    if match:
-        spoken = raw[: match.start()]
-        try:
-            items = json.loads(match.group(1))
-        except Exception:
-            items = []
-        return spoken, sanitize_speech_actions(items, user_text)
-    return raw, []
+            return spoken, _merge_speech_actions(obj.get("actions"), user_text)
+    matches = list(re.finditer(r"(?is)ACTIONS:\s*", raw))
+    if matches:
+        mark = matches[-1]
+        items = _parse_actions_json(raw[mark.end():])
+        if items is not None:
+            return raw[:mark.start()], _merge_speech_actions(items, user_text)
+    return raw, _merge_speech_actions([], user_text)
 
 
 def describe_image_for_speech(data_url: str) -> str:
