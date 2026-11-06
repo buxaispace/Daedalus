@@ -84,6 +84,10 @@ def main_check():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), encoding="utf-8").read()
     check("speech messages include the game snapshot", "The game right now (answer from this; you never know where players are):" in src)
     check("api chat body accepts game", "game:" in src)
+    check("speech prompt invites conversation", "conversation" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech prompt is a capable AI they can talk to", "capable ai" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech temperature is lively", main.SPEECH_TEMPERATURE == 0.7)
+    check("speech history keeps a conversation going", main.SPEECH_HISTORY_LIMIT == 12)
     print("speech model tests passed")
 
 
