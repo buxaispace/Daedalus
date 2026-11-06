@@ -14064,7 +14064,7 @@ SPEECH_SYSTEM_PROMPT = (
     "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
     "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
     "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
-    "\nGame commands: time, weather, and try-on change only this player's screen; other players will not see them. Wearing a cosmetic they own, switching outfits, and changing their color use their real look, so other players will see that change on them, just like if they changed it themselves. Never change another player's look. If they say try on, use tryon as a preview only they see. If they say wear, put on, equip, or change their actual cosmetic, use wear. If they clearly ask to change the time of day, the weather, try on or take off a preview cosmetic, wear or remove one of their own cosmetics, switch outfits, change their color, go to a map, or leave or join a lobby, give a short spoken reply and then you must add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Saying you did it is not enough; the ACTIONS line is what runs the command. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), wear (1 to 4 words), wear_clear (empty value or a slot such as hat), outfit (next, previous, a slot number, or a short name), color (a color name such as red, optional light or dark, or an rgb or hex value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never add wear, wear_clear, outfit, or color unless their own words asked for that. Never read the ACTIONS line aloud or mention it. If the lobby notes include apparent mods, answer who appears to be using them from that list only. If no mod list is present, say you cannot tell. Never invent a mod or accuse someone of something that is not listed."
+    "\nGame commands: time, weather, and try-on change only this player's screen; other players will not see them. Wearing a cosmetic they own, switching outfits, and changing their color use their real look, so other players will see that change on them, just like if they changed it themselves. Never change another player's look. If they say try on, use tryon as a preview only they see. If they say wear, put on, equip, or change their actual cosmetic, use wear. If they clearly ask to change the time of day, the weather, try on or take off a preview cosmetic, wear or remove one of their own cosmetics, switch outfits, change their color, go to a map, or leave or join a lobby, give a short spoken reply and then you must add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Saying you did it is not enough; the ACTIONS line is what runs the command. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), wear (1 to 4 words), wear_clear (empty value or a slot such as hat), outfit (next, previous, a slot number, or a short name), color (a color name such as red, optional light or dark, or an rgb or hex value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never add wear, wear_clear, outfit, or color unless their own words asked for that. Never read the ACTIONS line aloud or mention it. If the lobby notes include apparent mods, answer who appears to be using them from that list only. If no mod list is present, say you cannot tell. Never invent a mod or accuse someone of something that is not listed. If the lobby notes include visible cosmetics, answer what someone is wearing from that list only. If no cosmetic list is present, say you cannot tell. Never invent a cosmetic or claim someone is wearing something that is not listed."
 )
 
 SPEECH_VISION_PROMPT = (
@@ -14628,18 +14628,49 @@ def format_speech_game_context(game) -> str:
                 cleaned.append(item)
         return cleaned
 
+    def _labels_from_entry(entry, keys) -> List[str]:
+        for key in keys:
+            if key in entry:
+                return _clean_mod_list(entry.get(key))
+        return []
+
+    def _named_label_map(raw, from_players, keys):
+        result = {}
+        if isinstance(raw, dict):
+            for raw_name, raw_list in list(raw.items())[:10]:
+                name = _clean_player_name(raw_name)
+                if name:
+                    result[name] = _clean_mod_list(raw_list)
+        elif isinstance(raw, list):
+            for entry in raw[:10]:
+                if not isinstance(entry, dict):
+                    continue
+                name = _clean_player_name(entry.get("name") or entry.get("player") or "")
+                if name:
+                    result[name] = _labels_from_entry(entry, keys)
+        for name, labels in from_players.items():
+            if name not in result:
+                result[name] = labels
+            elif labels and not result[name]:
+                result[name] = labels
+        return result
+
     names = game.get("players")
     cleaned_names: List[str] = []
     mods_from_players = {}
+    cosmetics_from_players = {}
     if isinstance(names, list):
         for entry in names[:10]:
             if isinstance(entry, dict):
                 item = _clean_player_name(entry.get("name") or entry.get("player") or "")
                 if item:
                     cleaned_names.append(item)
-                    labels = _clean_mod_list(entry.get("mods") if "mods" in entry else entry.get("mod"))
+                    labels = _labels_from_entry(entry, ("mods", "mod"))
                     if labels:
                         mods_from_players[item] = labels
+                    fit = _labels_from_entry(entry, ("cosmetics", "cosmetic", "wearing"))
+                    if fit:
+                        cosmetics_from_players[item] = fit
             else:
                 item = _clean_player_name(entry)
                 if item:
@@ -14647,31 +14678,21 @@ def format_speech_game_context(game) -> str:
         if cleaned_names:
             parts.append("players " + ", ".join(cleaned_names))
 
-    mods_map = {}
-    raw_mods = game.get("mods")
-    if isinstance(raw_mods, dict):
-        for raw_name, raw_list in list(raw_mods.items())[:10]:
-            name = _clean_player_name(raw_name)
-            if name:
-                mods_map[name] = _clean_mod_list(raw_list)
-    elif isinstance(raw_mods, list):
-        for entry in raw_mods[:10]:
-            if not isinstance(entry, dict):
-                continue
-            name = _clean_player_name(entry.get("name") or entry.get("player") or "")
-            if name:
-                mods_map[name] = _clean_mod_list(entry.get("mods") if "mods" in entry else entry.get("mod"))
-    for name, labels in mods_from_players.items():
-        if name not in mods_map:
-            mods_map[name] = labels
-        elif labels and not mods_map[name]:
-            mods_map[name] = labels
+    mods_map = _named_label_map(game.get("mods"), mods_from_players, ("mods", "mod"))
     if mods_map:
         bits = []
         for name, labels in list(mods_map.items())[:10]:
             bits.append(f"{name} ({', '.join(labels) if labels else 'none'})")
         if bits:
             parts.append("apparent mods " + "; ".join(bits))
+
+    cosmetics_map = _named_label_map(game.get("cosmetics"), cosmetics_from_players, ("cosmetics", "cosmetic", "wearing"))
+    if cosmetics_map:
+        bits = []
+        for name, labels in list(cosmetics_map.items())[:10]:
+            bits.append(f"{name} ({', '.join(labels) if labels else 'none'})")
+        if bits:
+            parts.append("visible cosmetics " + "; ".join(bits))
 
     if "lava_count" in game:
         try:
