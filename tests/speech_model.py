@@ -45,6 +45,17 @@ def main_check():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), encoding="utf-8").read()
     check("chat hooks the speech path", "served_version(user_plan, model) == \"speech\"" in src)
     check("upload image hooks the speech path", "finish_speech_turn" in src and "What you can see right now:" in src)
+    poem = main.format_speech_reply("Here's a few quick lines of poetry. Roses are red.")
+    check("strips poetry announcer", poem == "Roses are red.")
+    joke = main.format_speech_reply("Sure, I'll tell you a joke. Why did the chicken cross the road?")
+    check("strips a joke announcer", joke == "Why did the chicken cross the road?")
+    story = main.format_speech_reply("Let me tell you a short story. Once there was a quiet river.")
+    check("strips a story announcer", story == "Once there was a quiet river.")
+    kept = main.format_speech_reply("Here's the red tree on your left.")
+    check("keeps a real here's answer", kept == "Here's the red tree on your left.")
+    check("speech prompt says just do the task", "just do the requested task" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech prompt forbids announcer intros", "never introduce" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech max tokens allows longer spoken tasks", main.SPEECH_MAX_TOKENS == 640)
     print("speech model tests passed")
 
 
