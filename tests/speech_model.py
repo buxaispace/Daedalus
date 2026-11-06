@@ -142,6 +142,26 @@ def main_check():
     check("does not infer from a time question", acts == [])
     spoken, acts = main.parse_speech_output("Going.", "go to night")
     check("go to night is time not travel", acts == [{"type": "time", "value": "night"}])
+    mods_line = main.format_speech_game_context({
+        "in_room": True,
+        "map": "canyons",
+        "player_count": 3,
+        "players": ["You*", "Alice", "Bob"],
+        "mods": {"Alice": ["CosmetX"], "Bob": []},
+        "position": {"x": 9, "y": 8},
+    })
+    check("game context includes apparent mods", "apparent mods" in mods_line and "Alice (CosmetX)" in mods_line and "Bob (none)" in mods_line)
+    check("mod context still drops positions", "9" not in mods_line and "position" not in mods_line)
+    obj_line = main.format_speech_game_context({
+        "players": [{"name": "Alice", "mods": ["CosmetX"]}, {"name": "Bob"}],
+    })
+    check("game context reads mods from player objects", "players Alice, Bob" in obj_line and "Alice (CosmetX)" in obj_line)
+    dirty = main.format_speech_game_context({"mods": {"Al<ice>": ["Evil();"]}})
+    check("mod names are sanitized", "Alice (Evil)" in dirty and "<" not in dirty and ";" not in dirty)
+    none_line = main.format_speech_game_context({"players": ["Alice"], "map": "forest"})
+    check("omits apparent mods when none were sent", "apparent mods" not in none_line)
+    check("speech prompt can answer from listed mods", "apparent mods" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech prompt does not invent mods", "never invent a mod" in main.SPEECH_SYSTEM_PROMPT.lower())
     print("speech model tests passed")
 
 
