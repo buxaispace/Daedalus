@@ -7,10 +7,10 @@ import main
 
 EXPECTED = {
     "free": ("daedalus-1.0",),
-    "plus": ("daedalus-1.0", "daedalus-1.1"),
-    "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
-    "pilot": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
-    "commander": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
+    "plus": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1"),
+    "premium": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2"),
+    "pilot": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
+    "commander": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
 }
 PREMIUM_VERSIONS = {
     "daedalus-1.0": "1.0",
