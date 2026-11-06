@@ -162,6 +162,32 @@ def main_check():
     check("omits apparent mods when none were sent", "apparent mods" not in none_line)
     check("speech prompt can answer from listed mods", "apparent mods" in main.SPEECH_SYSTEM_PROMPT.lower())
     check("speech prompt does not invent mods", "never invent a mod" in main.SPEECH_SYSTEM_PROMPT.lower())
+    fits_line = main.format_speech_game_context({
+        "in_room": True,
+        "map": "canyons",
+        "player_count": 3,
+        "players": ["You*", "Alice", "Bob"],
+        "cosmetics": {"You*": ["cowboy hat"], "Alice": ["top hat", "round glasses"], "Bob": []},
+        "position": {"x": 9, "y": 8},
+    })
+    check("game context includes visible cosmetics", "visible cosmetics" in fits_line and "You* (cowboy hat)" in fits_line and "Alice (top hat, round glasses)" in fits_line and "Bob (none)" in fits_line)
+    check("cosmetic context still drops positions", "9" not in fits_line and "position" not in fits_line)
+    fit_obj = main.format_speech_game_context({
+        "players": [{"name": "Alice", "cosmetics": ["top hat"]}, {"name": "Bob", "wearing": ["round glasses"]}],
+    })
+    check("game context reads cosmetics from player objects", "players Alice, Bob" in fit_obj and "Alice (top hat)" in fit_obj and "Bob (round glasses)" in fit_obj)
+    dirty_fit = main.format_speech_game_context({"cosmetics": {"Al<ice>": ["Evil(); hat"]}})
+    check("cosmetic names are sanitized", "Alice (Evil hat)" in dirty_fit and "<" not in dirty_fit and ";" not in dirty_fit)
+    none_fit = main.format_speech_game_context({"players": ["Alice"], "map": "forest", "mods": {"Alice": ["CosmetX"]}})
+    check("omits visible cosmetics when none were sent", "visible cosmetics" not in none_fit and "apparent mods" in none_fit)
+    both_line = main.format_speech_game_context({
+        "players": ["Alice"],
+        "mods": {"Alice": ["CosmetX"]},
+        "cosmetics": {"Alice": ["top hat"]},
+    })
+    check("keeps mods and cosmetics together", "Alice (CosmetX)" in both_line and "Alice (top hat)" in both_line)
+    check("speech prompt can answer from listed cosmetics", "visible cosmetics" in main.SPEECH_SYSTEM_PROMPT.lower())
+    check("speech prompt does not invent cosmetics", "never invent a cosmetic" in main.SPEECH_SYSTEM_PROMPT.lower())
     print("speech model tests passed")
 
 
