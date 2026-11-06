@@ -14063,7 +14063,7 @@ SPEECH_SYSTEM_PROMPT = (
     "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being an AI, a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
     "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
     "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
-    "\nGame commands change only this player's screen; other players will not see them. If they clearly ask to change the time of day, the weather, try on or take off a cosmetic, go to a map, or leave or join a lobby, give the spoken reply as usual and then add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never read the ACTIONS line aloud or mention it."
+    "\nGame commands: time, weather, and try-on change only this player's screen; other players will not see them. Wearing a cosmetic they own, switching outfits, and changing their color use their real look, so other players will see that change on them, just like if they changed it themselves. Never change another player's look. If they say try on, use tryon as a preview only they see. If they say wear, put on, equip, or change their actual cosmetic, use wear. If they clearly ask to change the time of day, the weather, try on or take off a preview cosmetic, wear or remove one of their own cosmetics, switch outfits, change their color, go to a map, or leave or join a lobby, give the spoken reply as usual and then add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), wear (1 to 4 words), wear_clear (empty value or a slot such as hat), outfit (next, previous, a slot number, or a short name), color (a color name such as red, optional light or dark, or an rgb or hex value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never add wear, wear_clear, outfit, or color unless their own words asked for that. Never read the ACTIONS line aloud or mention it."
 )
 
 SPEECH_VISION_PROMPT = (
@@ -14158,6 +14158,102 @@ def speech_asks_room(text: str) -> bool:
     return bool(_SPEECH_ASKS_ROOM.search(text or ""))
 
 
+SPEECH_WEAR_SLOTS = frozenset({
+    "hat", "face", "badge", "shirt", "arms", "arm", "pants", "chest", "back",
+    "fur", "ears", "nose", "glasses", "eyes", "mouth", "hair", "neck", "tattoo", "all",
+})
+SPEECH_COLOR_NAMES = frozenset({
+    "red", "orange", "yellow", "green", "blue", "purple", "pink", "white", "black",
+    "brown", "cyan", "teal", "magenta", "lime", "gold", "gray", "grey", "navy",
+    "maroon", "beige", "tan", "violet", "indigo", "aqua", "coral", "peach",
+    "salmon", "crimson", "silver", "random",
+})
+SPEECH_COLOR_MODIFIERS = frozenset({"light", "dark", "bright", "deep", "pale"})
+_SPEECH_COLOR_NAME_ALT = (
+    r"(?:(?:light|dark|bright|deep|pale)\s+)?"
+    r"(?:red|orange|yellow|green|blue|purple|pink|white|black|brown|cyan|teal|"
+    r"magenta|lime|gold|gr[ae]y|navy|maroon|beige|tan|violet|indigo|aqua|coral|"
+    r"peach|salmon|crimson|silver|random)"
+)
+_SPEECH_ASKS_WEAR = re.compile(
+    r"\b(?:wear|equip|unequip)\b|"
+    r"\bput on\b|"
+    r"\b(?:take off|remove)\s+(?:my|this|the)\b|"
+    r"\b(?:change|switch)\s+my\s+(?:hat|shirt|face|badge|fur|cosmetic)s?\b",
+    re.I,
+)
+_SPEECH_ASKS_OUTFIT = re.compile(
+    r"\boutfits?\b|"
+    r"\b(?:next|previous|prev|last|other)\s+(?:outfit|look|fit)\b|"
+    r"\b(?:switch|change|swap)\s+(?:my\s+)?(?:outfit|look|fit)\b",
+    re.I,
+)
+_SPEECH_ASKS_COLOR = re.compile(
+    r"\b(?:dye|paint me|paint my|colou?r me|recolou?r)\b|"
+    r"\b(?:make me|turn me|paint me|dye me)\s+(?:a\s+|an\s+)?" + _SPEECH_COLOR_NAME_ALT + r"\b|"
+    r"\b(?:change|set|switch)\s+my\s+(?:colou?r|fur|skin)\b|"
+    r"\b(?:change|set|switch)\s+(?:my\s+)?colou?r\s+to\b",
+    re.I,
+)
+
+
+def speech_asks_wear(text: str) -> bool:
+    return bool(_SPEECH_ASKS_WEAR.search(text or ""))
+
+
+def speech_asks_outfit(text: str) -> bool:
+    return bool(_SPEECH_ASKS_OUTFIT.search(text or ""))
+
+
+def speech_asks_color(text: str) -> bool:
+    return bool(_SPEECH_ASKS_COLOR.search(text or ""))
+
+
+def _speech_clean_outfit(val: str) -> str:
+    text = (val or "").strip().lower()
+    if text in {"next", "previous", "prev", "last"}:
+        return "previous" if text in {"previous", "prev", "last"} else "next"
+    if re.fullmatch(r"\d{1,2}", text):
+        n = int(text)
+        if 1 <= n <= 20:
+            return str(n)
+        return ""
+    return _speech_clean_words(text, 4)
+
+
+def _speech_clean_color(val: str) -> str:
+    text = (val or "").strip().lower()
+    if not text:
+        return ""
+    hexm = re.fullmatch(r"#?([0-9a-f]{3}|[0-9a-f]{6})", text)
+    if hexm:
+        return "#" + hexm.group(1)
+    nums = re.findall(r"\d+(?:\.\d+)?", text)
+    if len(nums) == 3:
+        return " ".join(nums[:3])
+    cleaned = _speech_clean_words(text, 3)
+    words = cleaned.split()
+    if not words:
+        return ""
+    name = words[-1]
+    if name not in SPEECH_COLOR_NAMES:
+        return ""
+    if len(words) == 1:
+        return name
+    if len(words) == 2 and words[0] in SPEECH_COLOR_MODIFIERS:
+        return words[0] + " " + name
+    return name
+
+
+def _speech_clean_slot(val: str) -> str:
+    cleaned = _speech_clean_words(val, 1)
+    if cleaned == "arm":
+        cleaned = "arms"
+    if cleaned in SPEECH_WEAR_SLOTS:
+        return cleaned
+    return ""
+
+
 def _speech_clean_words(val: str, max_words: int = 4) -> str:
     text = re.sub(r"[^a-z0-9\s-]+", "", (val or "").lower())
     text = re.sub(r"\s+", " ", text).strip()
@@ -14170,7 +14266,7 @@ def _speech_clean_words(val: str, max_words: int = 4) -> str:
 
 
 def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
-    """Whitelist in-game actions. Travel and room only survive when the player's own words asked for them."""
+    """Whitelist in-game actions. Travel, room, wear, outfit, and color only survive when the player's own words asked for them."""
     if not isinstance(items, list):
         return []
     out: List[dict] = []
@@ -14198,6 +14294,25 @@ def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
         elif typ == "travel":
             if speech_asks_travel(user_text):
                 cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""), 6)
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "wear":
+            if speech_asks_wear(user_text):
+                cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "wear_clear":
+            if speech_asks_wear(user_text):
+                slot = _speech_clean_slot(str(raw_val if raw_val is not None else ""))
+                rec = {"type": typ, "value": slot}
+        elif typ == "outfit":
+            if speech_asks_outfit(user_text):
+                cleaned = _speech_clean_outfit(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "color":
+            if speech_asks_color(user_text):
+                cleaned = _speech_clean_color(str(raw_val if raw_val is not None else ""))
                 if cleaned:
                     rec = {"type": typ, "value": cleaned}
         if not rec:
