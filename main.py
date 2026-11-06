@@ -14063,6 +14063,7 @@ SPEECH_SYSTEM_PROMPT = (
     "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being an AI, a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
     "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
     "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
+    "\nGame commands change only this player's screen; other players will not see them. If they clearly ask to change the time of day, the weather, try on or take off a cosmetic, go to a map, or leave or join a lobby, give the spoken reply as usual and then add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never read the ACTIONS line aloud or mention it."
 )
 
 SPEECH_VISION_PROMPT = (
@@ -14080,6 +14081,7 @@ def format_speech_reply(text: str) -> str:
     text = strip_api_status_text(text or "")
     if not text:
         return ""
+    text = re.sub(r"(?is)(?:^|\s)ACTIONS:\s*\[.*?\]\s*", " ", text)
     text = re.sub(r"```[\s\S]*?```", " ", text)
     text = re.sub(r"`([^`]+)`", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text)
@@ -14131,6 +14133,143 @@ def format_speech_reply(text: str) -> str:
     return text.strip()
 
 
+SPEECH_GAME_CONTEXT: "contextvars.ContextVar[str]" = contextvars.ContextVar("speech_game_context", default="")
+SPEECH_MAX_ACTIONS = 4
+SPEECH_TIME_VALUES = frozenset({"day", "night", "evening", "dawn", "normal"})
+SPEECH_WEATHER_VALUES = frozenset({"rain", "clear", "normal"})
+SPEECH_ROOM_VALUES = frozenset({"leave", "private", "public", "rejoin"})
+_SPEECH_ASKS_TRAVEL = re.compile(
+    r"\b(?:take me|send me|bring me|warp me|teleport me|travel)\b.{0,40}\b(?:to|into)\b|"
+    r"\b(?:go|head|warp|teleport|travel)\s+(?:to|into)\b",
+    re.I,
+)
+_SPEECH_ASKS_ROOM = re.compile(
+    r"\b(?:leave|exit|quit|disconnect)(?:\s+\w+){0,3}\s+(?:this\s+|the\s+|my\s+)?(?:lobby|room|server|match)\b|"
+    r"\b(?:disconnect(?:\s+me)?|go offline|rejoin|private room|public lobby|join a (?:private|public))\b",
+    re.I,
+)
+
+
+def speech_asks_travel(text: str) -> bool:
+    return bool(_SPEECH_ASKS_TRAVEL.search(text or ""))
+
+
+def speech_asks_room(text: str) -> bool:
+    return bool(_SPEECH_ASKS_ROOM.search(text or ""))
+
+
+def _speech_clean_words(val: str, max_words: int = 4) -> str:
+    text = re.sub(r"[^a-z0-9\s-]+", "", (val or "").lower())
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    words = text.split()
+    if len(words) > max_words:
+        text = " ".join(words[:max_words])
+    return text[:40].strip()
+
+
+def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
+    """Whitelist in-game actions. Travel and room only survive when the player's own words asked for them."""
+    if not isinstance(items, list):
+        return []
+    out: List[dict] = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or len(out) >= SPEECH_MAX_ACTIONS:
+            continue
+        typ = str(item.get("type") or "").strip().lower()
+        raw_val = item.get("value")
+        val = str(raw_val if raw_val is not None else "").strip().lower()
+        rec = None
+        if typ == "time" and val in SPEECH_TIME_VALUES:
+            rec = {"type": typ, "value": val}
+        elif typ == "weather" and val in SPEECH_WEATHER_VALUES:
+            rec = {"type": typ, "value": val}
+        elif typ == "room" and val in SPEECH_ROOM_VALUES:
+            if speech_asks_room(user_text):
+                rec = {"type": typ, "value": val}
+        elif typ == "tryon":
+            cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""))
+            if cleaned:
+                rec = {"type": typ, "value": cleaned}
+        elif typ == "tryon_clear":
+            rec = {"type": typ, "value": ""}
+        elif typ == "travel":
+            if speech_asks_travel(user_text):
+                cleaned = _speech_clean_words(str(raw_val if raw_val is not None else ""), 6)
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        if not rec:
+            continue
+        key = (rec["type"], rec["value"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(rec)
+    return out
+
+
+def format_speech_game_context(game) -> str:
+    """Short lobby snapshot for the speech model. Names and counts only, never positions."""
+    if not isinstance(game, dict):
+        return ""
+    parts: List[str] = []
+    if "in_room" in game:
+        parts.append("in a room" if game.get("in_room") else "not in a room")
+    for key, label in (("map", "map"), ("zone", "zone"), ("mode", "mode")):
+        text = re.sub(r"[^a-zA-Z0-9 _-]+", "", str(game.get(key) or ""))[:40].strip()
+        if text:
+            parts.append(f"{label} {text}")
+    if "player_count" in game:
+        try:
+            n = int(game.get("player_count"))
+            if 0 <= n <= 100:
+                parts.append(f"{n} players")
+        except (TypeError, ValueError):
+            pass
+    names = game.get("players")
+    if isinstance(names, list):
+        cleaned = []
+        for name in names[:10]:
+            item = re.sub(r"[^a-zA-Z0-9 _*\-]+", "", str(name))[:32].strip()
+            if item:
+                cleaned.append(item)
+        if cleaned:
+            parts.append("players " + ", ".join(cleaned))
+    if "lava_count" in game:
+        try:
+            n = int(game.get("lava_count"))
+            if 0 <= n <= 100:
+                parts.append(f"{n} lava")
+        except (TypeError, ValueError):
+            pass
+    return ", ".join(parts)
+
+
+def parse_speech_output(raw: str, user_text: str = "") -> Tuple[str, List[dict]]:
+    """Split spoken text from a trailing ACTIONS line or a {say, actions} object."""
+    raw = raw or ""
+    stripped = raw.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            obj = json.loads(stripped)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict) and ("say" in obj or "actions" in obj):
+            spoken = str(obj.get("say") or "")
+            return spoken, sanitize_speech_actions(obj.get("actions"), user_text)
+    match = re.search(r"(?is)\n?\s*ACTIONS:\s*(\[[\s\S]*\])\s*$", raw)
+    if match:
+        spoken = raw[: match.start()]
+        try:
+            items = json.loads(match.group(1))
+        except Exception:
+            items = []
+        return spoken, sanitize_speech_actions(items, user_text)
+    return raw, []
+
+
 def describe_image_for_speech(data_url: str) -> str:
     raw = call_llm_with_failover(
         VISION_MODEL,
@@ -14158,6 +14297,9 @@ def build_speech_messages(db: Session, user: User, conv: Conversation, vision_no
             msgs.append({"role": m.role, "content": content})
     if vision_note:
         msgs.append({"role": "system", "content": "What you can see right now: " + vision_note})
+    game_note = SPEECH_GAME_CONTEXT.get()
+    if game_note:
+        msgs.append({"role": "system", "content": "The game right now (answer from this; you never know where players are): " + game_note + "."})
     return msgs
 
 
@@ -14202,7 +14344,8 @@ async def finish_speech_turn(
         USE_OPENROUTER.reset(saved_or)
         HOLD_PRIMARY.reset(saved_hold)
         STREAM_CONV.reset(saved_stream)
-    final = format_speech_reply(raw or "") or SPEECH_BUSY_REPLY
+    spoken, actions = parse_speech_output(raw or "", user_text or "")
+    final = format_speech_reply(spoken) or SPEECH_BUSY_REPLY
     asst = Message(conversation_id=conv.id, role="assistant", content=final)
     db.add(asst)
     conv.updated_at = datetime.now(timezone.utc)
@@ -14222,6 +14365,7 @@ async def finish_speech_turn(
         "trace": ["Daedalus Speech"],
         "usage": usage_status(db, user),
         "message_id": asst.id,
+        "actions": actions,
     })
 
 
@@ -15308,7 +15452,13 @@ def api_chat_payload(resp, conversation_id: int) -> JSONResponse:
     reply = strip_api_status_text(str(payload.get("reply") or ""))
     if not reply:
         reply = EMPTY_REPLY_MESSAGE
-    return JSONResponse({"reply": reply, "conversation_id": conversation_id, "model": payload.get("model") or ""})
+    raw_actions = payload.get("actions")
+    actions = []
+    if isinstance(raw_actions, list):
+        for item in raw_actions[:4]:
+            if isinstance(item, dict) and item.get("type"):
+                actions.append({"type": str(item.get("type")), "value": str(item.get("value") or "")})
+    return JSONResponse({"reply": reply, "conversation_id": conversation_id, "model": payload.get("model") or "", "actions": actions})
 
 
 class ApiChatBody(BaseModel):
@@ -15316,6 +15466,7 @@ class ApiChatBody(BaseModel):
     image: Optional[str] = None
     conversation_id: Optional[int] = None
     model: Optional[str] = None
+    game: Optional[Dict[str, Any]] = None
 
 
 class PreviewFixRequest(BaseModel):
@@ -15626,28 +15777,32 @@ async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorization
     image = (body.image or "").strip()
     if not message and not image:
         return JSONResponse({"error": "Empty message"}, status_code=400)
-    if body.conversation_id:
-        conv = get_user_conversation(db, user, body.conversation_id)
-        conv_id = conv.id
-    else:
-        created = await create_conversation(temporary=None, folder=None, user=user, db=db)
-        conv_id = int(_response_json(created).get("id") or 0)
-        if not conv_id:
-            return JSONResponse({"error": "Could not start a chat."}, status_code=500)
-    if image:
-        try:
-            data, mime, fname = decode_data_image(image)
-        except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        upload = upload_file_from_bytes(data, fname, mime)
-        resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+    game_token = SPEECH_GAME_CONTEXT.set(format_speech_game_context(body.game))
+    try:
+        if body.conversation_id:
+            conv = get_user_conversation(db, user, body.conversation_id)
+            conv_id = conv.id
+        else:
+            created = await create_conversation(temporary=None, folder=None, user=user, db=db)
+            conv_id = int(_response_json(created).get("id") or 0)
+            if not conv_id:
+                return JSONResponse({"error": "Could not start a chat."}, status_code=500)
+        if image:
+            try:
+                data, mime, fname = decode_data_image(image)
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            upload = upload_file_from_bytes(data, fname, mime)
+            resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+            return api_chat_payload(resp, conv_id)
+        resp = await chat(
+            message=message, conversation_id=conv_id, model=body.model,
+            mcp_decision=None, desktop_app=None, regenerate=None, edit_message_id=None, deep_research=None,
+            user=user, db=db,
+        )
         return api_chat_payload(resp, conv_id)
-    resp = await chat(
-        message=message, conversation_id=conv_id, model=body.model,
-        mcp_decision=None, desktop_app=None, regenerate=None, edit_message_id=None, deep_research=None,
-        user=user, db=db,
-    )
-    return api_chat_payload(resp, conv_id)
+    finally:
+        SPEECH_GAME_CONTEXT.reset(game_token)
 
 
 @app.post("/reset")
