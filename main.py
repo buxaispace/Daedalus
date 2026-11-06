@@ -14050,7 +14050,7 @@ async def sandbox_file(token: str, user: User = Depends(get_current_user)):
     return Response(content=row["bytes"], media_type=row.get("mime") or "application/octet-stream", headers={"Cache-Control": "private, max-age=600"})
 
 
-SPEECH_MAX_TOKENS = 320
+SPEECH_MAX_TOKENS = 640
 SPEECH_VISION_MAX_TOKENS = 220
 SPEECH_TEMPERATURE = 0.45
 SPEECH_HISTORY_LIMIT = 6
@@ -14058,7 +14058,8 @@ SPEECH_BUSY_REPLY = "I couldn't get that just now. Try again."
 
 SPEECH_SYSTEM_PROMPT = (
     "You are Daedalus by AstroVectAI, a private in-ear assistant. The user hears your reply spoken aloud in a headset.\n"
-    "Speak naturally, like a helpful teammate talking out loud. Give one reply in 1 to 3 short sentences unless they clearly ask for more detail. Never repeat yourself, never restate the same answer, and never add a second version of the reply.\n"
+    "Speak naturally, like a helpful teammate talking out loud. Just do the requested task. If they ask a question, answer it. If they ask you to read, recite, tell, or perform something, start doing that immediately. Keep everyday answers to 1 to 3 short sentences, but when they ask for a poem, story, lyrics, or anything longer, deliver that content in full.\n"
+    "Never introduce, preview, or announce what you are about to say. Do not start with phrases such as here is, here's a few, sure, let me, I'll read, or a few quick lines. Other people may hear the headset, so never add setup, commentary, or a second version of the reply. Never repeat yourself.\n"
     "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being an AI, a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
     "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
     "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
@@ -14090,6 +14091,24 @@ def format_speech_reply(text: str) -> str:
     text = re.sub(r"(?m)^\s*\d+\.\s+", "", text)
     text = re.sub(r"(?i)^\s*(answer|reply|response)\s*:\s*", "", text)
     text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(
+        r"(?i)^(sure|okay|ok|alright|of course)[,.]?\s+(here(?:'s| is| are)|let me|i(?:'ll| will| can))\b[^.!?]*[.!?]\s*",
+        "",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"(?i)^here(?:'s| is| are)\s+(?:a\s+|some\s+|a few\s+)?(?:quick\s+|short\s+|brief\s+)?(?:few\s+)?(?:lines?(?:\s+of)?|poem|poetry|verse|story|joke|song|rhyme|summary|answer|tip|example)\b[^.!?]*[.!?]\s*",
+        "",
+        text,
+        count=1,
+    )
+    text = re.sub(
+        r"(?i)^(?:let me|i(?:'ll| will| can))\s+(?:read|recite|give|share|tell|explain|sing|say)\b[^.!?]*[.!?]\s*",
+        "",
+        text,
+        count=1,
+    )
     parts = re.split(r"(?<=[.!?])\s+", text)
     kept: List[str] = []
     seen = set()
