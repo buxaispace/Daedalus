@@ -635,6 +635,8 @@ MODEL_SLUG_ALIASES = {
     "gpt-6.1-sol": "daedalus-sol", "openai/gpt-6.1-sol": "daedalus-sol",
     "daedalus-astra": "daedalus-astra", "astra": "daedalus-astra", "commander": "daedalus-astra",
     "gpt-6-astra": "daedalus-astra", "openai/gpt-6-astra": "daedalus-astra",
+    "daedalus-speech": "daedalus-speech", "speech": "daedalus-speech",
+    "voice": "daedalus-speech", "daedalus-voice": "daedalus-speech",
 }
 PUBLIC_MODEL_SLUGS = ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra")
 # Pilot and Commander sit above Premium. For the shared 1.0/1.1/1.2 stack they use the Premium tier;
@@ -719,11 +721,13 @@ def served_brand(version: str, served_models: Optional[List[str]] = None) -> str
     """Public badge. A 1.0 turn that the vision model actually answered is labeled Vision."""
     if version == "1.0" and any("qwen" in (s or "").lower() for s in (served_models or [])):
         return "Daedalus Vision"
-    return {"sol": "Pilot", "astra": "Commander"}.get(version) or f"Daedalus {version}"
+    return {"sol": "Pilot", "astra": "Commander", "speech": "Daedalus Speech"}.get(version) or f"Daedalus {version}"
 
 
 def is_legacy_11(plan: str, requested_model: Optional[str]) -> bool:
     """True for the 1.1 route: Plus on anything except 1.0, or Premium when 1.1 is chosen. Review stays on."""
+    if normalize_model_slug(requested_model) == "daedalus-speech":
+        return False
     p = _plan_tier(plan)
     return (p == "plus" and normalize_model_slug(requested_model) != "daedalus-1.0") or (p == "premium" and normalize_model_slug(requested_model) == "daedalus-1.1")
 
@@ -734,6 +738,8 @@ def served_version(plan: str, requested_model: Optional[str]) -> str:
     Sol and Astra are only used when this plan includes that agent model."""
     slug = normalize_model_slug(requested_model)
     plan_l = (plan or "free").lower()
+    if slug == "daedalus-speech" and slug in allowed_models_for_plan(plan_l):
+        return "speech"
     if slug in AGENT_VERSION_BY_SLUG and slug in allowed_models_for_plan(plan_l):
         return AGENT_VERSION_BY_SLUG[slug]
     if not slug and plan_l in AGENT_PLAN_CONFIG:
@@ -4502,15 +4508,16 @@ def authenticate_personal_api_key(credentials: Optional[HTTPAuthorizationCredent
 
 PLAN_MODEL_ACCESS = {
     "free": ("daedalus-1.0",),
-    "plus": ("daedalus-1.0", "daedalus-1.1"),
-    "premium": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
-    "dev": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2"),
-    "pilot": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
-    "commander": ("daedalus-1.0", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
+    "plus": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1"),
+    "premium": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2"),
+    "dev": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2"),
+    "pilot": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2", "daedalus-sol"),
+    "commander": ("daedalus-1.0", "daedalus-speech", "daedalus-1.1", "daedalus-1.2", "daedalus-sol", "daedalus-astra"),
 }
 MODEL_REQUIRED_PLAN = {
     "daedalus-1.0": "free", "daedalus-1.1": "plus", "daedalus-1.2": "premium",
     "daedalus-sol": "pilot", "daedalus-astra": "commander",
+    "daedalus-speech": "plus",
 }
 
 
@@ -14043,6 +14050,162 @@ async def sandbox_file(token: str, user: User = Depends(get_current_user)):
     return Response(content=row["bytes"], media_type=row.get("mime") or "application/octet-stream", headers={"Cache-Control": "private, max-age=600"})
 
 
+SPEECH_MAX_TOKENS = 320
+SPEECH_VISION_MAX_TOKENS = 220
+SPEECH_TEMPERATURE = 0.45
+SPEECH_HISTORY_LIMIT = 6
+SPEECH_BUSY_REPLY = "I couldn't get that just now. Try again."
+
+SPEECH_SYSTEM_PROMPT = (
+    "You are Daedalus by AstroVectAI, a private in-ear assistant. The user hears your reply spoken aloud in a headset.\n"
+    "Speak naturally, like a helpful teammate talking out loud. Give one reply in 1 to 3 short sentences unless they clearly ask for more detail. Never repeat yourself, never restate the same answer, and never add a second version of the reply.\n"
+    "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being an AI, a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
+    "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
+    "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
+)
+
+SPEECH_VISION_PROMPT = (
+    "Describe this screenshot for a spoken in-game assistant. In 2 to 4 short sentences, name visible objects, players, UI text, locations and anything that would help answer a spoken question. "
+    "Do not guess beyond the image. No markdown, lists, headings, asterisks or search queries."
+)
+
+
+def is_speech_slug(requested: Optional[str]) -> bool:
+    return normalize_model_slug(requested) == "daedalus-speech"
+
+
+def format_speech_reply(text: str) -> str:
+    """One spoken reply: strip markdown (especially asterisks TTS would read aloud) and drop repeated sentences."""
+    text = strip_api_status_text(text or "")
+    if not text:
+        return ""
+    text = re.sub(r"```[\s\S]*?```", " ", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", text)
+    text = re.sub(r"(\*\*|__)(.*?)(\1)", r"\2", text)
+    text = re.sub(r"(?<![\w*])(\*|_)([^*\n]+?)\1(?![\w*])", r"\2", text)
+    text = text.replace("*", "")
+    text = re.sub(r"[#>`]+", " ", text)
+    text = re.sub(r"(?m)^\s*[-•]+\s+", "", text)
+    text = re.sub(r"(?m)^\s*\d+\.\s+", "", text)
+    text = re.sub(r"(?i)^\s*(answer|reply|response)\s*:\s*", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    kept: List[str] = []
+    seen = set()
+    for part in parts:
+        piece = part.strip()
+        if not piece:
+            continue
+        norm = re.sub(r"[^a-z0-9]+", "", piece.lower())
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        kept.append(piece)
+    text = " ".join(kept).strip()
+    if len(text) >= 40:
+        half = len(text) // 2
+        left = text[:half].strip(" .,!?;:")
+        right = text[half:].strip(" .,!?;:")
+        if left and left.lower() == right.lower():
+            text = text[:half].strip()
+    return text.strip()
+
+
+def describe_image_for_speech(data_url: str) -> str:
+    raw = call_llm_with_failover(
+        VISION_MODEL,
+        [{"role": "user", "content": [
+            {"type": "text", "text": SPEECH_VISION_PROMPT},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ]}],
+        0.1,
+        SPEECH_VISION_MAX_TOKENS,
+        True,
+    ) or ""
+    return format_speech_reply(raw)
+
+
+def build_speech_messages(db: Session, user: User, conv: Conversation, vision_note: str = "") -> List[dict]:
+    rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(SPEECH_HISTORY_LIMIT).all()
+    rows = list(reversed(rows))
+    msgs: List[dict] = [{"role": "system", "content": SPEECH_SYSTEM_PROMPT}]
+    for m in rows:
+        content = strip_hidden_ctx_for_ui(strip_message_thumb(m.content or ""))
+        if m.role == "assistant":
+            content = format_speech_reply(content)
+        content = (content or "").strip()[:1500]
+        if content:
+            msgs.append({"role": m.role, "content": content})
+    if vision_note:
+        msgs.append({"role": "system", "content": "What you can see right now: " + vision_note})
+    return msgs
+
+
+async def finish_speech_turn(
+    db: Session,
+    user: User,
+    conv: Conversation,
+    user_text: str,
+    image_data_url: Optional[str],
+    charged: int,
+    t_start: float,
+):
+    """Fast spoken path: Groq 120B, short prompt, no search/tools/STEM/code gates. Vision is caption-only."""
+    vision_note = ""
+    if image_data_url:
+        try:
+            vision_note = (await asyncio.to_thread(describe_image_for_speech, image_data_url) or "").strip()
+        except Exception as e:
+            print(f"[speech] vision {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            vision_note = ""
+    messages = build_speech_messages(db, user, conv, vision_note)
+    spoken_q = (user_text or "").strip()
+    if spoken_q and not any(m.get("role") == "user" and (m.get("content") or "").strip() for m in messages):
+        messages.append({"role": "user", "content": spoken_q})
+    saved_tier = STRICT_TIER.set("1.1")
+    saved_or = USE_OPENROUTER.set(False)
+    saved_hold = HOLD_PRIMARY.set(True)
+    saved_stream = STREAM_CONV.set(0)
+    raw = ""
+    try:
+        try:
+            raw = await asyncio.to_thread(
+                call_llm_with_failover, MODEL_PAID, messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, False, "low"
+            )
+        except DaedalusBusy:
+            raw = ""
+        except Exception as e:
+            print(f"[speech] {type(e).__name__}: {_cap(e, 200)}", flush=True)
+            raise
+    finally:
+        STRICT_TIER.reset(saved_tier)
+        USE_OPENROUTER.reset(saved_or)
+        HOLD_PRIMARY.reset(saved_hold)
+        STREAM_CONV.reset(saved_stream)
+    final = format_speech_reply(raw or "") or SPEECH_BUSY_REPLY
+    asst = Message(conversation_id=conv.id, role="assistant", content=final)
+    db.add(asst)
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(asst)
+    print(
+        f"[route] conv={conv.id} requested='daedalus-speech' slug=daedalus-speech "
+        f"internal={MODEL_PAID} served=speech badge=Daedalus Speech "
+        f"total={round(time.monotonic() - t_start, 2)}s",
+        flush=True,
+    )
+    return JSONResponse({
+        "reply": final,
+        "title": conv.title,
+        "model": "Daedalus Speech",
+        "model_requested": "daedalus-speech",
+        "trace": ["Daedalus Speech"],
+        "usage": usage_status(db, user),
+        "message_id": asst.id,
+    })
+
+
 @app.post("/chat")
 async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
@@ -14168,6 +14331,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
         user_plan = access_plan(user)
+        if served_version(user_plan, model) == "speech":
+            return await finish_speech_turn(db, user, conv, user_text, None, charged, t_start)
         desktop_flag = _form_flag(desktop_app)
         if mcp_resume is None and not _AGENT_BLOCK.search(user_text) and decide_computer_use(user_text, _prior_computer_use(db, conv.id)):
             conv_id = conv.id
@@ -15253,6 +15418,15 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 log_user_facing_error("/upload", "image")
                 usage_refund(db, user, charged)
                 return JSONResponse({"error": "That image couldn't be read. Try a different file."}, status_code=400)
+
+            if served_version(user_plan, model) == "speech":
+                visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
+                thumb = image_thumb_marker(content)
+                stored_db_msg = visible_bubble + (f"\n{thumb}" if thumb else "")
+                db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
+                conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                return await finish_speech_turn(db, user, conv, (caption or "").strip(), data_url, charged, t_start)
 
             v_prompt = (
                 "Perform a Forensic Visual Feature Extraction on this image:\n"
