@@ -14163,6 +14163,18 @@ SPEECH_TEXT_MODEL_FALLBACK = os.getenv("SPEECH_TEXT_MODEL_FALLBACK", "nvidia/nem
 SPEECH_TTS_MODEL = os.getenv("SPEECH_TTS_MODEL", "heygen/heygen-voice-1-turbo:free").strip()
 SPEECH_TTS_FALLBACK = os.getenv("SPEECH_TTS_FALLBACK", "fish-audio/s2.1-pro-free:free").strip()
 SPEECH_TTS_VOICE = os.getenv("SPEECH_TTS_VOICE", "nadine").strip() or "nadine"
+SPEECH_VOICE_CHOICES = {
+    "nadine": "Nadine",
+    "jonah": "Jonah",
+    "tabitha": "Tabitha",
+    "soren": "Soren",
+    "elowen": "Elowen",
+    "vincent": "Vincent",
+    "jocelyn": "Jocelyn",
+    "marielle": "Marielle",
+    "lucian": "Lucian",
+    "kieran": "Kieran",
+}
 OPENROUTER_TTS_URL = "https://openrouter.ai/api/v1/audio/speech"
 SPEECH_INSPECT_MAX_TOKENS = 800
 SPEECH_VIDEO_FRAMES = 12
@@ -14945,7 +14957,24 @@ def call_speech_text_model(messages: List[dict]) -> str:
         HOLD_PRIMARY.reset(saved_hold)
 
 
-def synthesize_speech_audio(text: str) -> str:
+def normalize_speech_voice(raw: Optional[str] = None) -> str:
+    name = (raw or "").strip().lower()
+    if name in SPEECH_VOICE_CHOICES:
+        return name
+    return SPEECH_TTS_VOICE
+
+
+def normalize_speech_speed(raw) -> Optional[float]:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if 0.7 <= val <= 1.4:
+        return round(val, 2)
+    return None
+
+
+def synthesize_speech_audio(text: str, voice: Optional[str] = None, speed=None) -> str:
     """Return a data URL for spoken audio, or empty if TTS fails. A TTS miss must not fail the turn."""
     spoken = format_speech_reply(text) or ""
     if not spoken:
@@ -14959,27 +14988,63 @@ def synthesize_speech_audio(text: str) -> str:
         "X-Title": "Daedalus by AstroVectAI",
         "Content-Type": "application/json",
     }
-    for model_id in (SPEECH_TTS_MODEL, SPEECH_TTS_FALLBACK):
-        model_id = (model_id or "").strip()
-        if not model_id:
-            continue
-        for fmt in ("mp3", "wav", "pcm"):
-            body = {"model": model_id, "input": spoken[:5000], "voice": SPEECH_TTS_VOICE, "response_format": fmt}
-            try:
-                response = httpx.post(OPENROUTER_TTS_URL, json=body, timeout=httpx.Timeout(30.0, connect=5.0), headers=headers)
-            except Exception as e:
-                print(f"[speech] tts {type(e).__name__} on {model_id}", flush=True)
-                break
-            if response.status_code != 200 or not response.content:
-                print(f"[speech] tts status {response.status_code} on {model_id} fmt={fmt}", flush=True)
+    voices = []
+    for candidate in (normalize_speech_voice(voice), SPEECH_TTS_VOICE):
+        if candidate and candidate not in voices:
+            voices.append(candidate)
+    chosen_speed = speed if isinstance(speed, (int, float)) else normalize_speech_speed(speed)
+    for chosen_voice in voices:
+        for model_id in (SPEECH_TTS_MODEL, SPEECH_TTS_FALLBACK):
+            model_id = (model_id or "").strip()
+            if not model_id:
                 continue
-            ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-            if ctype.startswith("application/json"):
-                continue
-            if not ctype.startswith("audio/"):
-                ctype = "audio/mpeg" if fmt == "mp3" else ("audio/wav" if fmt == "wav" else "audio/pcm")
-            return f"data:{ctype};base64," + base64.b64encode(response.content).decode("ascii")
+            for fmt in ("mp3", "wav", "pcm"):
+                body = {"model": model_id, "input": spoken[:5000], "voice": chosen_voice, "response_format": fmt}
+                attempts = []
+                if chosen_speed is not None and abs(float(chosen_speed) - 1.0) > 0.01:
+                    with_speed = dict(body)
+                    with_speed["speed"] = float(chosen_speed)
+                    attempts.append(with_speed)
+                attempts.append(body)
+                request_failed = False
+                for attempt in attempts:
+                    try:
+                        response = httpx.post(OPENROUTER_TTS_URL, json=attempt, timeout=httpx.Timeout(30.0, connect=5.0), headers=headers)
+                    except Exception as e:
+                        print(f"[speech] tts {type(e).__name__} on {model_id}", flush=True)
+                        request_failed = True
+                        break
+                    if response.status_code != 200 or not response.content:
+                        print(f"[speech] tts status {response.status_code} on {model_id} fmt={fmt}", flush=True)
+                        continue
+                    ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    if ctype.startswith("application/json"):
+                        continue
+                    if not ctype.startswith("audio/"):
+                        ctype = "audio/mpeg" if fmt == "mp3" else ("audio/wav" if fmt == "wav" else "audio/pcm")
+                    return f"data:{ctype};base64," + base64.b64encode(response.content).decode("ascii")
+                if request_failed:
+                    break
     return ""
+
+
+async def maybe_attach_spoken_audio(payload: dict, speak=None, voice=None, speed=None) -> dict:
+    """When Talk asks for audio, speak a successful reply without changing the chat path."""
+    if not isinstance(payload, dict) or not _form_flag(speak):
+        return payload
+    if payload.get("audio") or payload.get("error") or payload.get("mcp_confirm"):
+        return payload
+    reply = (payload.get("reply") or "").strip()
+    if not reply:
+        return payload
+    try:
+        audio = (await asyncio.to_thread(synthesize_speech_audio, reply, voice, speed) or "").strip()
+    except Exception as e:
+        print(f"[speech] tts {type(e).__name__}: {_cap(e, 160)}", flush=True)
+        audio = ""
+    if audio:
+        payload["audio"] = audio
+    return payload
 
 
 def build_speech_messages(db: Session, user: User, conv: Conversation, vision_note: str = "") -> List[dict]:
@@ -15010,6 +15075,8 @@ async def finish_speech_turn(
     charged: int,
     t_start: float,
     video_data_url: Optional[str] = None,
+    speech_voice: Optional[str] = None,
+    speech_speed: Optional[str] = None,
 ):
     """Spoken path: 1.2 inspects a clip when present, a free text model writes the line, then TTS speaks it."""
     vision_note = ""
@@ -15046,7 +15113,7 @@ async def finish_speech_turn(
     audio = ""
     if final and final != SPEECH_BUSY_REPLY:
         try:
-            audio = (await asyncio.to_thread(synthesize_speech_audio, final) or "").strip()
+            audio = (await asyncio.to_thread(synthesize_speech_audio, final, speech_voice, speech_speed) or "").strip()
         except Exception as e:
             print(f"[speech] tts {type(e).__name__}: {_cap(e, 160)}", flush=True)
             audio = ""
@@ -15077,7 +15144,7 @@ async def finish_speech_turn(
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
@@ -15202,7 +15269,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
 
         user_plan = access_plan(user)
         if served_version(user_plan, model) == "speech":
-            return await finish_speech_turn(db, user, conv, user_text, None, charged, t_start)
+            return await finish_speech_turn(db, user, conv, user_text, None, charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
         desktop_flag = _form_flag(desktop_app)
         if mcp_resume is None and not _AGENT_BLOCK.search(user_text) and decide_computer_use(user_text, _prior_computer_use(db, conv.id)):
             conv_id = conv.id
@@ -15307,11 +15374,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 db.refresh(asst)
                 brand_label = served_brand(version, served_models)
                 trace_log.append(brand_label + " · " + str(round(time.monotonic() - t_start, 2)) + "s")
-                return JSONResponse({
+                return JSONResponse(await maybe_attach_spoken_audio({
                     "reply": final, "title": conv.title, "model": brand_label,
                     "model_requested": normalize_model_slug(model), "trace": trace_log,
                     "usage": usage_status(db, user), "message_id": asst.id,
-                })
+                }, speak, speech_voice, speech_speed))
             if turn_kind == "search" and locals().get("hits") is not None:
                 messages.append({"role": "system", "content": run5.search_results_note(hits)})
 
@@ -15977,7 +16044,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 body["limit_notice"] = f"You've used this week's Plus pool of {usage_now.get('limit')} messages. It refills {usage_now.get('resets_label')}. Premium has no message limit."
             else:
                 body["limit_notice"] = f"You've used today's {usage_now.get('limit')} free messages. They reset {usage_now.get('resets_label')}. Plus gives you {PLUS_WEEKLY_LIMIT} messages a week, and Premium is unlimited."
-        return JSONResponse(body)
+        return JSONResponse(await maybe_attach_spoken_audio(body, speak, speech_voice, speech_speed))
     except AgentModelError as e:
         usage_refund(db, user, charged)
         print(f"[chat] AgentModelError status={e.status} {_cap(e, 200)}", flush=True)
@@ -16285,7 +16352,7 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
 
 
 @app.post("/upload")
-async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     up_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
         return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
@@ -16337,7 +16404,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
                 conv.updated_at = datetime.now(timezone.utc)
                 db.commit()
-                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url)
+                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url, speech_voice=speech_voice, speech_speed=speech_speed)
             try:
                 vision_note = (await asyncio.to_thread(inspect_media_for_speech, (caption or "").strip(), None, video_url) or "").strip()
             except Exception as vid_err:
@@ -16381,7 +16448,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
                 conv.updated_at = datetime.now(timezone.utc)
                 db.commit()
-                return await finish_speech_turn(db, user, conv, (caption or "").strip(), data_url, charged, t_start)
+                return await finish_speech_turn(db, user, conv, (caption or "").strip(), data_url, charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
 
             live_share = fname.lower() in {"screen.jpg", "live-view.jpg"}
             if live_share:
@@ -16561,7 +16628,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         asst = Message(conversation_id=conv.id, role="assistant", content=final)
         db.add(asst)
         conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
-        return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "message_id": asst.id})
+        return JSONResponse(await maybe_attach_spoken_audio({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "message_id": asst.id}, speak, speech_voice, speech_speed))
     except UploadReadError as e:
         usage_refund(db, user, charged)
         print(f"[upload] {e.kind}: {_cap(e, 200)}", flush=True)
