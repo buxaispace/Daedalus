@@ -16329,16 +16329,38 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n{code_payload}\nRequest: {(caption or 'Analyze, debug, and optimize this code.').strip()}\n<!--DAEDALUS_CTX_END-->"
         elif ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
-            if served_version(user_plan, model) != "speech":
-                usage_refund(db, user, charged)
-                return JSONResponse({"error": "Video is only supported with model daedalus-speech"}, status_code=400)
             mime = ctype if ctype.startswith("video/") else "video/mp4"
             video_url = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
-            visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
-            db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
-            conv.updated_at = datetime.now(timezone.utc)
-            db.commit()
-            return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url)
+            live_share = fname.lower() in {"screen.webm", "live-view.webm", "screen.mp4"}
+            if served_version(user_plan, model) == "speech":
+                visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
+                db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
+                conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
+                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url)
+            try:
+                vision_note = (await asyncio.to_thread(inspect_media_for_speech, (caption or "").strip(), None, video_url) or "").strip()
+            except Exception as vid_err:
+                print(f"[upload] video inspect {type(vid_err).__name__}: {_cap(vid_err, 160)}", flush=True)
+                vision_note = ""
+            trace_log.append("Live screen" if live_share else "Video")
+            if live_share:
+                visible_bubble = caption.strip() if caption and caption.strip() else "Shared screen"
+                stored_db_msg = (
+                    f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n"
+                    "LIVE SHARED SCREEN (the last few seconds of the user's current live share):\n"
+                    f"{vision_note or '(The current live view could not be read.)'}\n"
+                    f"Request: {(caption or 'What do you see on my screen right now?').strip()}\n"
+                    "<!--DAEDALUS_CTX_END-->"
+                )
+            else:
+                visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
+                stored_db_msg = (
+                    f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n"
+                    f"Video contents:\n{vision_note or '(The video could not be read.)'}\n"
+                    f"Request: {(caption or 'Watch this video and answer from it.').strip()}\n"
+                    "<!--DAEDALUS_CTX_END-->"
+                )
         elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
             try:
                 img = composite_transparency(Image.open(io.BytesIO(content)))
@@ -16361,34 +16383,59 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
                 db.commit()
                 return await finish_speech_turn(db, user, conv, (caption or "").strip(), data_url, charged, t_start)
 
-            v_prompt = (
-                "Perform a Forensic Visual Feature Extraction on this image:\n"
-                "1. EXACT VISUAL FINGERPRINTS: Describe every specific object, vehicle/hardware model, logo/badge, architectural landmark, environment/biome, lighting/render fidelity (e.g. ray-traced next-gen vs older generation, real photo vs 3D render), and visible text/code.\n"
-                "2. DO NOT PREMATURELY LOCK IN AN OUTDATED SEQUEL/VERSION: If an image shows a recurring franchise, product line, or series, note both the visual setting/landmarks AND the graphical generation so live web search can confirm the exact installment/release (including 2025–2026 releases).\n"
-                "3. Output 3 distinct search queries at the bottom to cross-verify this image on the live web:\n"
-                "SEARCH_1: <specific entity/model name + setting/landmark>\n"
-                "SEARCH_2: <franchise/brand + latest installment/version + key object>\n"
-                "SEARCH_3: <distinctive visual features + architecture/location>"
-            )
-            img_desc = (await asyncio.to_thread(
-                call_llm_with_failover, VISION_MODEL,
-                [{"role": "user", "content": [{"type": "text", "text": v_prompt}, {"type": "image_url", "image_url": {"url": data_url}}]}],
-                0.15, 1800, True,
-            )).strip()
-            trace_log.append("Daedalus Vision")
+            live_share = fname.lower() in {"screen.jpg", "live-view.jpg"}
+            if live_share:
+                try:
+                    vision_note = (await asyncio.to_thread(inspect_media_for_speech, (caption or "").strip(), data_url, None) or "").strip()
+                except Exception as img_live_err:
+                    print(f"[upload] live image inspect {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
+                    vision_note = ""
+                if not vision_note:
+                    try:
+                        vision_note = (await asyncio.to_thread(describe_image_for_speech, data_url) or "").strip()
+                    except Exception as img_live_err:
+                        print(f"[upload] live image describe {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
+                        vision_note = ""
+                trace_log.append("Live screen")
+                visible_bubble = caption.strip() if caption and caption.strip() else "Shared screen"
+                thumb = image_thumb_marker(content)
+                thumb_line = f"\n{thumb}" if thumb else ""
+                stored_db_msg = (
+                    f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\n"
+                    "LIVE SHARED SCREEN (current view):\n"
+                    f"{vision_note or '(The current live view could not be read.)'}\n"
+                    f"Request: {(caption or 'What do you see on my screen right now?').strip()}\n"
+                    "<!--DAEDALUS_CTX_END-->"
+                )
+            else:
+                v_prompt = (
+                    "Perform a Forensic Visual Feature Extraction on this image:\n"
+                    "1. EXACT VISUAL FINGERPRINTS: Describe every specific object, vehicle/hardware model, logo/badge, architectural landmark, environment/biome, lighting/render fidelity (e.g. ray-traced next-gen vs older generation, real photo vs 3D render), and visible text/code.\n"
+                    "2. DO NOT PREMATURELY LOCK IN AN OUTDATED SEQUEL/VERSION: If an image shows a recurring franchise, product line, or series, note both the visual setting/landmarks AND the graphical generation so live web search can confirm the exact installment/release (including 2025–2026 releases).\n"
+                    "3. Output 3 distinct search queries at the bottom to cross-verify this image on the live web:\n"
+                    "SEARCH_1: <specific entity/model name + setting/landmark>\n"
+                    "SEARCH_2: <franchise/brand + latest installment/version + key object>\n"
+                    "SEARCH_3: <distinctive visual features + architecture/location>"
+                )
+                img_desc = (await asyncio.to_thread(
+                    call_llm_with_failover, VISION_MODEL,
+                    [{"role": "user", "content": [{"type": "text", "text": v_prompt}, {"type": "image_url", "image_url": {"url": data_url}}]}],
+                    0.15, 1800, True,
+                )).strip()
+                trace_log.append("Daedalus Vision")
 
-            for m_q in re.findall(r"SEARCH_\d\s*:\s*([^\n]+)", img_desc, flags=re.IGNORECASE):
-                clean_q = m_q.strip().strip('"\'*')
-                if clean_q:
-                    search_vectors.append(clean_q)
-            if not search_vectors:
-                caps = re.findall(r"\b[A-Z][a-zA-Z0-9\-]+\b", img_desc)
-                search_vectors = [" ".join(dict.fromkeys(caps))[:80] or img_desc[:80]]
+                for m_q in re.findall(r"SEARCH_\d\s*:\s*([^\n]+)", img_desc, flags=re.IGNORECASE):
+                    clean_q = m_q.strip().strip('"\'*')
+                    if clean_q:
+                        search_vectors.append(clean_q)
+                if not search_vectors:
+                    caps = re.findall(r"\b[A-Z][a-zA-Z0-9\-]+\b", img_desc)
+                    search_vectors = [" ".join(dict.fromkeys(caps))[:80] or img_desc[:80]]
 
-            visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
-            thumb = image_thumb_marker(content)
-            thumb_line = f"\n{thumb}" if thumb else ""
-            stored_db_msg = f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
+                visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
+                thumb = image_thumb_marker(content)
+                thumb_line = f"\n{thumb}" if thumb else ""
+                stored_db_msg = f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
         else:
             decoded_txt = content.decode("utf-8", errors="replace")[:35000]
             upload_empty = not (decoded_txt or "").strip()
@@ -16428,6 +16475,15 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             messages.append({"role": "system", "content": run5.honest_failure("upload")})
         if code_payload:
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
+        if "LIVE SHARED SCREEN" in (stored_db_msg or ""):
+            messages.append({"role": "system", "content": (
+                "The user is sharing their screen live. The notes describe what just happened "
+                "in the current live view (a short slice of that share). Answer their question "
+                "as if you can see their screen right now. Help with what they asked. "
+                "Do not say you only received a screenshot, cannot see their screen, or cannot see live video. "
+                "If the notes say the view could not be read, say you could not read the current view and ask them to try again. "
+                "Do not mention filenames, uploads, or forensic analysis unless they ask."
+            )})
         messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
         active_model = route_model_for_task(user_plan, model, "hard")
