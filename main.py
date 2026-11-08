@@ -1980,9 +1980,7 @@ _EVERYDAY_RE = re.compile(
     r"\b(?:write|draft|compose|reply)\b[\s\S]{0,48}\b(?:e-?mail|message|note)\b|"
     r"\b(?:homework|assignment)\b|"
     r"\brecipes?\b|\b(?:cook|bake)\b|"
-    r"\b(?:what(?:'s| is)|whats)\s+(?:the\s+)?(?:capital|population|boiling point|meaning)\b|"
-    r"\bwho\s+(?:invented|wrote|discovered|is|was)\b|"
-    r"\bwhen\s+(?:was|did|is)\b"
+    r"\b(?:what(?:'s| is)|whats)\s+(?:the\s+)?(?:capital|population|boiling point|meaning)\b"
     r")",
     re.IGNORECASE,
 )
@@ -8909,7 +8907,13 @@ def needs_web_lookup(text: str) -> bool:
     if _LOOKUP_WORDS.search(t):
         return True
     # Factual questions about named things (two or more capitalized words not at the sentence start, e.g. "Grand Theft Auto")
-    return bool(re.search(r"\b(?:who|what|when|where|which)\b", t, re.IGNORECASE)) and len(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-zA-Z]{2,}", t)) >= 2
+    if bool(re.search(r"\b(?:who|what|when|where|which)\b", t, re.IGNORECASE)) and len(re.findall(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-zA-Z]{2,}", t)) >= 2:
+        return True
+    # Spoken or lowercase factual questions still need a lookup.
+    if re.search(r"\b(?:who|what|when|where|which)\b.{0,100}\b(?:was|were|is|are|did|does|has|have|had)\b", t, re.I):
+        if not re.search(r"\b(?:do you|you think|your (?:name|favorite)|should i)\b", t, re.I):
+            return True
+    return False
 
 
 def lookup_plan(text: str) -> Dict[str, Any]:
@@ -15377,6 +15381,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             USE_OPENROUTER.set("gpt-oss" not in PAID_CODING_MODEL.lower())
         lowered_text = user_text.lower()
 
+        fact_lookup = bool(needs_web_lookup(user_text))
         if mcp_resume is None and not caps.get("deep_research_on") and turn_kind in ("easy", "search"):
             fast_msgs = list(messages)
             if turn_kind == "search":
@@ -15388,11 +15393,12 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 fast_msgs.append({"role": "system", "content": run5.search_results_note(hits)})
                 allowed_urls.extend(h.get("url") for h in cited_fast if h.get("url"))
                 trace_log.append("Fast Search (" + str(len(cited_fast)) + ")")
-            try:
+            if not fact_lookup:
+              try:
                 fast_raw = await asyncio.to_thread(call_fast_llm, fast_msgs, 700 if turn_kind == "search" else 400)
-            except Exception:
+              except Exception:
                 fast_raw = ""
-            if fast_raw and str(fast_raw).strip() and not is_false_refusal(fast_raw) and "```" not in str(fast_raw):
+              if fast_raw and str(fast_raw).strip() and not is_false_refusal(fast_raw) and "```" not in str(fast_raw):
                 final = visible_reply(fast_raw, allow_identity_intro=True)
                 if first_exchange:
                     await maybe_apply_generated_title(db, conv, user_text, final)
@@ -15418,7 +15424,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
         if turn_kind == "search" and locals().get("hits"):
             should_run_rag = False
-        if ordinary_12:
+        if ordinary_12 and not fact_lookup:
             should_run_rag = False
 
         async def _opt_math():
