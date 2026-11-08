@@ -2728,8 +2728,48 @@ window.previewHtmlArtifact = function(btn) {
       }
       return new Blob([bytes], { type: "audio/wav" });
     }
+    function speechEnergy(samples) {
+      if (!samples || !samples.length) return { rms: 0, peak: 0 };
+      let sum = 0, peak = 0, n = 0;
+      const step = Math.max(1, Math.floor(samples.length / 8000));
+      for (let i = 0; i < samples.length; i += step) {
+        const sample = samples[i];
+        const mag = sample < 0 ? -sample : sample;
+        if (mag > peak) peak = mag;
+        sum += sample * sample;
+        n++;
+      }
+      return { rms: n ? Math.sqrt(sum / n) : 0, peak: peak };
+    }
+    function hasSpokenAudio(samples, sampleRate) {
+      const rate = Number(sampleRate) || 48000;
+      if (!samples || samples.length < rate * 0.2) return false;
+      const all = speechEnergy(samples);
+      if (all.rms >= 0.012 && all.peak >= 0.045) return true;
+      if (all.peak < 0.045) return false;
+      const window = Math.max(1, Math.floor(rate * 0.25));
+      const hop = Math.max(1, Math.floor(window / 2));
+      for (let start = 0; start + window <= samples.length; start += hop) {
+        const energy = speechEnergy(samples.subarray(start, start + window));
+        if (energy.rms >= 0.012 && energy.peak >= 0.045) return true;
+      }
+      return false;
+    }
+    function recentSpokenAudio(chunks, sampleRate, seconds) {
+      const rate = Number(sampleRate) || 48000;
+      const need = Math.max(1, Math.floor(rate * (seconds || 0.35)));
+      if (!chunks || !chunks.length) return false;
+      const tail = [];
+      let held = 0;
+      for (let i = chunks.length - 1; i >= 0 && held < need; i--) {
+        tail.push(chunks[i]);
+        held += chunks[i].length;
+      }
+      tail.reverse();
+      return hasSpokenAudio(concatFloat32(tail), rate);
+    }
     async function refineHeardText(samples, sampleRate, fallbackText) {
-      if (!samples || samples.length < sampleRate * 0.1) return fallbackText;
+      if (!hasSpokenAudio(samples, sampleRate)) return "";
       const controller = new AbortController();
       liveTranscribeRequests.add(controller);
       const timer = setTimeout(function () { controller.abort(); }, 12000);
@@ -2824,7 +2864,12 @@ window.previewHtmlArtifact = function(btn) {
         const heardSampleRate = audioContext.sampleRate || 48000;
         rec.on("partialresult", function (message) {
           const partial = message && message.result && message.result.partial ? message.result.partial : "";
-          if (partial) bargeInIfNeeded(partial);
+          if (!partial || !recentSpokenAudio(utterChunks, heardSampleRate, 0.4)) {
+            msgInput.value = msgInput.dataset.spokenBase || "";
+            autoResize();
+            return;
+          }
+          bargeInIfNeeded(partial);
           const shown = ((msgInput.dataset.spokenBase || "") + " " + partial).replace(/\s+/g, " ").trim();
           msgInput.value = shown || msgInput.dataset.spokenBase || "";
           autoResize();
@@ -2834,7 +2879,11 @@ window.previewHtmlArtifact = function(btn) {
           const chunkSnap = utterChunks;
           utterChunks = [];
           const samples = concatFloat32(chunkSnap);
-          if (!voskText && samples.length < heardSampleRate * 0.25) return;
+          if (!hasSpokenAudio(samples, heardSampleRate)) {
+            msgInput.value = msgInput.dataset.spokenBase || "";
+            autoResize();
+            return;
+          }
           queueHeardFinal(samples, heardSampleRate, voskText);
         });
         const source = audioContext.createMediaStreamSource(stream);
@@ -2919,15 +2968,23 @@ window.previewHtmlArtifact = function(btn) {
           if (ev.results[i].isFinal) finalText += piece;
           else interim += piece;
         }
+        const heardRate = (liveFallback.ctx && liveFallback.ctx.sampleRate) || 48000;
+        const previewSamples = concatFloat32(browserUtterChunks);
+        const speaking = recentSpokenAudio(browserUtterChunks, heardRate, 0.4) || hasSpokenAudio(previewSamples, heardRate);
         const shown = ((msgInput.dataset.spokenBase || "") + " " + finalText + " " + interim).replace(/\s+/g, " ").trim();
         const heard = ((interim || finalText || "") + "").trim();
-        if (heard) bargeInIfNeeded(heard);
+        if (heard && speaking) bargeInIfNeeded(heard);
         if (finalText) {
-          const samples = concatFloat32(browserUtterChunks);
           browserUtterChunks = [];
-          queueHeardFinal(samples, (liveFallback.ctx && liveFallback.ctx.sampleRate) || 48000, finalText);
+          if (hasSpokenAudio(previewSamples, heardRate)) {
+            queueHeardFinal(previewSamples, heardRate, finalText);
+          }
         }
-        msgInput.value = shown || msgInput.dataset.spokenBase || "";
+        if (speaking && (interim || finalText)) {
+          msgInput.value = shown || msgInput.dataset.spokenBase || "";
+        } else {
+          msgInput.value = msgInput.dataset.spokenBase || "";
+        }
         autoResize();
       };
       rec.onerror = function (ev) {
