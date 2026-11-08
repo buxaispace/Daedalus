@@ -16738,6 +16738,91 @@ def validate_transcription_audio(data: bytes, audio_format: str) -> None:
         raise HTTPException(status_code=413, detail="Keep each recording under 60 seconds.")
 
 
+def pcm_mono_samples(frames: bytes, width: int, channels: int):
+    if width not in (1, 2, 4) or channels < 1 or not frames:
+        return None
+    import array
+    if width == 2:
+        raw = array.array("h")
+        usable = len(frames) - (len(frames) % (2 * channels))
+        raw.frombytes(frames[:usable])
+        if channels == 1:
+            return [sample / 32768.0 for sample in raw]
+        mixed = []
+        for i in range(0, len(raw) - channels + 1, channels):
+            mixed.append(sum(raw[i:i + channels]) / channels / 32768.0)
+        return mixed
+    frame_size = width * channels
+    count = len(frames) // frame_size
+    max_value = float(1 << (8 * width - 1))
+    signed = width > 1
+    mixed = []
+    offset = 0
+    for _ in range(count):
+        total = 0.0
+        for _channel in range(channels):
+            sample = int.from_bytes(frames[offset:offset + width], "little", signed=signed)
+            offset += width
+            if width == 1:
+                sample -= 128
+            total += sample
+        mixed.append(total / channels / max_value)
+    return mixed
+
+
+def pcm_has_speech(frames: bytes, width: int, rate: int, channels: int) -> bool:
+    samples = pcm_mono_samples(frames, width, channels)
+    if not samples or rate <= 0 or len(samples) < int(rate * 0.2):
+        return False
+    peak = 0.0
+    for sample in samples:
+        magnitude = -sample if sample < 0 else sample
+        if magnitude > peak:
+            peak = magnitude
+    if peak < 0.045:
+        return False
+    window = max(1, int(rate * 0.25))
+    hop = max(1, window // 2)
+    if len(samples) <= window:
+        return math.sqrt(sum(sample * sample for sample in samples) / len(samples)) >= 0.012
+    start = 0
+    while start + window <= len(samples):
+        chunk = samples[start:start + window]
+        if math.sqrt(sum(sample * sample for sample in chunk) / window) >= 0.012:
+            return True
+        start += hop
+    return False
+
+
+def transcription_has_speech(data: bytes, audio_format: str) -> bool:
+    try:
+        if audio_format == "wav":
+            import wave
+            with wave.open(io.BytesIO(data), "rb") as audio:
+                return pcm_has_speech(
+                    audio.readframes(audio.getnframes()),
+                    audio.getsampwidth(),
+                    audio.getframerate(),
+                    audio.getnchannels(),
+                )
+        with tempfile.NamedTemporaryFile(suffix="." + audio_format) as audio:
+            audio.write(data)
+            audio.flush()
+            result = subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error",
+                "-protocol_whitelist", "file,pipe",
+                "-f", {"webm": "matroska", "mp3": "mp3", "ogg": "ogg", "m4a": "mov"}[audio_format],
+                "-i", audio.name,
+                "-f", "s16le", "-ac", "1", "-ar", "16000",
+                "pipe:1",
+            ], capture_output=True, timeout=20, check=True)
+        return pcm_has_speech(result.stdout, 2, 16000, 1)
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return True
+
+
 @app.post("/api/v1/transcribe")
 async def api_v1_transcribe(request: Request,
                             credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
@@ -16770,6 +16855,8 @@ async def api_v1_transcribe(request: Request,
     except Exception:
         raise HTTPException(status_code=400, detail="Send a recording as an audio file or base64 audio.")
     await asyncio.to_thread(validate_transcription_audio, data, audio_format)
+    if not await asyncio.to_thread(transcription_has_speech, data, audio_format):
+        return {"text": ""}
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not key:
         return JSONResponse({"error": "Voice recognition is temporarily unavailable."}, status_code=503)
