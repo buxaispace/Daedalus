@@ -17,7 +17,7 @@ def main_check():
     check("call bar exists", 'id="call-bar"' in page and 'id="call-preview"' in page)
     check("uses display capture", "getDisplayMedia" in page)
     check("uses browser speech recognition", "webkitSpeechRecognition" in page and "SpeechRecognition" in page)
-    check("live turns request speech model", 'return "daedalus-speech"' in page)
+    check("live turns keep the selected model", 'if (liveCallOn) return "daedalus-speech"' not in page)
     check("plays returned speech audio", "data:audio/" in page and "playReplyAudio" in page)
     check("captures the live screen view", "screen.jpg" in page and "drawImage(callPreview" in page)
     check("does not send a recorded clip", "screen.webm" not in page and "captureLiveClip" not in page)
