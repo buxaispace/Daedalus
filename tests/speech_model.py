@@ -203,6 +203,7 @@ def main_check():
     check("speech inspect helper exists", "def inspect_media_for_speech" in src)
     check("speech tts helper exists", "def synthesize_speech_audio" in src)
     check("tts helper accepts a chosen voice", "def synthesize_speech_audio(text: str, voice" in src)
+    check("spoken pcm is wrapped for the browser", "def wrap_pcm_as_wav" in src and "browser_playable_audio" in src)
     check("chat can request spoken replies", "speak: Optional[str] = Form(None)" in src and "speech_voice" in src)
     check("spoken replies attach audio", "maybe_attach_spoken_audio" in src)
     check("api chat body accepts video", "video:" in src[src.find("class ApiChatBody"):src.find("class ApiChatBody")+400])
