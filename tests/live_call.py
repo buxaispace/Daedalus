@@ -1,0 +1,29 @@
+"""Main-chat screen share and talk controls."""
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        raise SystemExit("FAIL " + name + (": " + detail if detail else ""))
+    print("PASS " + name)
+
+
+def main_check():
+    page = open(os.path.join(ROOT, "templates", "index.html"), encoding="utf-8").read()
+    check("share button exists", 'id="share-screen-btn"' in page)
+    check("talk button exists", 'id="talk-btn"' in page)
+    check("call bar exists", 'id="call-bar"' in page and 'id="call-preview"' in page)
+    check("uses display capture", "getDisplayMedia" in page)
+    check("uses browser speech recognition", "webkitSpeechRecognition" in page and "SpeechRecognition" in page)
+    check("live turns request speech model", 'return "daedalus-speech"' in page)
+    check("plays returned speech audio", "data:audio/" in page and "playReplyAudio" in page)
+    check("captures a screen still or clip", "screen.jpg" in page and "screen.webm" in page)
+    check("does not add a public speech tab", 'id="tab-speech"' not in page)
+    check("keeps existing model tabs", 'id="tab-1-0"' in page and 'id="tab-1-1v"' in page and 'id="tab-1-1"' in page)
+    print("live_call tests passed")
+
+
+if __name__ == "__main__":
+    main_check()
