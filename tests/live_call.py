@@ -20,7 +20,7 @@ def main_check():
     check("live turns keep the selected model", 'if (liveCallOn) return "daedalus-speech"' not in page)
     check("plays returned speech audio", "data:audio/" in page and "playReplyAudio" in page)
     check("captures the live screen view", "screen.jpg" in page and "drawImage(callPreview" in page)
-    check("does not send a recorded clip", "screen.webm" not in page and "captureLiveClip" not in page)
+    check("sends a rolling live view", "captureLiveClip" in page and "screen.webm" in page and "startLiveRecorder(stream)" in page)
     check("does not add a public speech tab", 'id="tab-speech"' not in page)
     check("keeps existing model tabs", 'id="tab-1-0"' in page and 'id="tab-1-1v"' in page and 'id="tab-1-1"' in page)
     print("live_call tests passed")

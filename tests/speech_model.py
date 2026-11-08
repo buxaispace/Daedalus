@@ -203,7 +203,8 @@ def main_check():
     check("speech inspect helper exists", "def inspect_media_for_speech" in src)
     check("speech tts helper exists", "def synthesize_speech_audio" in src)
     check("api chat body accepts video", "video:" in src[src.find("class ApiChatBody"):src.find("class ApiChatBody")+400])
-    check("upload accepts speech video", "Video is only supported with model daedalus-speech" in src)
+    check("upload speech video still uses the speech path", "finish_speech_turn" in src and "video_data_url=video_url" in src)
+    check("upload allows live video for the selected chat model", "LIVE SHARED SCREEN" in src and "Video is only supported with model daedalus-speech" not in src)
     check("ordinary 1.2 skips the tool pipeline", "if ordinary_12:" in src and "tool_follow = {\"text\": raw}" in src)
     print("speech model tests passed")
 
