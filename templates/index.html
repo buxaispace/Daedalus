@@ -2442,8 +2442,8 @@ window.previewHtmlArtifact = function(btn) {
       if (callBar) callBar.classList.toggle("show", liveCallOn);
       if (callPreview) callPreview.classList.toggle("hidden", !liveShareStream);
       if (callLabel) {
-        if (liveShareStream && liveListening) callLabel.textContent = "Sharing and listening. Talk or type, and Daedalus will see your screen.";
-        else if (liveShareStream) callLabel.textContent = "Sharing your screen. Talk or type, and Daedalus will see it.";
+        if (liveShareStream && liveListening) callLabel.textContent = "Sharing and listening. Talk or type, and Daedalus will watch what just happened.";
+        else if (liveShareStream) callLabel.textContent = "Sharing your screen. Talk or type, and Daedalus will watch what just happened.";
         else if (liveListening) callLabel.textContent = "Listening…";
         else callLabel.textContent = "Share your screen or talk. Daedalus can see the shared view and answer out loud.";
       }
@@ -2501,8 +2501,23 @@ window.previewHtmlArtifact = function(btn) {
         setTimeout(function () { grab().then(resolve); }, 150);
       });
     }
+    function captureLiveClip() {
+      if (!liveRecorder || !liveRecChunks.length) return Promise.resolve(null);
+      try { if (liveRecorder.state === "recording") liveRecorder.requestData(); } catch (e) {}
+      return new Promise(function (resolve) {
+        setTimeout(function () {
+          const parts = liveRecChunks.map(function (row) { return row.d; });
+          if (!parts.length) { resolve(null); return; }
+          const blob = new Blob(parts, { type: liveRecMime || "video/webm" });
+          if (blob.size < 2000 || blob.size > 18 * 1024 * 1024) { resolve(null); return; }
+          resolve(new File([blob], "screen.webm", { type: "video/webm" }));
+        }, 120);
+      });
+    }
     async function attachLiveScreen() {
       if (!liveShareStream) return null;
+      const clip = await captureLiveClip();
+      if (clip) return clip;
       return await captureLiveJpeg();
     }
     function stopScreenShare() {
@@ -2535,6 +2550,7 @@ window.previewHtmlArtifact = function(btn) {
         }
         const track = stream.getVideoTracks()[0];
         if (track) track.addEventListener("ended", function () { stopScreenShare(); });
+        startLiveRecorder(stream);
         syncLiveCall();
       } catch (err) {
         if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
@@ -3549,9 +3565,10 @@ window.previewHtmlArtifact = function(btn) {
       }
       if (!currentConvId) await createConversation();
       const isImg = selectedFile.type && selectedFile.type.startsWith("image/");
+      const isVid = selectedFile.type && selectedFile.type.startsWith("video/");
       const shotUrl = isImg ? URL.createObjectURL(selectedFile) : "";
-      const isScreen = selectedFile.name === "screen.jpg";
-      addMessage("user", isScreen ? (caption || "Shared screen") : ((isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : "")), null, false, shotUrl);
+      const isScreen = selectedFile.name === "screen.jpg" || selectedFile.name === "screen.webm";
+      addMessage("user", isScreen ? (caption || "Shared screen") : ((isImg ? "[Image] " : isVid ? "[Video] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : "")), null, false, shotUrl);
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
