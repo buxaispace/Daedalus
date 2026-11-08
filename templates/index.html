@@ -833,6 +833,8 @@
     .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
     .sheet-card h2 { font-size: 1.1rem; font-weight: 650; }
     .sheet-card p { color: #9a9aa4; font-size: 0.86rem; line-height: 1.55; margin: 8px 0 14px; }
+    .sheet-card select { width: 100%; box-sizing: border-box; margin: 4px 0 10px; background: #0c0c10; color: #ececf1; border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; padding: 10px 12px; font: inherit; }
+    .sheet-card label.settings-voice-label { display: block; margin: 10px 0 6px; font-size: 0.82rem; color: #c9c9d3; }
     .sheet-card textarea { width: 100%; min-height: 120px; box-sizing: border-box; background: #0c0c10; color: #ececf1; border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: inherit; }
     .sheet-card .row { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
     .sheet-card .row input[type="checkbox"] { width: 16px; height: 16px; }
@@ -1275,6 +1277,27 @@
       <p id="api-keys-cap" style="font-size:0.8rem;color:#9a9aa4"></p>
       <div id="api-keys-list"></div>
       <div id="api-key-once" style="display:none;margin:10px 0 0;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#f4f4f6;background:#0c0c10;border:1px solid rgba(255,255,255,0.16);border-radius:10px;padding:10px 12px"></div>
+      <h3 style="font-size:0.95rem;margin-top:18px">Speaking voice</h3>
+      <p>Choose how Daedalus sounds when Talk reads replies out loud.</p>
+      <label class="settings-voice-label" for="speech-voice">Voice</label>
+      <select id="speech-voice">
+        <option value="nadine">Nadine</option>
+        <option value="jonah">Jonah</option>
+        <option value="tabitha">Tabitha</option>
+        <option value="soren">Soren</option>
+        <option value="elowen">Elowen</option>
+        <option value="vincent">Vincent</option>
+        <option value="jocelyn">Jocelyn</option>
+        <option value="marielle">Marielle</option>
+        <option value="lucian">Lucian</option>
+        <option value="kieran">Kieran</option>
+      </select>
+      <label class="settings-voice-label" for="speech-speed">Speed</label>
+      <select id="speech-speed">
+        <option value="0.85">Slower</option>
+        <option value="1">Normal</option>
+        <option value="1.2">Faster</option>
+      </select>
       <h3 style="font-size:0.95rem;margin-top:14px">New key</h3>
       <input id="api-key-name" placeholder="Name (e.g. game mod)" maxlength="80" />
       <p id="api-keys-err" style="display:none;font-size:0.8rem;color:#c9c9d3;margin:8px 0 0"></p>
@@ -2425,8 +2448,45 @@ window.previewHtmlArtifact = function(btn) {
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
     let liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
     let liveFallbackModelP = null;
+    let liveSpeaking = false;
+    let speechPlayAt = 0;
+    const SPEECH_VOICE_KEY = "daedalus_speech_voice";
+    const SPEECH_SPEED_KEY = "daedalus_speech_speed";
+    const SPEECH_VOICES = ["nadine", "jonah", "tabitha", "soren", "elowen", "vincent", "jocelyn", "marielle", "lucian", "kieran"];
+    function speechVoice() {
+      const raw = ((localStorage.getItem(SPEECH_VOICE_KEY) || "nadine") + "").trim().toLowerCase();
+      return SPEECH_VOICES.indexOf(raw) >= 0 ? raw : "nadine";
+    }
+    function speechSpeed() {
+      const raw = parseFloat(localStorage.getItem(SPEECH_SPEED_KEY) || "1");
+      return (raw >= 0.7 && raw <= 1.4) ? String(raw) : "1";
+    }
+    function appendSpeechFields(form) {
+      if (!liveListening || !form) return;
+      form.append("speak", "1");
+      form.append("speech_voice", speechVoice());
+      form.append("speech_speed", speechSpeed());
+    }
+    function initVoiceSettings() {
+      const voiceEl = document.getElementById("speech-voice");
+      const speedEl = document.getElementById("speech-speed");
+      if (voiceEl) {
+        voiceEl.value = speechVoice();
+        voiceEl.addEventListener("change", function () {
+          localStorage.setItem(SPEECH_VOICE_KEY, voiceEl.value);
+        });
+      }
+      if (speedEl) {
+        const cur = speechSpeed();
+        speedEl.value = Array.prototype.some.call(speedEl.options, function (opt) { return opt.value === cur; }) ? cur : "1";
+        speedEl.addEventListener("change", function () {
+          localStorage.setItem(SPEECH_SPEED_KEY, speedEl.value);
+        });
+      }
+    }
     const shareBtn = document.getElementById("share-screen-btn");
     const talkBtn = document.getElementById("talk-btn");
+    initVoiceSettings();
     const callBar = document.getElementById("call-bar");
     const callPreview = document.getElementById("call-preview");
     const callLabel = document.getElementById("call-label");
@@ -2444,9 +2504,14 @@ window.previewHtmlArtifact = function(btn) {
       if (callBar) callBar.classList.toggle("show", liveCallOn);
       if (callPreview) callPreview.classList.toggle("hidden", !liveShareStream);
       if (callLabel) {
-        if (liveShareStream && liveListening) callLabel.textContent = "Sharing and listening. Talk or type, and Daedalus will watch what just happened.";
+        const speakingNow = liveSpeaking || (speechPlayer && !speechPlayer.paused && !speechPlayer.ended);
+        if (liveShareStream && liveListening && speakingNow) callLabel.textContent = "On a call. Sharing your screen. Daedalus is speaking… You can jump in.";
+        else if (liveShareStream && liveListening && activeAbortCtrl) callLabel.textContent = "On a call. Sharing your screen. Thinking…";
+        else if (liveShareStream && liveListening) callLabel.textContent = "On a call. Sharing and listening…";
         else if (liveShareStream) callLabel.textContent = "Sharing your screen. Talk or type, and Daedalus will watch what just happened.";
-        else if (liveListening) callLabel.textContent = "Listening…";
+        else if (liveListening && speakingNow) callLabel.textContent = "On a call. Daedalus is speaking… You can jump in.";
+        else if (liveListening && activeAbortCtrl) callLabel.textContent = "On a call. Thinking…";
+        else if (liveListening) callLabel.textContent = "On a call. Listening…";
         else callLabel.textContent = "Share your screen or talk. Daedalus can see the shared view and answer out loud.";
       }
       if (msgInput && !msgInput.value) {
@@ -2646,6 +2711,7 @@ window.previewHtmlArtifact = function(btn) {
         const rec = new model.KaldiRecognizer(audioContext.sampleRate || 48000);
         rec.on("partialresult", function (message) {
           const partial = message && message.result && message.result.partial ? message.result.partial : "";
+          if (partial) bargeInIfNeeded(partial);
           const shown = ((msgInput.dataset.spokenBase || "") + " " + partial).replace(/\s+/g, " ").trim();
           msgInput.value = shown || msgInput.dataset.spokenBase || "";
           autoResize();
@@ -2653,6 +2719,7 @@ window.previewHtmlArtifact = function(btn) {
         rec.on("result", function (message) {
           const finalText = message && message.result && message.result.text ? message.result.text : "";
           if (!finalText) return;
+          bargeInIfNeeded(finalText);
           msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
           msgInput.value = msgInput.dataset.spokenBase;
           autoResize();
@@ -2698,11 +2765,11 @@ window.previewHtmlArtifact = function(btn) {
       if (liveSpeakTimer) clearTimeout(liveSpeakTimer);
       liveSpeakTimer = setTimeout(function () {
         liveSpeakTimer = null;
-        if (!liveListening || activeAbortCtrl || computerRun) return;
+        if (!liveListening) return;
         const text = (msgInput.value || "").trim();
         if (text.length < 2) return;
-        sendText();
-      }, 1100);
+        sendText({ fromTalk: true });
+      }, 650);
     }
     function startListening() {
       if (!canUseLiveCall()) { liveCallUpsell(); return; }
@@ -2724,6 +2791,8 @@ window.previewHtmlArtifact = function(btn) {
           else interim += piece;
         }
         const shown = ((msgInput.dataset.spokenBase || "") + " " + finalText + " " + interim).replace(/\s+/g, " ").trim();
+        const heard = ((interim || finalText || "") + "").trim();
+        if (heard) bargeInIfNeeded(heard);
         if (finalText) {
           msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
           scheduleSpokenSend();
@@ -2755,26 +2824,54 @@ window.previewHtmlArtifact = function(btn) {
       }
       syncLiveCall();
     }
-    function pauseListeningForPlayback() {
-      liveHoldMic = true;
-      if (liveRecognition) {
-        try { liveRecognition.stop(); } catch (e) {}
+    function speechPlaybackActive() {
+      return !!(liveSpeaking || (speechPlayer && !speechPlayer.paused && !speechPlayer.ended));
+    }
+    function bargeInIfNeeded(partial) {
+      const text = (partial || "").trim();
+      if (!text) return false;
+      const words = text.split(/\s+/).filter(Boolean);
+      if (text.length < 8 && words.length < 2) return false;
+      if (speechPlaybackActive() && speechPlayAt && (Date.now() - speechPlayAt) < 450) return false;
+      if (speechPlaybackActive()) {
+        try {
+          if (speechPlayer) {
+            speechPlayer.onended = null;
+            speechPlayer.pause();
+            speechPlayer.removeAttribute("src");
+            speechPlayer.load();
+          }
+        } catch (e) {}
+        liveSpeaking = false;
       }
+      if (activeAbortCtrl) {
+        try { activeAbortCtrl.abort(); } catch (e) {}
+        activeAbortCtrl = null;
+        finishStream();
+        setGeneratingState(false);
+      }
+      if (liveListening) syncLiveCall();
+      return true;
+    }
+    function pauseListeningForPlayback() {
+      syncLiveCall();
     }
     function resumeListeningAfterPlayback() {
       liveHoldMic = false;
-      if (liveListening && liveRecognition) {
-        try { liveRecognition.start(); } catch (e) {}
-      }
+      liveSpeaking = false;
       syncLiveCall();
     }
     function playReplyAudio(data) {
       const url = data && typeof data.audio === "string" ? data.audio.trim() : "";
-      if (!url || url.indexOf("data:audio/") !== 0) return;
+      if (!url || url.indexOf("data:audio/") !== 0) {
+        if (liveListening) syncLiveCall();
+        return;
+      }
       try { if (speechPlayer) { speechPlayer.onended = null; speechPlayer.pause(); speechPlayer.src = ""; } } catch (e) {}
       speechPlayer = new Audio(url);
+      liveSpeaking = true;
+      speechPlayAt = Date.now();
       pauseListeningForPlayback();
-      if (callLabel && liveCallOn) callLabel.textContent = "Daedalus is speaking…";
       speechPlayer.onended = function () { resumeListeningAfterPlayback(); };
       speechPlayer.onerror = function () { resumeListeningAfterPlayback(); };
       speechPlayer.play().catch(function () { resumeListeningAfterPlayback(); });
@@ -3506,6 +3603,7 @@ window.previewHtmlArtifact = function(btn) {
         sendBtn.classList.remove("stop-mode");
         setStatus("Ready");
       }
+      if (typeof syncLiveCall === "function") syncLiveCall();
     }
 
     let computerRun = null;
@@ -3619,13 +3717,14 @@ window.previewHtmlArtifact = function(btn) {
       desktopBridge().onConfirm(function (row) { showComputerConfirm(row && row.summary); });
     }
 
-    async function sendText() {
+    async function sendText(opts) {
+      const fromTalk = !!(opts && opts.fromTalk);
       if (activeAbortCtrl || computerRun) {
         if (activeAbortCtrl) activeAbortCtrl.abort();
         if (computerRun && desktopBridge()) desktopBridge().stop();
         finishStream();
         setGeneratingState(false);
-        return;
+        if (!fromTalk) return;
       }
       if (!emailVerified) { alert("Verify your email first"); return; }
       const text = msgInput.value.trim();
@@ -3650,6 +3749,7 @@ window.previewHtmlArtifact = function(btn) {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
         if (deepResearchOn()) form.append("deep_research", "1");
         if (desktopBridge()) form.append("desktop_app", "1");
+        appendSpeechFields(form);
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
@@ -3695,6 +3795,7 @@ window.previewHtmlArtifact = function(btn) {
       addMessage("user", isScreen ? (caption || "Shared screen") : ((isImg ? "[Image] " : isVid ? "[Video] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : "")), null, false, shotUrl);
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
+      appendSpeechFields(form);
       clearPreview(); msgInput.value = ""; autoResize();
       if (msgInput.dataset) delete msgInput.dataset.spokenBase;
       setStatus("Thinking…"); showTyping();
@@ -3720,6 +3821,7 @@ window.previewHtmlArtifact = function(btn) {
     }
 
     async function sendChatForm(form) {
+      appendSpeechFields(form);
       if (deepResearchOn()) form.append("deep_research", "1");
       if (desktopBridge()) form.append("desktop_app", "1");
       const sentConvId = currentConvId;
@@ -4627,6 +4729,7 @@ window.previewHtmlArtifact = function(btn) {
           try {
             const form = new FormData(); form.append("message", "(confirmation)"); form.append("conversation_id", convId); form.append("model", chosenModel());
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
+            appendSpeechFields(form);
             if (deepResearchOn()) form.append("deep_research", "1");
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));

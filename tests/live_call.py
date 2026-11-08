@@ -25,6 +25,11 @@ def main_check():
     check("sends a rolling live view", "captureLiveClip" in page and "screen.webm" in page and "startLiveRecorder(stream)" in page)
     check("does not add a public speech tab", 'id="tab-speech"' not in page)
     check("keeps existing model tabs", 'id="tab-1-0"' in page and 'id="tab-1-1v"' in page and 'id="tab-1-1"' in page)
+    check("talk can barge in during playback", "function bargeInIfNeeded" in page and "fromTalk" in page)
+    check("talk keeps listening while speaking", "function pauseListeningForPlayback" in page and "liveRecognition.stop()" not in page[page.find("function pauseListeningForPlayback"):page.find("function resumeListeningAfterPlayback")])
+    check("talk sends after a short pause", "sendText({ fromTalk: true })" in page and ", 650)" in page)
+    check("voice settings are in settings", 'id="speech-voice"' in page and 'id="speech-speed"' in page)
+    check("talk sends the chosen voice", "appendSpeechFields" in page and "speech_voice" in page and 'form.append("speak", "1")' in page)
     print("live_call tests passed")
 
 
