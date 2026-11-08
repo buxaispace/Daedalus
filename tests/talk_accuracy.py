@@ -18,7 +18,7 @@ def main_check():
     check("ordinary 1.2 still looks up facts", "if ordinary_12 and not fact_lookup:" in src)
     check("when-was is not an everyday skip", r'\bwhen\s+(?:was|did|is)\b' not in src)
     check("who-was is not an everyday skip", r'\bwho\s+(?:invented|wrote|discovered|is|was)\b' not in src)
-    check("stronger listener is loaded", "loadBetterListener" in page and "automatic-speech-recognition" in page)
+    check("server listener is called", 'fetch("/api/v1/transcribe"' in page and "authHeaders()" in page)
     check("listener refines heard speech", "refineHeardText" in page and "resampleTo16k" in page)
     print("talk_accuracy tests passed")
 
