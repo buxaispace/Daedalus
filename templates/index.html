@@ -2389,7 +2389,6 @@ window.previewHtmlArtifact = function(btn) {
       applyPlanUI();
     };
     function chosenModel() {
-      if (liveCallOn) return "daedalus-speech";
       // The highlighted, unlocked picker tab is what is sent; the server enforces the plan again.
       const allowed = modelsForPlan(userPlan);
       const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
@@ -2481,38 +2480,29 @@ window.previewHtmlArtifact = function(btn) {
       try { liveRecorder.start(1000); } catch (e) { liveRecorder = null; }
     }
     function captureLiveJpeg() {
-      if (!callPreview || !callPreview.videoWidth) return Promise.resolve(null);
-      const maxW = 1280;
-      let w = callPreview.videoWidth, h = callPreview.videoHeight;
-      if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
-      const c = document.createElement("canvas");
-      c.width = w; c.height = h;
-      try { c.getContext("2d").drawImage(callPreview, 0, 0, w, h); }
-      catch (e) { return Promise.resolve(null); }
+      function grab() {
+        if (!callPreview || !callPreview.videoWidth) return Promise.resolve(null);
+        const maxW = 1280;
+        let w = callPreview.videoWidth, h = callPreview.videoHeight;
+        if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        try { c.getContext("2d").drawImage(callPreview, 0, 0, w, h); }
+        catch (e) { return Promise.resolve(null); }
+        return new Promise(function (resolve) {
+          c.toBlob(function (blob) {
+            if (!blob || blob.size < 400) { resolve(null); return; }
+            resolve(new File([blob], "screen.jpg", { type: "image/jpeg" }));
+          }, "image/jpeg", 0.82);
+        });
+      }
+      if (callPreview && callPreview.videoWidth) return grab();
       return new Promise(function (resolve) {
-        c.toBlob(function (blob) {
-          if (!blob || blob.size < 400) { resolve(null); return; }
-          resolve(new File([blob], "screen.jpg", { type: "image/jpeg" }));
-        }, "image/jpeg", 0.82);
-      });
-    }
-    function captureLiveClip() {
-      if (!liveRecorder || !liveRecChunks.length) return Promise.resolve(null);
-      try { if (liveRecorder.state === "recording") liveRecorder.requestData(); } catch (e) {}
-      return new Promise(function (resolve) {
-        setTimeout(function () {
-          const parts = liveRecChunks.map(function (row) { return row.d; });
-          if (!parts.length) { resolve(null); return; }
-          const blob = new Blob(parts, { type: liveRecMime || "video/webm" });
-          if (blob.size < 20000 || blob.size > 18 * 1024 * 1024) { resolve(null); return; }
-          resolve(new File([blob], "screen.webm", { type: "video/webm" }));
-        }, 80);
+        setTimeout(function () { grab().then(resolve); }, 150);
       });
     }
     async function attachLiveScreen() {
       if (!liveShareStream) return null;
-      const clip = await captureLiveClip();
-      if (clip) return clip;
       return await captureLiveJpeg();
     }
     function stopScreenShare() {
@@ -2534,7 +2524,7 @@ window.previewHtmlArtifact = function(btn) {
       }
       try {
         const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: 8, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { frameRate: { ideal: 30 }, width: { ideal: 1920 }, height: { ideal: 1080 } },
           audio: false
         });
         stopScreenShare();
@@ -2545,7 +2535,6 @@ window.previewHtmlArtifact = function(btn) {
         }
         const track = stream.getVideoTracks()[0];
         if (track) track.addEventListener("ended", function () { stopScreenShare(); });
-        startLiveRecorder(stream);
         syncLiveCall();
       } catch (err) {
         if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
@@ -3561,8 +3550,8 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) await createConversation();
       const isImg = selectedFile.type && selectedFile.type.startsWith("image/");
       const shotUrl = isImg ? URL.createObjectURL(selectedFile) : "";
-      const isScreen = selectedFile.name === "screen.jpg" || selectedFile.name === "screen.webm";
-      addMessage("user", (isScreen ? "[Screen] " : isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""), null, false, shotUrl);
+      const isScreen = selectedFile.name === "screen.jpg";
+      addMessage("user", isScreen ? (caption || "Shared screen") : ((isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : "")), null, false, shotUrl);
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
