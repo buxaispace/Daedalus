@@ -2781,7 +2781,8 @@ window.previewHtmlArtifact = function(btn) {
         });
         if (!response.ok) return fallbackText;
         const data = await response.json();
-        return (typeof data.text === "string" && data.text.replace(/\s+/g, " ").trim()) || fallbackText;
+        if (typeof data.text === "string") return data.text.replace(/\s+/g, " ").trim();
+        return fallbackText;
       } catch (e) {
         return fallbackText;
       } finally {
