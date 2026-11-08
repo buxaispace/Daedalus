@@ -2448,6 +2448,7 @@ window.previewHtmlArtifact = function(btn) {
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
     let liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
     let liveFallbackModelP = null;
+    let liveWhisperP = null;
     let liveSpeaking = false;
     let speechPlayAt = 0;
     const SPEECH_VOICE_KEY = "daedalus_speech_voice";
@@ -2683,6 +2684,62 @@ window.previewHtmlArtifact = function(btn) {
       });
       return liveFallbackModelP;
     }
+    function concatFloat32(chunks) {
+      let n = 0;
+      for (let i = 0; i < chunks.length; i++) n += chunks[i].length;
+      const out = new Float32Array(n);
+      let o = 0;
+      for (let i = 0; i < chunks.length; i++) { out.set(chunks[i], o); o += chunks[i].length; }
+      return out;
+    }
+    function resampleTo16k(input, fromRate) {
+      const rate = Number(fromRate) || 48000;
+      if (!input || !input.length) return input;
+      if (Math.abs(rate - 16000) < 1) return input;
+      const destLen = Math.max(1, Math.round(input.length * 16000 / rate));
+      const out = new Float32Array(destLen);
+      const ratio = input.length / destLen;
+      for (let i = 0; i < destLen; i++) {
+        const x = i * ratio;
+        const i0 = Math.floor(x);
+        const i1 = Math.min(i0 + 1, input.length - 1);
+        const f = x - i0;
+        out[i] = input[i0] * (1 - f) + input[i1] * f;
+      }
+      return out;
+    }
+    function loadBetterListener() {
+      if (liveWhisperP) return liveWhisperP;
+      liveWhisperP = import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2").then(function (mod) {
+        const pipeline = mod.pipeline || (mod.default && mod.default.pipeline);
+        const env = mod.env || (mod.default && mod.default.env);
+        if (env) {
+          env.allowLocalModels = false;
+          env.useBrowserCache = true;
+        }
+        if (!pipeline) throw new Error("listener missing");
+        return pipeline("automatic-speech-recognition", "Xenova/whisper-base.en", { quantized: true });
+      }).catch(function (err) {
+        liveWhisperP = null;
+        throw err;
+      });
+      return liveWhisperP;
+    }
+    async function refineHeardText(samples, sampleRate, fallbackText) {
+      try {
+        const asr = await Promise.race([
+          loadBetterListener(),
+          new Promise(function (_, reject) { setTimeout(function () { reject(new Error("slow")); }, 20000); })
+        ]);
+        const audio = resampleTo16k(samples, sampleRate);
+        if (!audio || audio.length < 1600) return fallbackText;
+        const out = await asr(audio, { sampling_rate: 16000, return_timestamps: false });
+        const text = (out && (out.text || (Array.isArray(out) && out[0] && out[0].text))) ? String(out.text || out[0].text) : "";
+        return (text || "").replace(/\s+/g, " ").trim() || fallbackText;
+      } catch (e) {
+        return fallbackText;
+      }
+    }
     async function startFallbackListening() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         addMessage("system", "Talk needs microphone access in this browser.");
@@ -2709,6 +2766,9 @@ window.previewHtmlArtifact = function(btn) {
         const audioContext = new Ctx();
         if (audioContext.state === "suspended") await audioContext.resume();
         const rec = new model.KaldiRecognizer(audioContext.sampleRate || 48000);
+        let utterChunks = [];
+        const heardSampleRate = audioContext.sampleRate || 48000;
+        loadBetterListener().catch(function () {});
         rec.on("partialresult", function (message) {
           const partial = message && message.result && message.result.partial ? message.result.partial : "";
           if (partial) bargeInIfNeeded(partial);
@@ -2717,13 +2777,19 @@ window.previewHtmlArtifact = function(btn) {
           autoResize();
         });
         rec.on("result", function (message) {
-          const finalText = message && message.result && message.result.text ? message.result.text : "";
-          if (!finalText) return;
-          bargeInIfNeeded(finalText);
-          msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
-          msgInput.value = msgInput.dataset.spokenBase;
-          autoResize();
-          scheduleSpokenSend();
+          const voskText = message && message.result && message.result.text ? message.result.text : "";
+          const chunkSnap = utterChunks;
+          utterChunks = [];
+          const samples = concatFloat32(chunkSnap);
+          if (!voskText && samples.length < heardSampleRate * 0.25) return;
+          Promise.resolve(refineHeardText(samples, heardSampleRate, voskText)).then(function (finalText) {
+            if (!finalText || !liveListening) return;
+            bargeInIfNeeded(finalText);
+            msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
+            msgInput.value = msgInput.dataset.spokenBase;
+            autoResize();
+            scheduleSpokenSend();
+          });
         });
         const source = audioContext.createMediaStreamSource(stream);
         const node = audioContext.createScriptProcessor(4096, 1, 1);
@@ -2731,6 +2797,16 @@ window.previewHtmlArtifact = function(btn) {
         mute.gain.value = 0;
         node.onaudioprocess = function (event) {
           if (liveHoldMic) return;
+          try {
+            const input = event.inputBuffer.getChannelData(0);
+            utterChunks.push(new Float32Array(input));
+            let held = 0;
+            for (let i = 0; i < utterChunks.length; i++) held += utterChunks[i].length;
+            while (held > heardSampleRate * 30 && utterChunks.length) {
+              held -= utterChunks[0].length;
+              utterChunks.shift();
+            }
+          } catch (e) {}
           try { rec.acceptWaveform(event.inputBuffer); } catch (e) {}
         };
         source.connect(node);
