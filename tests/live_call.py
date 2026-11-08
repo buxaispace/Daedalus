@@ -18,6 +18,7 @@ def main_check():
     check("uses display capture", "getDisplayMedia" in page)
     check("uses browser speech recognition", "webkitSpeechRecognition" in page and "SpeechRecognition" in page)
     check("has a firefox listener fallback", "startFallbackListening" in page and "vosk-browser" in page)
+    check("hooks the firefox listener library", "window.Vosk" in page and "KaldiRecognizer(audioContext.sampleRate" in page)
     check("live turns keep the selected model", 'if (liveCallOn) return "daedalus-speech"' not in page)
     check("plays returned speech audio", "data:audio/" in page and "playReplyAudio" in page)
     check("captures the live screen view", "screen.jpg" in page and "drawImage(callPreview" in page)

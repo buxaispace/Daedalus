@@ -2572,11 +2572,45 @@ window.previewHtmlArtifact = function(btn) {
       }
       liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
     }
+    function loadVoskCreateModel() {
+      if (window.Vosk && window.Vosk.createModel) {
+        return Promise.resolve(window.Vosk.createModel);
+      }
+      return import("https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js").then(function (mod) {
+        return (mod && mod.createModel) || (mod && mod.default && mod.default.createModel) || (window.Vosk && window.Vosk.createModel) || null;
+      }).catch(function () {
+        return null;
+      }).then(function (createModel) {
+        if (createModel) return createModel;
+        return new Promise(function (resolve, reject) {
+          function done() {
+            const fn = window.Vosk && window.Vosk.createModel;
+            if (fn) resolve(fn);
+            else reject(new Error("listener missing"));
+          }
+          const existing = document.querySelector("script[data-daedalus-vosk]");
+          if (existing) {
+            if (window.Vosk && window.Vosk.createModel) {
+              resolve(window.Vosk.createModel);
+              return;
+            }
+            existing.addEventListener("load", done);
+            existing.addEventListener("error", function () { reject(new Error("listener missing")); });
+            return;
+          }
+          const script = document.createElement("script");
+          script.src = "https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js";
+          script.async = true;
+          script.dataset.daedalusVosk = "1";
+          script.onload = done;
+          script.onerror = function () { reject(new Error("listener missing")); };
+          document.head.appendChild(script);
+        });
+      });
+    }
     function loadFallbackModel() {
       if (liveFallbackModelP) return liveFallbackModelP;
-      liveFallbackModelP = import("https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js").then(function (mod) {
-        const createModel = mod.createModel || (mod.default && mod.default.createModel);
-        if (!createModel) throw new Error("listener missing");
+      liveFallbackModelP = loadVoskCreateModel().then(function (createModel) {
         return createModel("https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz");
       }).catch(function (err) {
         liveFallbackModelP = null;
@@ -2598,7 +2632,18 @@ window.previewHtmlArtifact = function(btn) {
       try {
         const model = await loadFallbackModel();
         if (!liveListening) return;
-        const rec = new model.KaldiRecognizer();
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
+        });
+        if (!liveListening) {
+          stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+          return;
+        }
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const audioContext = new Ctx();
+        if (audioContext.state === "suspended") await audioContext.resume();
+        const rec = new model.KaldiRecognizer(audioContext.sampleRate || 48000);
         rec.on("partialresult", function (message) {
           const partial = message && message.result && message.result.partial ? message.result.partial : "";
           const shown = ((msgInput.dataset.spokenBase || "") + " " + partial).replace(/\s+/g, " ").trim();
@@ -2613,17 +2658,6 @@ window.previewHtmlArtifact = function(btn) {
           autoResize();
           scheduleSpokenSend();
         });
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: false,
-          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
-        });
-        if (!liveListening) {
-          stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
-          return;
-        }
-        const Ctx = window.AudioContext || window.webkitAudioContext;
-        const audioContext = new Ctx();
-        if (audioContext.state === "suspended") await audioContext.resume();
         const source = audioContext.createMediaStreamSource(stream);
         const node = audioContext.createScriptProcessor(4096, 1, 1);
         const mute = audioContext.createGain();
