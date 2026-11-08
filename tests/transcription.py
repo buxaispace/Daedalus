@@ -12,7 +12,7 @@ import wave
 
 SOURCE = (Path(__file__).resolve().parents[1] / "main.py").read_text()
 TREE = ast.parse(SOURCE)
-NAMES = {"transcription_user", "validate_transcription_audio", "api_v1_transcribe"}
+NAMES = {"transcription_user", "validate_transcription_audio", "api_v1_transcribe", "transcription_has_speech", "pcm_has_speech", "pcm_mono_samples"}
 
 class HTTPException(Exception):
     def __init__(self, status_code, detail):
@@ -68,10 +68,18 @@ module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(n
     [n for n in TREE.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in NAMES], type_ignores=[])
 exec(compile(ast.fix_missing_locations(module), "main.py", "exec"), ENV)
 
-def wav(seconds=1):
+def wav(seconds=1, speech=False):
     data=io.BytesIO()
+    frames=bytearray()
+    count=int(seconds*16000)
+    if speech:
+        for i in range(count):
+            sample=int(0.2*32767*math.sin(2*math.pi*440*i/16000))
+            frames += int(sample).to_bytes(2, "little", signed=True)
+    else:
+        frames = b"\0\0" * count
     with wave.open(data,"wb") as f:
-        f.setnchannels(1); f.setsampwidth(2); f.setframerate(16000); f.writeframes(b"\0\0" * int(seconds*16000))
+        f.setnchannels(1); f.setsampwidth(2); f.setframerate(16000); f.writeframes(frames)
     return data.getvalue()
 
 class Request:
@@ -91,14 +99,14 @@ class MultipartRequest(Request):
                     filename="speech.wav"
                     async def read(self, limit):
                         assert limit==25*1024*1024+1
-                        return wav()
+                        return wav(speech=True)
                 return {"file":Audio()}
             async def __aexit__(self,*args): pass
         return Form()
 
 async def check():
     route=ENV["api_v1_transcribe"]
-    payload={"input_audio":{"data":base64.b64encode(wav()).decode(),"format":"wav"}}
+    payload={"input_audio":{"data":base64.b64encode(wav(speech=True)).decode(),"format":"wav"}}
     for token in ("test-session","dk_test-personal"):
         result=await route(Request(payload),types.SimpleNamespace(credentials=token),None)
         assert result == {"text":"hello lobby"}
@@ -110,6 +118,10 @@ async def check():
         else: raise AssertionError("invalid base64 accepted")
     assert not Client.payload["json"]["input_audio"]["data"].startswith("data:")
     assert Client.payload["json"]["model"] == "meta/muse-voice-transcribe-1.0"
+    saved=Client.payload
+    silent={"input_audio":{"data":base64.b64encode(wav()).decode(),"format":"wav"}}
+    assert await route(Request(silent),types.SimpleNamespace(credentials="test-session"),None) == {"text":""}
+    assert Client.payload is saved
     for token, status in ((None,401),("invalid",401),("dk_revoked",401)):
         try: await route(Request(payload),None if token is None else types.SimpleNamespace(credentials=token),None)
         except HTTPException as error: assert error.status_code == status
@@ -143,4 +155,5 @@ if __name__ == "__main__":
     assert "liveFinalPending" in page and "liveListenGeneration" in page
     assert "whisper-base.en" not in page
     assert "function hasSpokenAudio" in page and "recentSpokenAudio" in page
+    assert 'if (typeof data.text === "string") return data.text.replace' in page
     print("PASS transcription authentication, plan, validation, forwarding, safe errors, and Talk integration")
