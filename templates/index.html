@@ -2448,7 +2448,11 @@ window.previewHtmlArtifact = function(btn) {
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
     let liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
     let liveFallbackModelP = null;
-    let liveWhisperP = null;
+    let liveListenGeneration = 0;
+    let liveFinalQueue = Promise.resolve();
+    let liveFinalPending = 0;
+    const liveTranscribeRequests = new Set();
+    let browserUtterChunks = [];
     let liveSpeaking = false;
     let speechPlayAt = 0;
     const SPEECH_VOICE_KEY = "daedalus_speech_voice";
@@ -2506,7 +2510,8 @@ window.previewHtmlArtifact = function(btn) {
       if (callPreview) callPreview.classList.toggle("hidden", !liveShareStream);
       if (callLabel) {
         const speakingNow = liveSpeaking || (speechPlayer && !speechPlayer.paused && !speechPlayer.ended);
-        if (liveShareStream && liveListening && speakingNow) callLabel.textContent = "On a call. Sharing your screen. Daedalus is speaking… You can jump in.";
+        if (liveListening && liveFinalPending) callLabel.textContent = "Hearing you…";
+        else if (liveShareStream && liveListening && speakingNow) callLabel.textContent = "On a call. Sharing your screen. Daedalus is speaking… You can jump in.";
         else if (liveShareStream && liveListening && activeAbortCtrl) callLabel.textContent = "On a call. Sharing your screen. Thinking…";
         else if (liveShareStream && liveListening) callLabel.textContent = "On a call. Sharing and listening…";
         else if (liveShareStream) callLabel.textContent = "Sharing your screen. Talk or type, and Daedalus will watch what just happened.";
@@ -2708,36 +2713,84 @@ window.previewHtmlArtifact = function(btn) {
       }
       return out;
     }
-    function loadBetterListener() {
-      if (liveWhisperP) return liveWhisperP;
-      liveWhisperP = import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2").then(function (mod) {
-        const pipeline = mod.pipeline || (mod.default && mod.default.pipeline);
-        const env = mod.env || (mod.default && mod.default.env);
-        if (env) {
-          env.allowLocalModels = false;
-          env.useBrowserCache = true;
-        }
-        if (!pipeline) throw new Error("listener missing");
-        return pipeline("automatic-speech-recognition", "Xenova/whisper-base.en", { quantized: true });
-      }).catch(function (err) {
-        liveWhisperP = null;
-        throw err;
-      });
-      return liveWhisperP;
+    function heardWav(samples, sampleRate) {
+      const pcm = resampleTo16k(samples, sampleRate);
+      const bytes = new ArrayBuffer(44 + pcm.length * 2), view = new DataView(bytes);
+      function word(offset, text) { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); }
+      word(0, "RIFF"); view.setUint32(4, bytes.byteLength - 8, true); word(8, "WAVE");
+      word(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true); view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true); word(36, "data");
+      view.setUint32(40, pcm.length * 2, true);
+      for (let i = 0; i < pcm.length; i++) {
+        const value = Math.max(-1, Math.min(1, pcm[i]));
+        view.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+      }
+      return new Blob([bytes], { type: "audio/wav" });
     }
     async function refineHeardText(samples, sampleRate, fallbackText) {
+      if (!samples || samples.length < sampleRate * 0.1) return fallbackText;
+      const controller = new AbortController();
+      liveTranscribeRequests.add(controller);
+      const timer = setTimeout(function () { controller.abort(); }, 12000);
       try {
-        const asr = await Promise.race([
-          loadBetterListener(),
-          new Promise(function (_, reject) { setTimeout(function () { reject(new Error("slow")); }, 20000); })
-        ]);
-        const audio = resampleTo16k(samples, sampleRate);
-        if (!audio || audio.length < 1600) return fallbackText;
-        const out = await asr(audio, { sampling_rate: 16000, return_timestamps: false });
-        const text = (out && (out.text || (Array.isArray(out) && out[0] && out[0].text))) ? String(out.text || out[0].text) : "";
-        return (text || "").replace(/\s+/g, " ").trim() || fallbackText;
+        const form = new FormData();
+        form.append("file", heardWav(samples, sampleRate), "speech.wav");
+        const response = await fetch("/api/v1/transcribe", {
+          method: "POST", credentials: "same-origin", headers: authHeaders(), body: form, signal: controller.signal
+        });
+        if (!response.ok) return fallbackText;
+        const data = await response.json();
+        return (typeof data.text === "string" && data.text.replace(/\s+/g, " ").trim()) || fallbackText;
       } catch (e) {
         return fallbackText;
+      } finally {
+        clearTimeout(timer);
+        liveTranscribeRequests.delete(controller);
+      }
+    }
+    function queueHeardFinal(samples, sampleRate, fallbackText) {
+      const generation = liveListenGeneration;
+      liveFinalPending++;
+      if (liveSpeakTimer) { clearTimeout(liveSpeakTimer); liveSpeakTimer = null; }
+      if (callLabel) callLabel.textContent = "Hearing you…";
+      // Keep adjacent utterances ordered even if one request is slower than the next.
+      liveFinalQueue = liveFinalQueue.catch(function () {}).then(async function () {
+        if (generation !== liveListenGeneration || !liveListening) return;
+        const finalText = await refineHeardText(samples, sampleRate, fallbackText);
+        if (generation !== liveListenGeneration || !liveListening || !finalText) return;
+        bargeInIfNeeded(finalText);
+        msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
+        msgInput.value = msgInput.dataset.spokenBase;
+        autoResize();
+      }).finally(function () {
+        if (generation !== liveListenGeneration) return;
+        liveFinalPending--;
+        if (!liveFinalPending) { syncLiveCall(); scheduleSpokenSend(); }
+      });
+    }
+    async function startBrowserAudioCapture(generation) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: false,
+          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+        if (generation !== liveListenGeneration || !liveListening) { stream.getTracks().forEach(t => t.stop()); return; }
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new Ctx();
+        liveFallback = { stream: stream, ctx: ctx };
+        const source = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+        liveFallback.source = source; liveFallback.node = node; liveFallback.mute = mute;
+        mute.gain.value = 0;
+        node.onaudioprocess = function (event) {
+          if (liveHoldMic) { browserUtterChunks = []; return; }
+          browserUtterChunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+          let held = browserUtterChunks.reduce((n, chunk) => n + chunk.length, 0);
+          while (held > ctx.sampleRate * 30 && browserUtterChunks.length) held -= browserUtterChunks.shift().length;
+        };
+        source.connect(node); node.connect(mute); mute.connect(ctx.destination);
+        if (ctx.state === "suspended") await ctx.resume();
+      } catch (e) {
+        // Native speech previews/final text remain available if raw recording cannot start.
+        if (generation === liveListenGeneration) stopFallbackListening();
       }
     }
     async function startFallbackListening() {
@@ -2746,6 +2799,7 @@ window.previewHtmlArtifact = function(btn) {
         return;
       }
       stopListening(true);
+      const generation = liveListenGeneration;
       liveListening = true;
       liveRestart = true;
       msgInput.dataset.spokenBase = (msgInput.value || "").trim();
@@ -2753,12 +2807,12 @@ window.previewHtmlArtifact = function(btn) {
       syncLiveCall();
       try {
         const model = await loadFallbackModel();
-        if (!liveListening) return;
+        if (!liveListening || generation !== liveListenGeneration) return;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: false,
           audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
         });
-        if (!liveListening) {
+        if (!liveListening || generation !== liveListenGeneration) {
           stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
           return;
         }
@@ -2768,7 +2822,6 @@ window.previewHtmlArtifact = function(btn) {
         const rec = new model.KaldiRecognizer(audioContext.sampleRate || 48000);
         let utterChunks = [];
         const heardSampleRate = audioContext.sampleRate || 48000;
-        loadBetterListener().catch(function () {});
         rec.on("partialresult", function (message) {
           const partial = message && message.result && message.result.partial ? message.result.partial : "";
           if (partial) bargeInIfNeeded(partial);
@@ -2782,14 +2835,7 @@ window.previewHtmlArtifact = function(btn) {
           utterChunks = [];
           const samples = concatFloat32(chunkSnap);
           if (!voskText && samples.length < heardSampleRate * 0.25) return;
-          Promise.resolve(refineHeardText(samples, heardSampleRate, voskText)).then(function (finalText) {
-            if (!finalText || !liveListening) return;
-            bargeInIfNeeded(finalText);
-            msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
-            msgInput.value = msgInput.dataset.spokenBase;
-            autoResize();
-            scheduleSpokenSend();
-          });
+          queueHeardFinal(samples, heardSampleRate, voskText);
         });
         const source = audioContext.createMediaStreamSource(stream);
         const node = audioContext.createScriptProcessor(4096, 1, 1);
@@ -2816,6 +2862,7 @@ window.previewHtmlArtifact = function(btn) {
         liveRecognition = { start: function () {}, stop: function () {} };
         syncLiveCall();
       } catch (err) {
+        if (generation !== liveListenGeneration) return;
         liveListening = false;
         stopFallbackListening();
         if (err && err.name === "NotAllowedError") {
@@ -2827,6 +2874,12 @@ window.previewHtmlArtifact = function(btn) {
       }
     }
     function stopListening(keepFlag) {
+      liveListenGeneration++;
+      liveFinalPending = 0;
+      liveFinalQueue = Promise.resolve();
+      liveTranscribeRequests.forEach(function (controller) { controller.abort(); });
+      liveTranscribeRequests.clear();
+      browserUtterChunks = [];
       liveRestart = false;
       if (liveSpeakTimer) { clearTimeout(liveSpeakTimer); liveSpeakTimer = null; }
       if (liveRecognition) {
@@ -2841,7 +2894,7 @@ window.previewHtmlArtifact = function(btn) {
       if (liveSpeakTimer) clearTimeout(liveSpeakTimer);
       liveSpeakTimer = setTimeout(function () {
         liveSpeakTimer = null;
-        if (!liveListening) return;
+        if (!liveListening || liveFinalPending) return;
         const text = (msgInput.value || "").trim();
         if (text.length < 2) return;
         sendText({ fromTalk: true });
@@ -2870,8 +2923,9 @@ window.previewHtmlArtifact = function(btn) {
         const heard = ((interim || finalText || "") + "").trim();
         if (heard) bargeInIfNeeded(heard);
         if (finalText) {
-          msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
-          scheduleSpokenSend();
+          const samples = concatFloat32(browserUtterChunks);
+          browserUtterChunks = [];
+          queueHeardFinal(samples, (liveFallback.ctx && liveFallback.ctx.sampleRate) || 48000, finalText);
         }
         msgInput.value = shown || msgInput.dataset.spokenBase || "";
         autoResize();
@@ -2893,6 +2947,7 @@ window.previewHtmlArtifact = function(btn) {
       liveListening = true;
       liveRestart = true;
       msgInput.dataset.spokenBase = (msgInput.value || "").trim();
+      startBrowserAudioCapture(liveListenGeneration);
       try { rec.start(); }
       catch (err) {
         liveListening = false;
