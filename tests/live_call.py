@@ -30,7 +30,7 @@ def main_check():
     check("talk sends after a short pause", "sendText({ fromTalk: true })" in page and ", 650)" in page)
     check("voice settings are in settings", 'id="speech-voice"' in page and 'id="speech-speed"' in page)
     check("talk sends the chosen voice", "appendSpeechFields" in page and "speech_voice" in page and 'form.append("speak", "1")' in page)
-    check("uses a stronger local listener", "loadBetterListener" in page and "refineHeardText" in page and "automatic-speech-recognition" in page)
+    check("uses a authenticated final listener", 'fetch("/api/v1/transcribe"' in page and "queueHeardFinal" in page)
     check("refines heard speech before sending", "resampleTo16k" in page and "concatFloat32" in page)
     print("live_call tests passed")
 
