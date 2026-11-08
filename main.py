@@ -16686,6 +16686,112 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(file.filename or "", file.content_type or "", b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
 
 
+# Audio stays on the authenticated server path; no provider credential reaches a client.
+TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024
+TRANSCRIBE_MAX_SECONDS = 60
+TRANSCRIBE_FORMATS = {"wav", "webm", "mp3", "ogg", "m4a"}
+
+
+def transcription_user(credentials, db):
+    raw = credentials.credentials if credentials else ""
+    if raw.startswith(API_KEY_PREFIX):
+        user, _ = authenticate_personal_api_key(credentials, db)
+    else:
+        user = get_current_user(credentials, db)
+    require_verified(user)
+    if "daedalus-speech" not in allowed_models_for_plan(access_plan(user)):
+        raise HTTPException(status_code=403, detail="Talk is included with Plus and above.")
+    return user
+
+
+def validate_transcription_audio(data: bytes, audio_format: str) -> None:
+    if not data or len(data) > TRANSCRIBE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Audio must be under 25 MB.")
+    if audio_format not in TRANSCRIBE_FORMATS:
+        raise HTTPException(status_code=400, detail="Use WAV, WebM, MP3, OGG, or M4A audio.")
+    try:
+        if audio_format == "wav":
+            import wave
+            with wave.open(io.BytesIO(data), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+                expected = audio.getnframes() * audio.getnchannels() * audio.getsampwidth()
+                if len(audio.readframes(audio.getnframes())) != expected:
+                    raise ValueError("truncated audio")
+        else:
+            # Probe bounded local input only; never let an audio file reference a network URL.
+            with tempfile.NamedTemporaryFile(suffix="." + audio_format) as audio:
+                audio.write(data)
+                audio.flush()
+                result = subprocess.run([
+                    "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                    "-show_entries", "format=duration", "-of", "json",
+                    "-f", {"webm": "matroska", "mp3": "mp3", "ogg": "ogg", "m4a": "mov"}[audio_format], audio.name,
+                ], capture_output=True, timeout=8, check=True)
+                duration = float(json.loads(result.stdout)["format"]["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("invalid duration")
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="Audio checking is temporarily unavailable. Try WAV audio.")
+    except Exception:
+        raise HTTPException(status_code=400, detail="That audio could not be read. Try recording again.")
+    if duration > TRANSCRIBE_MAX_SECONDS:
+        raise HTTPException(status_code=413, detail="Keep each recording under 60 seconds.")
+
+
+@app.post("/api/v1/transcribe")
+async def api_v1_transcribe(request: Request,
+                            credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+                            db: Session = Depends(get_db)):
+    user = transcription_user(credentials, db)
+    if not is_owner(user) and not burst_allowed(f"transcribe:{user.id}", API_KEY_PER_MINUTE):
+        return burst_response()
+    # Bound the body before parsing multipart/JSON, including chunked requests.
+    limit = (TRANSCRIBE_MAX_BYTES * 4 // 3) + 1024 * 1024
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(status_code=413, detail="That recording is too large.")
+        body.extend(chunk)
+    request._body = bytes(body)
+    try:
+        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+            async with request.form(max_files=1, max_fields=4) as form:
+                audio = form.get("file") or form.get("audio")
+                if not audio or not hasattr(audio, "read"):
+                    raise ValueError("missing file")
+                audio_format = str(form.get("format") or os.path.splitext(audio.filename or "")[1].lstrip(".")).lower()
+                data = await audio.read(TRANSCRIBE_MAX_BYTES + 1)
+        else:
+            payload = await request.json()
+            encoded = payload.get("input_audio", payload)
+            audio_format = str(encoded.get("format", "")).lower()
+            raw = encoded.get("data", encoded.get("audio", ""))
+            data = base64.b64decode(raw, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Send a recording as an audio file or base64 audio.")
+    await asyncio.to_thread(validate_transcription_audio, data, audio_format)
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        return JSONResponse({"error": "Voice recognition is temporarily unavailable."}, status_code=503)
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                "https://openrouter.ai/api/v1/audio/transcriptions",
+                headers={"Authorization": "Bearer " + key},
+                json={"model": "meta/muse-voice-transcribe-1.0",
+                      "input_audio": {"data": base64.b64encode(data).decode("ascii"), "format": audio_format}},
+            )
+            response.raise_for_status()
+            text = response.json().get("text")
+            if not isinstance(text, str):
+                raise ValueError("missing transcript")
+            return {"text": text.strip()}
+    except Exception as error:
+        # Neither the recording, upstream response body, nor credential belongs in logs.
+        print(f"[transcribe] failed: {type(error).__name__}", flush=True)
+        return JSONResponse({"error": "I couldn't hear that clearly. Please try again."}, status_code=502)
+
+
 @app.post("/api/v1/chat")
 async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
     """Bearer personal API key. Same chat/upload pipeline as the signed-in app, JSON in and JSON out."""
