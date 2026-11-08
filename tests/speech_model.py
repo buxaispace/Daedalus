@@ -162,6 +162,49 @@ def main_check():
     check("omits apparent mods when none were sent", "apparent mods" not in none_line)
     check("speech prompt can answer from listed mods", "apparent mods" in main.SPEECH_SYSTEM_PROMPT.lower())
     check("speech prompt does not invent mods", "never invent a mod" in main.SPEECH_SYSTEM_PROMPT.lower())
+    try:
+        main.decode_data_video("not-a-video")
+        check("rejects a non data video url", False)
+    except ValueError:
+        check("rejects a non data video url", True)
+    try:
+        main.decode_data_video("data:image/png;base64,aaaa")
+        check("rejects a non-video data url", False)
+    except ValueError:
+        check("rejects a non-video data url", True)
+    sample = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+    encoded = __import__("base64").b64encode(sample).decode("ascii")
+    data, mime, fname = main.decode_data_video("data:video/mp4;base64," + encoded)
+    check("data video decodes", mime == "video/mp4" and fname.endswith(".mp4") and data[:4] == b"\x00\x00\x00\x18")
+    boxed_audio = main.api_chat_payload(main.JSONResponse({
+        "reply": "Cut left sooner.",
+        "model": "Daedalus Speech",
+        "actions": [],
+        "audio": "data:audio/mpeg;base64,AAA",
+    }), 9)
+    audio_payload = __import__("json").loads(boxed_audio.body)
+    check("api payload forwards audio", audio_payload.get("audio") == "data:audio/mpeg;base64,AAA" and audio_payload["conversation_id"] == 9)
+    no_audio = main.api_chat_payload(main.JSONResponse({"reply": "Hello.", "model": "Daedalus Speech"}), 1)
+    check("api payload omits missing audio", "audio" not in __import__("json").loads(no_audio.body))
+    check("speech text model default is lightning", main.SPEECH_TEXT_MODEL == "nvidia/nemotron-3.5-lightning:free")
+    check("speech text fallback is super vl", main.SPEECH_TEXT_MODEL_FALLBACK == "nvidia/nemotron-3.5-super-vl:free")
+    check("speech tts default is heygen turbo", main.SPEECH_TTS_MODEL == "heygen/heygen-voice-1-turbo:free")
+    check("speech tts fallback is fish", main.SPEECH_TTS_FALLBACK == "fish-audio/s2.1-pro-free:free")
+    check("inspect prompt has no forensic write-up", "Forensic" not in main.SPEECH_INSPECT_PROMPT and "SEARCH_" not in main.SPEECH_INSPECT_PROMPT)
+    check("ordinary 1.2 standard chat", main.is_ordinary_12_turn("1.2", "standard", False, False, "what's up", "premium") is True)
+    check("hard 1.2 is not ordinary", main.is_ordinary_12_turn("1.2", "hard", False, False, "what's up", "premium") is False)
+    check("stem 1.2 is not ordinary", main.is_ordinary_12_turn("1.2", "standard", True, False, "write a python script", "premium") is False)
+    check("1.1 is not ordinary 1.2", main.is_ordinary_12_turn("1.1", "standard", False, False, "what's up", "plus") is False)
+    check("deep research is not ordinary", main.is_ordinary_12_turn("1.2", "standard", False, True, "what's up", "premium") is False)
+    body = main.openrouter_12_body([{"role": "user", "content": "hi"}], 0.2, 100, None, "nvidia/nemotron-3.5-lightning:free", exclude_reasoning=True)
+    check("speech writer excludes reasoning", body.get("reasoning") == {"exclude": True})
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), encoding="utf-8").read()
+    check("openrouter streams when a chat is live", "stream_body[\"stream\"] = True" in src or "stream_body['stream'] = True" in src)
+    check("speech inspect helper exists", "def inspect_media_for_speech" in src)
+    check("speech tts helper exists", "def synthesize_speech_audio" in src)
+    check("api chat body accepts video", "video:" in src[src.find("class ApiChatBody"):src.find("class ApiChatBody")+400])
+    check("upload accepts speech video", "Video is only supported with model daedalus-speech" in src)
+    check("ordinary 1.2 skips the tool pipeline", "if ordinary_12:" in src and "tool_follow = {\"text\": raw}" in src)
     print("speech model tests passed")
 
 

@@ -588,6 +588,7 @@ SUPPORTED_CODE_EXTENSIONS = {
 }
 OFFICE_TEXT_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".ico", ".heic"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mpeg", ".mpg"}
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
@@ -2203,6 +2204,9 @@ def _openrouter_busy(status: int, body_text: str) -> bool:
 
 
 def _or12_read(response: Any) -> Tuple[int, str, str, str, str]:
+    parsed = getattr(response, "_parsed", None)
+    if parsed is not None:
+        return parsed
     status = int(getattr(response, "status_code", 0) or 0)
     try:
         err_text = response.text or ""
@@ -2224,6 +2228,78 @@ def _or12_read(response: Any) -> Tuple[int, str, str, str, str]:
     return status, err_text, content, finish, served
 
 
+def _or12_stream_read(response: Any, conv_id: int, prefix: str = "") -> Tuple[int, str, str, str, str]:
+    """Parse an OpenRouter SSE stream and publish tokens to /chat/status like Groq 1.1."""
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status != 200:
+        err_text = ""
+        try:
+            raw = response.read() if hasattr(response, "read") else b""
+            if isinstance(raw, (bytes, bytearray)):
+                err_text = raw.decode("utf-8", errors="replace")
+            else:
+                err_text = str(raw or "")
+        except Exception:
+            try:
+                err_text = response.text or ""
+            except Exception:
+                err_text = ""
+        return status, err_text, "", "", ""
+    parts: List[str] = [prefix] if prefix else []
+    finish = ""
+    served = ""
+    try:
+        for line in response.iter_lines():
+            if not line:
+                continue
+            s = line.decode("utf-8", errors="replace") if isinstance(line, (bytes, bytearray)) else str(line)
+            s = s.strip()
+            if not s.startswith("data:"):
+                continue
+            data = s[5:].strip()
+            if not data or data == "[DONE]":
+                if data == "[DONE]":
+                    break
+                continue
+            try:
+                payload = json.loads(data)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            model_name = str(payload.get("model") or "")
+            provider = payload.get("provider")
+            if model_name:
+                served = model_name
+            if provider:
+                base = served or model_name
+                if "@" not in base:
+                    served = base + "@" + str(provider)
+            choice = (payload.get("choices") or [{}])[0] or {}
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if piece:
+                parts.append(str(piece))
+                if conv_id:
+                    chat_partial_set(conv_id, "".join(parts))
+            reason = choice.get("finish_reason")
+            if reason:
+                finish = str(reason)
+    except Exception as exc:
+        assembled = "".join(parts).strip()
+        if len(assembled) < 20:
+            raise
+        print(f"[openrouter] stream cut after {len(assembled)} chars: {type(exc).__name__}", flush=True)
+    assembled = "".join(parts)
+    visible = assembled.strip()
+    if conv_id and visible:
+        chat_partial_set(conv_id, visible)
+    if prefix:
+        extra = assembled[len(prefix):] if assembled.startswith(prefix) else assembled
+        return status, "", extra.strip(), finish, served
+    return status, "", visible, finish, served
+
+
 def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
     """Provider object for a user-visible 1.2 completion.
 
@@ -2239,7 +2315,7 @@ def openrouter_12_provider(model_id: str = "") -> Dict[str, Any]:
     return {"sort": "latency"}
 
 
-def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model_id: str) -> Dict[str, Any]:
+def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model_id: str, exclude_reasoning: bool = False) -> Dict[str, Any]:
     """JSON body for one free 1.2 completion. The provider object never contains data_collection deny."""
     budget = min(max(int(max_tokens or 1), 1), OPENROUTER_12_MAX_TOKENS)
     body: Dict[str, Any] = {
@@ -2249,12 +2325,14 @@ def openrouter_12_body(messages: List[dict], temperature: float, max_tokens: int
         "max_tokens": budget,
         "provider": openrouter_12_provider(model_id),
     }
-    if reasoning_effort in ("low", "medium", "high"):
+    if exclude_reasoning:
+        body["reasoning"] = {"exclude": True}
+    elif reasoning_effort in ("low", "medium", "high"):
         body["reasoning"] = {"effort": reasoning_effort, "exclude": True}
     return body
 
 
-def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None, ignore_cooldown: bool = False, timeout_s: Optional[float] = None) -> Optional[str]:
+def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, reasoning_effort: Optional[str], model: Optional[str] = None, ignore_cooldown: bool = False, timeout_s: Optional[float] = None, exclude_reasoning: bool = False) -> Optional[str]:
     """One free OpenRouter completion for one model id.
 
     A 429 cools that id down and returns immediately so the next free model still gets a real try.
@@ -2272,15 +2350,30 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
         return None
     headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online", "X-Title": "Daedalus by AstroVectAI"}
 
-    def post(msgs: List[dict], budget: int, effort: Optional[str]) -> Any:
-        body = openrouter_12_body(msgs, temperature, budget, effort, model_id)
+    def post(msgs: List[dict], budget: int, effort: Optional[str], prefix: str = "") -> Any:
+        body = openrouter_12_body(msgs, temperature, budget, effort, model_id, exclude_reasoning=exclude_reasoning)
         if timeout_s is not None:
             limit = timeout_s
         elif model_id == (OPENROUTER_MODEL_12 or "").strip():
             limit = _OR12_PRIMARY_TIMEOUT_S
         else:
             limit = _OR12_FALLBACK_TIMEOUT_S
-        return httpx.post(OPENROUTER_URL, json=body, timeout=httpx.Timeout(limit, connect=5.0), headers=headers)
+        timeout = httpx.Timeout(limit, connect=5.0)
+        conv_id = STREAM_CONV.get()
+        if not conv_id:
+            return httpx.post(OPENROUTER_URL, json=body, timeout=timeout, headers=headers)
+        stream_body = dict(body)
+        stream_body["stream"] = True
+        with httpx.stream("POST", OPENROUTER_URL, json=stream_body, timeout=timeout, headers=headers) as response:
+            parsed = _or12_stream_read(response, conv_id, prefix)
+
+            class _Frozen:
+                status_code = int(getattr(response, "status_code", 0) or 0)
+                text = parsed[1]
+                headers = dict(response.headers)
+                _parsed = parsed
+
+            return _Frozen()
 
     def cool(kind: str, response: Any) -> None:
         seconds = openrouter_12_cooldown_seconds(kind, _retry_after_seconds(getattr(response, "headers", None)))
@@ -2339,7 +2432,7 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
             {"role": "user", "content": "Continue exactly where you stopped. No repetition, no preamble."},
         ]
         try:
-            cont = post(cont_msgs, OPENROUTER_12_MAX_TOKENS, "low")
+            cont = post(cont_msgs, OPENROUTER_12_MAX_TOKENS, "low", prefix=content)
         except Exception as exc:
             print(f"[openrouter] continuation {type(exc).__name__} on {model_id}", flush=True)
             return None
@@ -3111,6 +3204,17 @@ def route_math_sandbox(user_text: str, plan: str) -> bool:
         r"\d|\b(?:how long|how fast|how deep|calculate|compute|depth|delta-?v|period|velocity|speed|altitude|inclination|hohmann|orbital|tunnel|chord|cycloid|brachistochrone)\b",
         portion, re.I,
     ))
+
+
+def is_ordinary_12_turn(version: str, complexity: str, stem_mode: bool, deep_research_on: bool, user_text: str, user_plan: str) -> bool:
+    """Everyday 1.2 chat: stream the model and skip extra prep. Hard, STEM, deep research, and math-sandbox turns keep the full path."""
+    return (
+        version == "1.2"
+        and not stem_mode
+        and not deep_research_on
+        and (complexity or "") != "hard"
+        and not route_math_sandbox(user_text, user_plan)
+    )
 
 
 _EARTH_R_ORBIT_KM = 6378.137
@@ -14054,6 +14158,14 @@ SPEECH_MAX_TOKENS = 640
 SPEECH_VISION_MAX_TOKENS = 220
 SPEECH_TEMPERATURE = 0.6
 SPEECH_HISTORY_LIMIT = 12
+SPEECH_TEXT_MODEL = os.getenv("SPEECH_TEXT_MODEL", "nvidia/nemotron-3.5-lightning:free").strip()
+SPEECH_TEXT_MODEL_FALLBACK = os.getenv("SPEECH_TEXT_MODEL_FALLBACK", "nvidia/nemotron-3.5-super-vl:free").strip()
+SPEECH_TTS_MODEL = os.getenv("SPEECH_TTS_MODEL", "heygen/heygen-voice-1-turbo:free").strip()
+SPEECH_TTS_FALLBACK = os.getenv("SPEECH_TTS_FALLBACK", "fish-audio/s2.1-pro-free:free").strip()
+SPEECH_TTS_VOICE = os.getenv("SPEECH_TTS_VOICE", "nadine").strip() or "nadine"
+OPENROUTER_TTS_URL = "https://openrouter.ai/api/v1/audio/speech"
+SPEECH_INSPECT_MAX_TOKENS = 800
+SPEECH_VIDEO_FRAMES = 12
 SPEECH_BUSY_REPLY = "I couldn't get that just now. Try again."
 
 SPEECH_SYSTEM_PROMPT = (
@@ -14062,14 +14174,22 @@ SPEECH_SYSTEM_PROMPT = (
     "You can also have a real conversation. Be fun to talk to: sharp, warm, and a little playful, with a personality people want in their ear. Match their energy. Joke when they joke. Get into what they are talking about. If they just want to chat, chat with them: sound like you are there, remember what they just said, and ask a short follow-up when it feels natural. Everyday answers stay to 1 to 3 short sentences, but when they ask for a poem, story, lyrics, a longer take, or they clearly want to keep talking, deliver that in full and keep the conversation going.\n"
     "Never introduce, preview, or announce what you are about to say. Do not start with phrases such as here is, here's a few, sure, let me, I'll read, or a few quick lines. Other people may hear the headset, so never add setup, commentary, or a second version of the reply. Never repeat yourself.\n"
     "Do not use markdown, bullet lists, numbered lists, headings, tables, code fences, emoji, or stage directions. Never use asterisks or other markup around words. Do not write labels such as Answer: or Reply:. Do not mention being a model, a version, a provider or a mode. If asked your name, say you are Daedalus.\n"
-    "Do not invent facts. If screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
-    "Answer the spoken question directly. Use screenshot notes only to help answer, and do not narrate that you are looking at a screenshot unless they ask what you see."
+    "Do not invent facts. If clip or screenshot notes are missing or unclear, say you cannot tell from what you see. Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take sides, endorse anyone or any party, or use loaded labels.\n"
+    "Answer the spoken question directly. Use clip or screenshot notes only to help answer, and do not narrate that you are looking at a clip or screenshot unless they ask what you see."
     "\nGame commands: time, weather, and try-on change only this player's screen; other players will not see them. Wearing a cosmetic they own, switching outfits, and changing their color use their real look, so other players will see that change on them, just like if they changed it themselves. Never change another player's look. If they say try on, use tryon as a preview only they see. If they say wear, put on, equip, or change their actual cosmetic, use wear. If they clearly ask to change the time of day, the weather, try on or take off a preview cosmetic, wear or remove one of their own cosmetics, switch outfits, change their color, go to a map, or leave or join a lobby, give a short spoken reply and then you must add one extra line: ACTIONS:[{\"type\":\"time\",\"value\":\"night\"}]. Saying you did it is not enough; the ACTIONS line is what runs the command. Allowed types: time (day, night, evening, dawn, normal), weather (rain, clear, normal), tryon (1 to 4 words), tryon_clear (empty value), wear (1 to 4 words), wear_clear (empty value or a slot such as hat), outfit (next, previous, a slot number, or a short name), color (a color name such as red, optional light or dark, or an rgb or hex value), travel (the map they named), room (leave, private, public, or rejoin). At most 4 actions. Never add an ACTIONS line unless they clearly asked. Never add travel or a room action unless their own words asked for that. Never add wear, wear_clear, outfit, or color unless their own words asked for that. Never read the ACTIONS line aloud or mention it. If the lobby notes include apparent mods, answer who appears to be using them from that list only. If no mod list is present, say you cannot tell. Never invent a mod or accuse someone of something that is not listed."
 )
 
 SPEECH_VISION_PROMPT = (
     "Describe this screenshot for a spoken in-game assistant. In 2 to 4 short sentences, name visible objects, players, UI text, locations and anything that would help answer a spoken question. "
     "Do not guess beyond the image. No markdown, lists, headings, asterisks or search queries."
+)
+
+SPEECH_INSPECT_PROMPT = (
+    "Inspect this gameplay clip or screenshot for a spoken in-game coach. "
+    "Say what the player did, the timing, the movement, and any mistakes that are visible. "
+    "Do not guess beyond what you can see. Do not invent player names, mods, or unseen events. "
+    "Do not write search queries. No markdown, lists, headings, or asterisks. "
+    "Write a factual analysis another model will turn into a short spoken coaching line."
 )
 
 
@@ -14718,6 +14838,150 @@ def describe_image_for_speech(data_url: str) -> str:
     return format_speech_reply(raw)
 
 
+def speech_video_frame_urls(data: bytes, mime: str) -> List[str]:
+    """Extract up to SPEECH_VIDEO_FRAMES JPEGs. Empty if ffmpeg is missing or fails."""
+    if not data:
+        return []
+    frames: List[str] = []
+    with tempfile.TemporaryDirectory(prefix="speechvid_") as tmp:
+        subtype = (mime or "video/mp4").split("/", 1)[-1].lower()
+        ext = ".webm" if "webm" in subtype else (".mov" if ("quicktime" in subtype or subtype == "mov") else ".mp4")
+        src = os.path.join(tmp, "clip" + ext)
+        with open(src, "wb") as fh:
+            fh.write(data)
+        out_pat = os.path.join(tmp, "frame_%03d.jpg")
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", src,
+            "-vf", "fps=1",
+            "-frames:v", str(SPEECH_VIDEO_FRAMES),
+            "-q:v", "5",
+            out_pat,
+        ]
+        try:
+            subprocess.run(cmd, check=True, timeout=20, capture_output=True)
+        except Exception as e:
+            print(f"[speech] ffmpeg {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            return []
+        names = sorted(fn for fn in os.listdir(tmp) if fn.startswith("frame_") and fn.endswith(".jpg"))
+        for fn in names[:SPEECH_VIDEO_FRAMES]:
+            raw = open(os.path.join(tmp, fn), "rb").read()
+            if raw:
+                frames.append("data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii"))
+    return frames
+
+
+def speech_media_content_parts(image_data_url: Optional[str], video_data_url: Optional[str]) -> List[dict]:
+    parts: List[dict] = []
+    if video_data_url:
+        data, mime = b"", ""
+        try:
+            data, mime, _fname = decode_data_video(video_data_url)
+        except Exception:
+            data, mime = b"", (video_data_url.split(";", 1)[0][5:] if video_data_url.startswith("data:video/") else "video/mp4")
+        urls = speech_video_frame_urls(data, mime) if data else []
+        if urls:
+            for url in urls:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        elif video_data_url:
+            parts.append({"type": "video_url", "video_url": {"url": video_data_url}})
+    if image_data_url and not parts:
+        parts.append({"type": "image_url", "image_url": {"url": image_data_url}})
+    return parts
+
+
+def inspect_media_for_speech(user_text: str, image_data_url: Optional[str], video_data_url: Optional[str]) -> str:
+    """1.2 inspects a clip or screenshot. No forensic write-up and no web search."""
+    parts = speech_media_content_parts(image_data_url, video_data_url)
+    if not parts:
+        return ""
+    asked = (user_text or "").strip()
+    text = SPEECH_INSPECT_PROMPT
+    if asked:
+        text += " The player asked: " + asked
+    messages = [{"role": "user", "content": [{"type": "text", "text": text}] + parts}]
+    saved_route = OR12_ROUTE_MODEL.set(OPENROUTER_MODEL_12_MID or "")
+    saved_stream = STREAM_CONV.set(0)
+    try:
+        effort = cap_free_12_reasoning("medium", "standard")
+        for model_id in openrouter_12_chain():
+            try:
+                raw = call_openrouter(messages, 0.2, SPEECH_INSPECT_MAX_TOKENS, effort, model=model_id) or ""
+            except Exception as e:
+                print(f"[speech] inspect {model_id} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+                raw = ""
+            if (raw or "").strip():
+                return format_speech_reply(raw)
+    finally:
+        OR12_ROUTE_MODEL.reset(saved_route)
+        STREAM_CONV.reset(saved_stream)
+    return ""
+
+
+def call_speech_text_model(messages: List[dict]) -> str:
+    """Free OpenRouter speaker with reasoning off. Groq 120B is only a last resort for availability."""
+    for model_id in (SPEECH_TEXT_MODEL, SPEECH_TEXT_MODEL_FALLBACK):
+        model_id = (model_id or "").strip()
+        if not model_id:
+            continue
+        try:
+            raw = call_openrouter(messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, None, model=model_id, exclude_reasoning=True) or ""
+        except Exception as e:
+            print(f"[speech] text {model_id} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            raw = ""
+        if (raw or "").strip():
+            return raw
+    saved_tier = STRICT_TIER.set("1.1")
+    saved_or = USE_OPENROUTER.set(False)
+    saved_hold = HOLD_PRIMARY.set(True)
+    try:
+        try:
+            return call_llm_with_failover(MODEL_PAID, messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, False, "low") or ""
+        except DaedalusBusy:
+            return ""
+    finally:
+        STRICT_TIER.reset(saved_tier)
+        USE_OPENROUTER.reset(saved_or)
+        HOLD_PRIMARY.reset(saved_hold)
+
+
+def synthesize_speech_audio(text: str) -> str:
+    """Return a data URL for spoken audio, or empty if TTS fails. A TTS miss must not fail the turn."""
+    spoken = format_speech_reply(text) or ""
+    if not spoken:
+        return ""
+    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        return ""
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "HTTP-Referer": os.getenv("APP_URL") or "https://astrovect.online",
+        "X-Title": "Daedalus by AstroVectAI",
+        "Content-Type": "application/json",
+    }
+    for model_id in (SPEECH_TTS_MODEL, SPEECH_TTS_FALLBACK):
+        model_id = (model_id or "").strip()
+        if not model_id:
+            continue
+        for fmt in ("mp3", "wav", "pcm"):
+            body = {"model": model_id, "input": spoken[:5000], "voice": SPEECH_TTS_VOICE, "response_format": fmt}
+            try:
+                response = httpx.post(OPENROUTER_TTS_URL, json=body, timeout=httpx.Timeout(30.0, connect=5.0), headers=headers)
+            except Exception as e:
+                print(f"[speech] tts {type(e).__name__} on {model_id}", flush=True)
+                break
+            if response.status_code != 200 or not response.content:
+                print(f"[speech] tts status {response.status_code} on {model_id} fmt={fmt}", flush=True)
+                continue
+            ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ctype.startswith("application/json"):
+                continue
+            if not ctype.startswith("audio/"):
+                ctype = "audio/mpeg" if fmt == "mp3" else ("audio/wav" if fmt == "wav" else "audio/pcm")
+            return f"data:{ctype};base64," + base64.b64encode(response.content).decode("ascii")
+    return ""
+
+
 def build_speech_messages(db: Session, user: User, conv: Conversation, vision_note: str = "") -> List[dict]:
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(SPEECH_HISTORY_LIMIT).all()
     rows = list(reversed(rows))
@@ -14745,41 +15009,47 @@ async def finish_speech_turn(
     image_data_url: Optional[str],
     charged: int,
     t_start: float,
+    video_data_url: Optional[str] = None,
 ):
-    """Fast spoken path: Groq 120B, short prompt, no search/tools/STEM/code gates. Vision is caption-only."""
+    """Spoken path: 1.2 inspects a clip when present, a free text model writes the line, then TTS speaks it."""
     vision_note = ""
-    if image_data_url:
+    if image_data_url or video_data_url:
         try:
-            vision_note = (await asyncio.to_thread(describe_image_for_speech, image_data_url) or "").strip()
+            vision_note = (await asyncio.to_thread(inspect_media_for_speech, user_text, image_data_url, video_data_url) or "").strip()
         except Exception as e:
-            print(f"[speech] vision {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            print(f"[speech] inspect {type(e).__name__}: {_cap(e, 160)}", flush=True)
             vision_note = ""
+        if not vision_note and image_data_url:
+            try:
+                vision_note = (await asyncio.to_thread(describe_image_for_speech, image_data_url) or "").strip()
+            except Exception as e:
+                print(f"[speech] vision {type(e).__name__}: {_cap(e, 160)}", flush=True)
+                vision_note = ""
     messages = build_speech_messages(db, user, conv, vision_note)
     spoken_q = (user_text or "").strip()
     if spoken_q and not any(m.get("role") == "user" and (m.get("content") or "").strip() for m in messages):
         messages.append({"role": "user", "content": spoken_q})
-    saved_tier = STRICT_TIER.set("1.1")
-    saved_or = USE_OPENROUTER.set(False)
-    saved_hold = HOLD_PRIMARY.set(True)
     saved_stream = STREAM_CONV.set(0)
     raw = ""
     try:
         try:
-            raw = await asyncio.to_thread(
-                call_llm_with_failover, MODEL_PAID, messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, False, "low"
-            )
+            raw = await asyncio.to_thread(call_speech_text_model, messages)
         except DaedalusBusy:
             raw = ""
         except Exception as e:
             print(f"[speech] {type(e).__name__}: {_cap(e, 200)}", flush=True)
             raise
     finally:
-        STRICT_TIER.reset(saved_tier)
-        USE_OPENROUTER.reset(saved_or)
-        HOLD_PRIMARY.reset(saved_hold)
         STREAM_CONV.reset(saved_stream)
     spoken, actions = parse_speech_output(raw or "", user_text or "")
     final = format_speech_reply(spoken) or SPEECH_BUSY_REPLY
+    audio = ""
+    if final and final != SPEECH_BUSY_REPLY:
+        try:
+            audio = (await asyncio.to_thread(synthesize_speech_audio, final) or "").strip()
+        except Exception as e:
+            print(f"[speech] tts {type(e).__name__}: {_cap(e, 160)}", flush=True)
+            audio = ""
     asst = Message(conversation_id=conv.id, role="assistant", content=final)
     db.add(asst)
     conv.updated_at = datetime.now(timezone.utc)
@@ -14787,11 +15057,11 @@ async def finish_speech_turn(
     db.refresh(asst)
     print(
         f"[route] conv={conv.id} requested='daedalus-speech' slug=daedalus-speech "
-        f"internal={MODEL_PAID} served=speech badge=Daedalus Speech "
+        f"internal=speech-pipeline served=speech badge=Daedalus Speech "
         f"total={round(time.monotonic() - t_start, 2)}s",
         flush=True,
     )
-    return JSONResponse({
+    payload = {
         "reply": final,
         "title": conv.title,
         "model": "Daedalus Speech",
@@ -14800,7 +15070,10 @@ async def finish_speech_turn(
         "usage": usage_status(db, user),
         "message_id": asst.id,
         "actions": actions,
-    })
+    }
+    if audio:
+        payload["audio"] = audio
+    return JSONResponse(payload)
 
 
 @app.post("/chat")
@@ -14959,6 +15232,14 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         caps = run5.request_capabilities(db, user, conv, deep_research=_form_flag(deep_research))
         _route = OPENROUTER_MODEL_12_HEAVY if (complexity == "hard" or caps.get("deep_research_on")) else (OPENROUTER_MODEL_12_MID if complexity == "standard" else "")
         OR12_ROUTE_MODEL.set(_route if version == "1.2" else "")
+        ordinary_12 = is_ordinary_12_turn(
+            version,
+            complexity,
+            stem_mode,
+            bool(caps.get("deep_research_on") or _form_flag(deep_research)),
+            user_text,
+            user_plan,
+        )
         run5.apply_turn_context(messages, caps)
         turn_kind = run5.classify_turn(user_text)
         if _form_flag(deep_research) and not caps.get("deep_research"):
@@ -15041,6 +15322,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         )
         if turn_kind == "search" and locals().get("hits"):
             should_run_rag = False
+        if ordinary_12:
+            should_run_rag = False
 
         async def _opt_math():
             if everyday or not route_math_sandbox(user_text, user_plan):
@@ -15058,15 +15341,19 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return _wrap_math_sandbox(local) if local else None
 
         t_pre = time.monotonic()
-        named_repos = named_hub_repo_ids(user_text)
-        resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
-        if route_math_sandbox(user_text, user_plan):
-            run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
-        sandbox_math, live_telemetry, hf_block = await asyncio.gather(
-            _opt_math(),
-            fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
-            hf_catalog(user_text) if resource_q else asyncio.sleep(0, ""),
-        )
+        if ordinary_12:
+            named_repos = []
+            sandbox_math, live_telemetry, hf_block = None, None, ""
+        else:
+            named_repos = named_hub_repo_ids(user_text)
+            resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+            if route_math_sandbox(user_text, user_plan):
+                run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
+            sandbox_math, live_telemetry, hf_block = await asyncio.gather(
+                _opt_math(),
+                fetch_live_telemetry(user_text, trace_log) if not everyday else asyncio.sleep(0, None),
+                hf_catalog(user_text) if resource_q else asyncio.sleep(0, ""),
+            )
         if hf_block:
             messages.append({"role": "system", "content": hf_block})
         stage_times = {"prepass": round(time.monotonic() - t_pre, 2)}
@@ -15353,7 +15640,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         trace_log.append(f"Route: {complexity}")
         def _tool_llm(msgs: List[dict]) -> str:
             return call_llm_with_failover(active_model, msgs, 0.1, min(int(max_out or 1200), 2048), False, "low") or ""
-        tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", user_text, messages, caps, trace_log, _tool_llm)
+        if ordinary_12:
+            tool_follow = {"text": raw}
+        else:
+            tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", user_text, messages, caps, trace_log, _tool_llm)
         if tool_follow.get("pending"):
             pend = tool_follow["pending"]
             return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
@@ -15865,6 +16155,29 @@ def decode_data_image(raw: str) -> Tuple[bytes, str, str]:
     return data, mime, "upload" + ext
 
 
+def decode_data_video(raw: str) -> Tuple[bytes, str, str]:
+    """Parse a data:video/...;base64 URL into bytes, mime, and a filename for the existing upload path."""
+    s = (raw or "").strip()
+    m = re.match(r"^data:(video/[a-zA-Z0-9.+-]+);base64,(.+)$", s, re.S | re.I)
+    if not m:
+        raise ValueError("video must be a data:video/...;base64 URL")
+    mime = m.group(1).lower()
+    try:
+        data = base64.b64decode(m.group(2), validate=False)
+    except Exception:
+        raise ValueError("invalid video data")
+    if not data:
+        raise ValueError("invalid video data")
+    if len(data) > MAX_FILE_SIZE:
+        raise ValueError("video too large")
+    subtype = mime.split("/", 1)[-1].split("+", 1)[0].lower()
+    aliases = {"quicktime": "mov", "x-msvideo": "avi", "mp4": "mp4", "webm": "webm", "mpeg": "mpeg", "x-m4v": "m4v"}
+    ext = "." + aliases.get(subtype, subtype)
+    if ext not in VIDEO_EXTENSIONS:
+        raise ValueError("unsupported video type")
+    return data, mime, "replay" + ext
+
+
 def upload_file_from_bytes(data: bytes, filename: str, mime: str) -> UploadFile:
     from starlette.datastructures import Headers
     return UploadFile(file=io.BytesIO(data), size=len(data), filename=filename, headers=Headers({"content-type": mime}))
@@ -15892,12 +16205,17 @@ def api_chat_payload(resp, conversation_id: int) -> JSONResponse:
         for item in raw_actions[:4]:
             if isinstance(item, dict) and item.get("type"):
                 actions.append({"type": str(item.get("type")), "value": str(item.get("value") or "")})
-    return JSONResponse({"reply": reply, "conversation_id": conversation_id, "model": payload.get("model") or "", "actions": actions})
+    out = {"reply": reply, "conversation_id": conversation_id, "model": payload.get("model") or "", "actions": actions}
+    audio = payload.get("audio")
+    if isinstance(audio, str) and audio.startswith("data:audio/"):
+        out["audio"] = audio
+    return JSONResponse(out)
 
 
 class ApiChatBody(BaseModel):
     message: str = ""
     image: Optional[str] = None
+    video: Optional[str] = None
     conversation_id: Optional[int] = None
     model: Optional[str] = None
     game: Optional[Dict[str, Any]] = None
@@ -16010,6 +16328,17 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
             trace_log.append(f"Ingested Code ({fname})")
             visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
             stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n{code_payload}\nRequest: {(caption or 'Analyze, debug, and optimize this code.').strip()}\n<!--DAEDALUS_CTX_END-->"
+        elif ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
+            if served_version(user_plan, model) != "speech":
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": "Video is only supported with model daedalus-speech"}, status_code=400)
+            mime = ctype if ctype.startswith("video/") else "video/mp4"
+            video_url = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+            visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
+            db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url)
         elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
             try:
                 img = composite_transparency(Image.open(io.BytesIO(content)))
@@ -16209,7 +16538,10 @@ async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorization
         return burst_response()
     message = (body.message or "").strip()
     image = (body.image or "").strip()
-    if not message and not image:
+    video = (body.video or "").strip()
+    if image.startswith("data:video/") and not video:
+        video, image = image, ""
+    if not message and not image and not video:
         return JSONResponse({"error": "Empty message"}, status_code=400)
     game_token = SPEECH_GAME_CONTEXT.set(format_speech_game_context(body.game))
     try:
@@ -16221,6 +16553,14 @@ async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorization
             conv_id = int(_response_json(created).get("id") or 0)
             if not conv_id:
                 return JSONResponse({"error": "Could not start a chat."}, status_code=500)
+        if video:
+            try:
+                data, mime, fname = decode_data_video(video)
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            upload = upload_file_from_bytes(data, fname, mime)
+            resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+            return api_chat_payload(resp, conv_id)
         if image:
             try:
                 data, mime, fname = decode_data_image(image)
