@@ -32,6 +32,7 @@ def main_check():
     check("talk sends the chosen voice", "appendSpeechFields" in page and "speech_voice" in page and 'form.append("speak", "1")' in page)
     check("uses a authenticated final listener", 'fetch("/api/v1/transcribe"' in page and "queueHeardFinal" in page)
     check("refines heard speech before sending", "resampleTo16k" in page and "concatFloat32" in page)
+    check("does not write invented silence into the box", "function hasSpokenAudio" in page and "recentSpokenAudio" in page)
     print("live_call tests passed")
 
 

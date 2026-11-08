@@ -20,6 +20,7 @@ def main_check():
     check("who-was is not an everyday skip", r'\bwho\s+(?:invented|wrote|discovered|is|was)\b' not in src)
     check("server listener is called", 'fetch("/api/v1/transcribe"' in page and "authHeaders()" in page)
     check("listener refines heard speech", "refineHeardText" in page and "resampleTo16k" in page)
+    check("ignores silence before writing heard text", "function hasSpokenAudio" in page and "recentSpokenAudio(utterChunks, heardSampleRate, 0.4)" in page)
     print("talk_accuracy tests passed")
 
 

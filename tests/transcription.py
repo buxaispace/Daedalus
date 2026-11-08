@@ -142,4 +142,5 @@ if __name__ == "__main__":
     assert "startBrowserAudioCapture(liveListenGeneration)" in page
     assert "liveFinalPending" in page and "liveListenGeneration" in page
     assert "whisper-base.en" not in page
+    assert "function hasSpokenAudio" in page and "recentSpokenAudio" in page
     print("PASS transcription authentication, plan, validation, forwarding, safe errors, and Talk integration")
