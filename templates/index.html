@@ -2389,7 +2389,6 @@ window.previewHtmlArtifact = function(btn) {
       applyPlanUI();
     };
     function chosenModel() {
-      if (liveCallOn) return "daedalus-speech";
       // The highlighted, unlocked picker tab is what is sent; the server enforces the plan again.
       const allowed = modelsForPlan(userPlan);
       const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
