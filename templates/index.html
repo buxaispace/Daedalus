@@ -288,6 +288,28 @@
       display: flex; align-items: center; justify-content: center; flex-shrink: 0;
     }
     .icon-btn:hover { background: rgba(255,255,255,0.14); }
+    .icon-btn.on {
+      background: #fff; color: #050507; border-color: #fff;
+    }
+    .icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    #call-bar {
+      display: none; align-items: center; gap: 10px; width: 100%;
+      padding: 6px 8px; border: 1px solid var(--border);
+      border-radius: 10px; background: rgba(255,255,255,0.03);
+    }
+    #call-bar.show { display: flex; }
+    #call-preview {
+      width: 52px; height: 32px; object-fit: cover; border-radius: 6px;
+      border: 1px solid var(--border); background: #000; flex-shrink: 0;
+    }
+    #call-preview.hidden { display: none; }
+    #call-label { flex: 1; font-size: 0.76rem; color: #c9c9d3; min-width: 0; }
+    #call-stop {
+      background: transparent; border: 1px solid var(--border-strong); color: #c9c9d3;
+      border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 0.72rem;
+      font-weight: 600; cursor: pointer;
+    }
+    #call-stop:hover { color: #fff; border-color: rgba(255,255,255,0.28); }
     #file-input { display: none; }
     .btn {
       border: none; border-radius: 999px; padding: 8px 14px; font-weight: 600; font-size: 0.81rem;
@@ -1102,8 +1124,15 @@
             <div class="um-track"><div class="um-fill" id="um-fill"></div></div>
           </div>
           <div class="input-row" id="composer-row">
+            <div id="call-bar" aria-live="polite">
+              <video id="call-preview" class="hidden" muted autoplay playsinline></video>
+              <div id="call-label">Share your screen or talk. Daedalus can see the shared view and answer out loud.</div>
+              <button type="button" id="call-stop">End</button>
+            </div>
             <div class="composer-main">
               <button type="button" class="icon-btn" id="cam-btn" title="Attach code file (.py, .js, .rs, .html, .zip) or image">+</button>
+              <button type="button" class="icon-btn" id="share-screen-btn" title="Share your screen with Daedalus" aria-label="Share screen" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 20h8M12 17v3"/></svg></button>
+              <button type="button" class="icon-btn" id="talk-btn" title="Talk to Daedalus" aria-label="Talk" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
               <input type="file" id="file-input" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
               <textarea id="message" rows="1" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
               <button type="button" class="btn" id="send-btn">Send ↑</button>
@@ -2107,7 +2136,7 @@ window.previewHtmlArtifact = function(btn) {
     const tab10 = document.getElementById("tab-1-0"), tab11 = document.getElementById("tab-1-1"), tab11v = document.getElementById("tab-1-1v");
     const tabSol = document.getElementById("tab-sol"), tabAstra = document.getElementById("tab-astra");
 
-    let isRegister = false, isForgot = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false;
+    let isRegister = false, isForgot = false, selectedFile = null, currentConvId = null, userPlan = "free", daysLeft = null, emailVerified = true, canUploads = false, liveCallOn = false;
     let convQuery = "", convFolder = "", lastConversations = [], referralCode = "", referralDays = 7, memoryEnabled = false;
     let selectedModel = (localStorage.getItem("daedalus_selected_model") || "daedalus-1.0"), currentPaymentCode = "", cashappPollTimer = null;
     let activeAbortCtrl = null;
@@ -2360,6 +2389,7 @@ window.previewHtmlArtifact = function(btn) {
       applyPlanUI();
     };
     function chosenModel() {
+      if (liveCallOn) return "daedalus-speech";
       // The highlighted, unlocked picker tab is what is sent; the server enforces the plan again.
       const allowed = modelsForPlan(userPlan);
       const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
@@ -2385,6 +2415,260 @@ window.previewHtmlArtifact = function(btn) {
         setDeepResearch(!deepResearchOn());
       });
     }
+
+    function canUseLiveCall() {
+      return userPlan === "plus" || userPlan === "premium" || userPlan === "dev" || userPlan === "pilot" || userPlan === "commander";
+    }
+    function liveCallUpsell() {
+      openPlansWithUpsell("Screen share and talk are included with Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo). Daedalus can see your screen and answer out loud.");
+    }
+    let speechPlayer = null, liveShareStream = null, liveRecorder = null, liveRecChunks = [], liveRecMime = "video/webm";
+    let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
+    const shareBtn = document.getElementById("share-screen-btn");
+    const talkBtn = document.getElementById("talk-btn");
+    const callBar = document.getElementById("call-bar");
+    const callPreview = document.getElementById("call-preview");
+    const callLabel = document.getElementById("call-label");
+    const callStop = document.getElementById("call-stop");
+    function syncLiveCall() {
+      liveCallOn = !!(liveShareStream || liveListening);
+      if (shareBtn) {
+        shareBtn.classList.toggle("on", !!liveShareStream);
+        shareBtn.setAttribute("aria-pressed", liveShareStream ? "true" : "false");
+      }
+      if (talkBtn) {
+        talkBtn.classList.toggle("on", liveListening);
+        talkBtn.setAttribute("aria-pressed", liveListening ? "true" : "false");
+      }
+      if (callBar) callBar.classList.toggle("show", liveCallOn);
+      if (callPreview) callPreview.classList.toggle("hidden", !liveShareStream);
+      if (callLabel) {
+        if (liveShareStream && liveListening) callLabel.textContent = "Sharing and listening. Talk or type, and Daedalus will see your screen.";
+        else if (liveShareStream) callLabel.textContent = "Sharing your screen. Talk or type, and Daedalus will see it.";
+        else if (liveListening) callLabel.textContent = "Listening…";
+        else callLabel.textContent = "Share your screen or talk. Daedalus can see the shared view and answer out loud.";
+      }
+      if (msgInput && !msgInput.value) {
+        msgInput.placeholder = liveShareStream
+          ? "Talk or type — Daedalus can see your screen…"
+          : (liveListening ? "Listening…" : "Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…");
+      }
+    }
+    function stopLiveRecorder() {
+      try { if (liveRecorder && liveRecorder.state !== "inactive") liveRecorder.stop(); } catch (e) {}
+      liveRecorder = null;
+      liveRecChunks = [];
+    }
+    function startLiveRecorder(stream) {
+      stopLiveRecorder();
+      if (typeof MediaRecorder === "undefined") return;
+      const types = ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
+      liveRecMime = types.find(function (t) { return MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t); }) || "";
+      if (!liveRecMime) return;
+      try {
+        liveRecorder = new MediaRecorder(stream, { mimeType: liveRecMime, videoBitsPerSecond: 700000 });
+      } catch (e) {
+        try { liveRecorder = new MediaRecorder(stream); liveRecMime = liveRecorder.mimeType || "video/webm"; }
+        catch (err) { liveRecorder = null; return; }
+      }
+      liveRecChunks = [];
+      liveRecorder.ondataavailable = function (ev) {
+        if (!ev || !ev.data || !ev.data.size) return;
+        liveRecChunks.push({ t: Date.now(), d: ev.data });
+        const cut = Date.now() - 8000;
+        liveRecChunks = liveRecChunks.filter(function (row) { return row.t >= cut; });
+      };
+      try { liveRecorder.start(1000); } catch (e) { liveRecorder = null; }
+    }
+    function captureLiveJpeg() {
+      if (!callPreview || !callPreview.videoWidth) return Promise.resolve(null);
+      const maxW = 1280;
+      let w = callPreview.videoWidth, h = callPreview.videoHeight;
+      if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      try { c.getContext("2d").drawImage(callPreview, 0, 0, w, h); }
+      catch (e) { return Promise.resolve(null); }
+      return new Promise(function (resolve) {
+        c.toBlob(function (blob) {
+          if (!blob || blob.size < 400) { resolve(null); return; }
+          resolve(new File([blob], "screen.jpg", { type: "image/jpeg" }));
+        }, "image/jpeg", 0.82);
+      });
+    }
+    function captureLiveClip() {
+      if (!liveRecorder || !liveRecChunks.length) return Promise.resolve(null);
+      try { if (liveRecorder.state === "recording") liveRecorder.requestData(); } catch (e) {}
+      return new Promise(function (resolve) {
+        setTimeout(function () {
+          const parts = liveRecChunks.map(function (row) { return row.d; });
+          if (!parts.length) { resolve(null); return; }
+          const blob = new Blob(parts, { type: liveRecMime || "video/webm" });
+          if (blob.size < 20000 || blob.size > 18 * 1024 * 1024) { resolve(null); return; }
+          resolve(new File([blob], "screen.webm", { type: "video/webm" }));
+        }, 80);
+      });
+    }
+    async function attachLiveScreen() {
+      if (!liveShareStream) return null;
+      const clip = await captureLiveClip();
+      if (clip) return clip;
+      return await captureLiveJpeg();
+    }
+    function stopScreenShare() {
+      stopLiveRecorder();
+      if (liveShareStream) {
+        liveShareStream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      }
+      liveShareStream = null;
+      if (callPreview) {
+        try { callPreview.srcObject = null; } catch (e) {}
+      }
+      syncLiveCall();
+    }
+    async function startScreenShare() {
+      if (!canUseLiveCall()) { liveCallUpsell(); return; }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        addMessage("system", "Screen sharing needs a desktop browser that can share a window or screen.");
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: 8, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        stopScreenShare();
+        liveShareStream = stream;
+        if (callPreview) {
+          callPreview.srcObject = stream;
+          callPreview.play().catch(function () {});
+        }
+        const track = stream.getVideoTracks()[0];
+        if (track) track.addEventListener("ended", function () { stopScreenShare(); });
+        startLiveRecorder(stream);
+        syncLiveCall();
+      } catch (err) {
+        if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
+        addMessage("system", "The screen share didn't start. Try again and pick a window or screen.");
+      }
+    }
+    function SpeechEngine() {
+      return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    }
+    function stopListening(keepFlag) {
+      liveRestart = false;
+      if (liveSpeakTimer) { clearTimeout(liveSpeakTimer); liveSpeakTimer = null; }
+      if (liveRecognition) {
+        try { liveRecognition.onend = null; liveRecognition.onerror = null; liveRecognition.onresult = null; liveRecognition.stop(); } catch (e) {}
+      }
+      liveRecognition = null;
+      if (!keepFlag) liveListening = false;
+      syncLiveCall();
+    }
+    function scheduleSpokenSend() {
+      if (liveSpeakTimer) clearTimeout(liveSpeakTimer);
+      liveSpeakTimer = setTimeout(function () {
+        liveSpeakTimer = null;
+        if (!liveListening || activeAbortCtrl || computerRun) return;
+        const text = (msgInput.value || "").trim();
+        if (text.length < 2) return;
+        sendText();
+      }, 1100);
+    }
+    function startListening() {
+      if (!canUseLiveCall()) { liveCallUpsell(); return; }
+      const Ctor = SpeechEngine();
+      if (!Ctor) {
+        addMessage("system", "Talk works in Chrome or Edge. You can still type, and shared screens still work.");
+        return;
+      }
+      stopListening(true);
+      const rec = new Ctor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = (navigator.language || "en-US");
+      rec.onresult = function (ev) {
+        let finalText = "", interim = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const piece = ev.results[i][0] && ev.results[i][0].transcript ? ev.results[i][0].transcript : "";
+          if (ev.results[i].isFinal) finalText += piece;
+          else interim += piece;
+        }
+        const shown = ((msgInput.dataset.spokenBase || "") + " " + finalText + " " + interim).replace(/\s+/g, " ").trim();
+        if (finalText) {
+          msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
+          scheduleSpokenSend();
+        }
+        msgInput.value = shown || msgInput.dataset.spokenBase || "";
+        autoResize();
+      };
+      rec.onerror = function (ev) {
+        const name = ev && ev.error ? ev.error : "";
+        if (name === "not-allowed") {
+          addMessage("system", "The microphone is blocked. Allow it for this site, then try Talk again.");
+          liveListening = false;
+          stopListening();
+        }
+      };
+      rec.onend = function () {
+        if (liveListening && liveRestart && !liveHoldMic) {
+          try { rec.start(); } catch (e) {}
+        }
+      };
+      liveRecognition = rec;
+      liveListening = true;
+      liveRestart = true;
+      msgInput.dataset.spokenBase = (msgInput.value || "").trim();
+      try { rec.start(); }
+      catch (err) {
+        liveListening = false;
+        addMessage("system", "The microphone didn't start. Check the browser permission and try again.");
+      }
+      syncLiveCall();
+    }
+    function pauseListeningForPlayback() {
+      liveHoldMic = true;
+      if (liveRecognition) {
+        try { liveRecognition.stop(); } catch (e) {}
+      }
+    }
+    function resumeListeningAfterPlayback() {
+      liveHoldMic = false;
+      if (liveListening && liveRecognition) {
+        try { liveRecognition.start(); } catch (e) {}
+      }
+      syncLiveCall();
+    }
+    function playReplyAudio(data) {
+      const url = data && typeof data.audio === "string" ? data.audio.trim() : "";
+      if (!url || url.indexOf("data:audio/") !== 0) return;
+      try { if (speechPlayer) { speechPlayer.onended = null; speechPlayer.pause(); speechPlayer.src = ""; } } catch (e) {}
+      speechPlayer = new Audio(url);
+      pauseListeningForPlayback();
+      if (callLabel && liveCallOn) callLabel.textContent = "Daedalus is speaking…";
+      speechPlayer.onended = function () { resumeListeningAfterPlayback(); };
+      speechPlayer.onerror = function () { resumeListeningAfterPlayback(); };
+      speechPlayer.play().catch(function () { resumeListeningAfterPlayback(); });
+    }
+    function endLiveCall() {
+      stopListening();
+      stopScreenShare();
+      try { if (speechPlayer) { speechPlayer.pause(); speechPlayer.src = ""; } } catch (e) {}
+      if (msgInput) {
+        msgInput.placeholder = "Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…";
+        delete msgInput.dataset.spokenBase;
+      }
+      syncLiveCall();
+    }
+    if (shareBtn) shareBtn.addEventListener("click", function () {
+      if (liveShareStream) stopScreenShare();
+      else startScreenShare();
+    });
+    if (talkBtn) talkBtn.addEventListener("click", function () {
+      if (liveListening) stopListening();
+      else startListening();
+    });
+    if (callStop) callStop.addEventListener("click", endLiveCall);
 
     let emptyGreetingPick = null;
     function emptyChatGreeting(name) {
@@ -2475,13 +2759,13 @@ window.previewHtmlArtifact = function(btn) {
       if (raw) return raw;
       if (Array.isArray(traceItems)) {
         for (let i = traceItems.length - 1; i >= 0; i--) {
-          const m = String(traceItems[i] || "").match(/^(Daedalus (?:Vision|1\.[012])|Pilot|Commander)\b/);
+          const m = String(traceItems[i] || "").match(/^(Daedalus (?:Vision|Speech|1\.[012])|Pilot|Commander)\b/);
           if (m) return m[1];
         }
       }
       const names = {
         "daedalus-1.0": "Daedalus 1.0", "daedalus-1.1": "Daedalus 1.1", "daedalus-1.2": "Daedalus 1.2",
-        "daedalus-sol": "Pilot", "daedalus-astra": "Commander"
+        "daedalus-speech": "Daedalus Speech", "daedalus-sol": "Pilot", "daedalus-astra": "Commander"
       };
       return names[selectedModel] || "Daedalus";
     }
@@ -3220,7 +3504,12 @@ window.previewHtmlArtifact = function(btn) {
       if (creatingConv) await creatingConv;
       if (!currentConvId) await createConversation();
       if (selectedFile) { await sendUploadedFile(text); return; }
+      if (!selectedFile && liveShareStream) {
+        const shot = await attachLiveScreen();
+        if (shot) { selectedFile = shot; await sendUploadedFile(text || "What do you see?"); return; }
+      }
       addMessage("user", text); msgInput.value = ""; autoResize();
+      if (msgInput.dataset) delete msgInput.dataset.spokenBase;
       emptyConvIds.delete(currentConvId);
       const sentConvId = currentConvId;
       setStatus("Thinking…"); showTyping();
@@ -3247,6 +3536,7 @@ window.previewHtmlArtifact = function(btn) {
         else if (sentConvId === currentConvId) {
           const reply = readableFailure(data) || "I couldn't complete that reply. Please try again.";
           addMessage("ai", reply, data.trace, true, "", { id: data.message_id, model: data.model });
+          playReplyAudio(data);
           if (data.mcp_confirm && window.renderMcpConfirm) window.renderMcpConfirm(data.mcp_confirm, sentConvId);
           if (data.limit_reached_after) showLimitNotice({ error: data.limit_notice || "You've reached your limit. New messages are paused until it resets.", limit_reached: true, usage: data.usage });
         }
@@ -3271,10 +3561,12 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) await createConversation();
       const isImg = selectedFile.type && selectedFile.type.startsWith("image/");
       const shotUrl = isImg ? URL.createObjectURL(selectedFile) : "";
-      addMessage("user", (isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""), null, false, shotUrl);
+      const isScreen = selectedFile.name === "screen.jpg" || selectedFile.name === "screen.webm";
+      addMessage("user", (isScreen ? "[Screen] " : isImg ? "[Image] " : "[File] ") + selectedFile.name + (caption ? "\n" + caption : ""), null, false, shotUrl);
       const form = new FormData(); form.append("file", selectedFile); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
       if (caption) form.append("caption", caption);
       clearPreview(); msgInput.value = ""; autoResize();
+      if (msgInput.dataset) delete msgInput.dataset.spokenBase;
       setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
@@ -3288,6 +3580,7 @@ window.previewHtmlArtifact = function(btn) {
         else if (data.error) addMessage("system", friendlyError(typeof data.error === "string" ? data.error : ""));
         else if (!String(data.reply || "").trim()) addMessage("system", "The server couldn't read that file. Please try again.");
         else addMessage("ai", data.reply, data.trace, true, "", { id: data.message_id, model: data.model });
+        if (data && data.reply) playReplyAudio(data);
         refreshConversations();
       } catch (err) {
         finishStream();
@@ -3313,6 +3606,7 @@ window.previewHtmlArtifact = function(btn) {
         else if (data.limit_reached || data.rate_limited) showLimitNotice(data);
         else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
         else if (sentConvId === currentConvId) addMessage("ai", readableFailure(data) || "I couldn't complete that reply. Please try again.", data.trace, true, "", { id: data.message_id, model: data.model });
+        if (data && sentConvId === currentConvId && !data.error && !data.limit_reached && !data.rate_limited) playReplyAudio(data);
         if (data && data.usage) renderUsage(data.usage);
         await refreshConversations();
       } catch (err) {
