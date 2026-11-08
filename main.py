@@ -13,6 +13,7 @@ import zlib
 import secrets
 import base64
 import io
+import wave
 import time
 import imaplib
 import email
@@ -14974,6 +14975,30 @@ def normalize_speech_speed(raw) -> Optional[float]:
     return None
 
 
+def wrap_pcm_as_wav(pcm: bytes, sample_rate: int = 44100, channels: int = 1, sample_width: int = 2) -> bytes:
+    """Wrap headerless PCM16 so the browser can play it as a normal sound file."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(channels)
+        out.setsampwidth(sample_width)
+        out.setframerate(sample_rate)
+        out.writeframes(pcm)
+    return buf.getvalue()
+
+
+def browser_playable_audio(data: bytes, fmt: str, ctype: str) -> Tuple[str, bytes]:
+    if not data:
+        return ctype or "audio/mpeg", data
+    if data[:4] == b"RIFF":
+        return "audio/wav", data
+    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return "audio/mpeg", data
+    kind = (ctype or "").lower()
+    if fmt == "pcm" or "pcm" in kind or kind in ("audio/l16", "audio/basic"):
+        return "audio/wav", wrap_pcm_as_wav(data)
+    return ctype or "audio/mpeg", data
+
+
 def synthesize_speech_audio(text: str, voice: Optional[str] = None, speed=None) -> str:
     """Return a data URL for spoken audio, or empty if TTS fails. A TTS miss must not fail the turn."""
     spoken = format_speech_reply(text) or ""
@@ -14998,7 +15023,7 @@ def synthesize_speech_audio(text: str, voice: Optional[str] = None, speed=None) 
             model_id = (model_id or "").strip()
             if not model_id:
                 continue
-            for fmt in ("mp3", "wav", "pcm"):
+            for fmt in ("pcm", "mp3", "wav"):
                 body = {"model": model_id, "input": spoken[:5000], "voice": chosen_voice, "response_format": fmt}
                 attempts = []
                 if chosen_speed is not None and abs(float(chosen_speed) - 1.0) > 0.01:
@@ -15015,14 +15040,18 @@ def synthesize_speech_audio(text: str, voice: Optional[str] = None, speed=None) 
                         request_failed = True
                         break
                     if response.status_code != 200 or not response.content:
-                        print(f"[speech] tts status {response.status_code} on {model_id} fmt={fmt}", flush=True)
+                        err = (response.text or "").replace("\n", " ")[:160]
+                        print(f"[speech] tts status {response.status_code} on {model_id} fmt={fmt} {err}", flush=True)
                         continue
                     ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
                     if ctype.startswith("application/json"):
+                        err = (response.text or "").replace("\n", " ")[:160]
+                        print(f"[speech] tts json on {model_id} fmt={fmt} {err}", flush=True)
                         continue
                     if not ctype.startswith("audio/"):
                         ctype = "audio/mpeg" if fmt == "mp3" else ("audio/wav" if fmt == "wav" else "audio/pcm")
-                    return f"data:{ctype};base64," + base64.b64encode(response.content).decode("ascii")
+                    ctype, raw = browser_playable_audio(response.content, fmt, ctype)
+                    return f"data:{ctype};base64," + base64.b64encode(raw).decode("ascii")
                 if request_failed:
                     break
     return ""
