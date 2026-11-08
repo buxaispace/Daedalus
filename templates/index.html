@@ -2423,6 +2423,8 @@ window.previewHtmlArtifact = function(btn) {
     }
     let speechPlayer = null, liveShareStream = null, liveRecorder = null, liveRecChunks = [], liveRecMime = "video/webm";
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
+    let liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
+    let liveFallbackModelP = null;
     const shareBtn = document.getElementById("share-screen-btn");
     const talkBtn = document.getElementById("talk-btn");
     const callBar = document.getElementById("call-bar");
@@ -2560,6 +2562,93 @@ window.previewHtmlArtifact = function(btn) {
     function SpeechEngine() {
       return window.SpeechRecognition || window.webkitSpeechRecognition || null;
     }
+    function stopFallbackListening() {
+      try { if (liveFallback.node) liveFallback.node.disconnect(); } catch (e) {}
+      try { if (liveFallback.source) liveFallback.source.disconnect(); } catch (e) {}
+      try { if (liveFallback.mute) liveFallback.mute.disconnect(); } catch (e) {}
+      try { if (liveFallback.ctx && liveFallback.ctx.state !== "closed") liveFallback.ctx.close(); } catch (e) {}
+      if (liveFallback.stream) {
+        liveFallback.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      }
+      liveFallback = { stream: null, ctx: null, source: null, node: null, mute: null, rec: null };
+    }
+    function loadFallbackModel() {
+      if (liveFallbackModelP) return liveFallbackModelP;
+      liveFallbackModelP = import("https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js").then(function (mod) {
+        const createModel = mod.createModel || (mod.default && mod.default.createModel);
+        if (!createModel) throw new Error("listener missing");
+        return createModel("https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz");
+      }).catch(function (err) {
+        liveFallbackModelP = null;
+        throw err;
+      });
+      return liveFallbackModelP;
+    }
+    async function startFallbackListening() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        addMessage("system", "Talk needs microphone access in this browser.");
+        return;
+      }
+      stopListening(true);
+      liveListening = true;
+      liveRestart = true;
+      msgInput.dataset.spokenBase = (msgInput.value || "").trim();
+      if (callLabel) callLabel.textContent = "Loading the listener…";
+      syncLiveCall();
+      try {
+        const model = await loadFallbackModel();
+        if (!liveListening) return;
+        const rec = new model.KaldiRecognizer();
+        rec.on("partialresult", function (message) {
+          const partial = message && message.result && message.result.partial ? message.result.partial : "";
+          const shown = ((msgInput.dataset.spokenBase || "") + " " + partial).replace(/\s+/g, " ").trim();
+          msgInput.value = shown || msgInput.dataset.spokenBase || "";
+          autoResize();
+        });
+        rec.on("result", function (message) {
+          const finalText = message && message.result && message.result.text ? message.result.text : "";
+          if (!finalText) return;
+          msgInput.dataset.spokenBase = ((msgInput.dataset.spokenBase || "") + " " + finalText).replace(/\s+/g, " ").trim();
+          msgInput.value = msgInput.dataset.spokenBase;
+          autoResize();
+          scheduleSpokenSend();
+        });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
+        });
+        if (!liveListening) {
+          stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+          return;
+        }
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        const audioContext = new Ctx();
+        if (audioContext.state === "suspended") await audioContext.resume();
+        const source = audioContext.createMediaStreamSource(stream);
+        const node = audioContext.createScriptProcessor(4096, 1, 1);
+        const mute = audioContext.createGain();
+        mute.gain.value = 0;
+        node.onaudioprocess = function (event) {
+          if (liveHoldMic) return;
+          try { rec.acceptWaveform(event.inputBuffer); } catch (e) {}
+        };
+        source.connect(node);
+        node.connect(mute);
+        mute.connect(audioContext.destination);
+        liveFallback = { stream: stream, ctx: audioContext, source: source, node: node, mute: mute, rec: rec };
+        liveRecognition = { start: function () {}, stop: function () {} };
+        syncLiveCall();
+      } catch (err) {
+        liveListening = false;
+        stopFallbackListening();
+        if (err && err.name === "NotAllowedError") {
+          addMessage("system", "The microphone is blocked. Allow it for this site, then try Talk again.");
+        } else {
+          addMessage("system", "The listener didn't start. Check your connection and try Talk again.");
+        }
+        syncLiveCall();
+      }
+    }
     function stopListening(keepFlag) {
       liveRestart = false;
       if (liveSpeakTimer) { clearTimeout(liveSpeakTimer); liveSpeakTimer = null; }
@@ -2567,6 +2656,7 @@ window.previewHtmlArtifact = function(btn) {
         try { liveRecognition.onend = null; liveRecognition.onerror = null; liveRecognition.onresult = null; liveRecognition.stop(); } catch (e) {}
       }
       liveRecognition = null;
+      stopFallbackListening();
       if (!keepFlag) liveListening = false;
       syncLiveCall();
     }
@@ -2584,7 +2674,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!canUseLiveCall()) { liveCallUpsell(); return; }
       const Ctor = SpeechEngine();
       if (!Ctor) {
-        addMessage("system", "Talk works in Chrome or Edge. You can still type, and shared screens still work.");
+        startFallbackListening();
         return;
       }
       stopListening(true);
