@@ -141,13 +141,22 @@ GITHUB_FETCH_FAILED_NOTE = (
 )
 
 
+def unsourced_precision_rule() -> str:
+    """Shared limit on precise claims that were not in this turn's retrieved material."""
+    return (
+        "Precise distances, dates, version numbers, statute names and section summaries must come from material supplied in this turn. "
+        "If that detail was not supplied, omit it and say so. Do not invent it."
+    )
+
+
 def honest_failure(kind: str, detail: str = "") -> str:
     """One failure note for every tool: GitHub, web, sandbox, research, uploads."""
+    gap = unsourced_precision_rule()
     notes = {
-        "web": "WEB SEARCH: DuckDuckGo ran for this question but returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures.",
+        "web": "WEB SEARCH: this lookup returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures. " + gap,
         "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
         "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
-        "news": "NEWS: DuckDuckGo ran but returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories.",
+        "news": "NEWS: this lookup returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories. " + gap,
         "github_missing": GITHUB_MISSING_NOTE,
         "github_failed": GITHUB_FETCH_FAILED_NOTE,
         "github": GITHUB_FETCH_FAILED_NOTE,
