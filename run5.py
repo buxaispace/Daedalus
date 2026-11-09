@@ -1256,19 +1256,22 @@ def run_javascript_sandbox(code: str, plan: str = "free") -> Dict[str, Any]:
 
 
 def format_ran_code_block(lang: str, code: str, result: Dict[str, Any]) -> str:
+    """Record a sandbox run. The result is marked separately so the page can show it outside the code."""
     out = (result.get("stdout") or "").strip()
     err = (result.get("stderr") or "").strip()
-    body = out if out else "(no output)"
+    body = out
     if err:
-        body = (body + "\n" + err).strip()
+        body = (body + "\n" + err).strip() if body else err
     images = result.get("images") or []
     img_md = "".join(f"\n\n![{img.get('name') or 'chart'}]({img['url']})" for img in images if img.get("url"))
     status = "ok" if result.get("ok") else ("timed out" if result.get("timed_out") else "error")
+    output = f"<!--RAN_OUTPUT-->\n{body}\n<!--/RAN_OUTPUT-->\n" if body else ""
     return (
         "<!--RAN_CODE-->\n"
+        f"<!--RAN_STATUS:{status}-->\n"
         f"Ran **{lang}** ({status}).\n\n"
-        f"```{lang}\n{(code or '').rstrip()}\n```\n\n"
-        f"```text\n{body}\n```"
+        f"```{lang}\n{(code or '').rstrip()}\n```\n"
+        f"{output}"
         f"{img_md}\n"
         "<!--/RAN_CODE-->"
     )

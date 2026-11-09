@@ -5370,31 +5370,18 @@ def bold_boxed_lines(text: str) -> str:
 
 
 def clean_markdown_and_math(text: str) -> str:
+    """Leave Markdown tables as tables. The page renders the pipes; flattening them hid column headers."""
     if not text:
         return ""
     parts = re.split(r"(```[\s\S]*?```)", text)
     out = []
-    header_words = {"detail", "details", "property", "field", "attribute", "key", "topic", "category", "header", "agency", "event", "date", "source", "mission", "parameter", "value", "unit", "units", "symbol", "description", "metric", "name", "status", "quantity", "formula", "step", "item"}
     for part in parts:
         if part.startswith("```") and part.endswith("```"):
             out.append(part)
             continue
-        lines = []
-        for line in part.splitlines():
-            s = line.strip()
-            if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
-                cols = [p.strip() for p in s.split("|")[1:-1]]
-                if not any(cols) or all(re.match(r"^:?-+:?$", c) for c in cols if c):
-                    continue
-                clean_c = [re.sub(r"\*+", "", c).strip().lower() for c in cols if c]
-                if clean_c and sum(1 for c in clean_c if c in header_words) >= max(1, len(clean_c) // 2):
-                    continue
-                lead = re.sub(r"^\*\*|\*\*$", "", cols[0]).strip()
-                rest = " · ".join(c for c in cols[1:] if c)
-                lines.append(f"• **{lead}:** {rest}" if rest else f"• {lead}")
-            else:
-                lines.append(line)
-        seg = _latex_line_filter("\n".join(lines)) + ("\n" if part.endswith("\n") else "")
+        seg = _latex_line_filter(part)
+        if part.endswith("\n") and not seg.endswith("\n"):
+            seg += "\n"
         out.append(seg)
     return "".join(out).strip()
 

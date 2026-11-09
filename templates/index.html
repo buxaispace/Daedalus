@@ -1446,6 +1446,7 @@
   </div>
 
   <script src="/static/chat-list.js"></script>
+  <script src="/static/present.js"></script>
   <script>window.onTurnstileLoad = function () { if (window.mountTurnstile) window.mountTurnstile(); };</script>
   {% if turnstile_site_key|default('', true) %}
   <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad&render=explicit" async></script>
@@ -2195,7 +2196,8 @@ window.previewHtmlArtifact = function(btn) {
         const cleanLang = (parsed.lang || "code").toLowerCase();
         const escapedCode = escapeHtml(codeContent.replace(/\n$/, ""));
         const fileAttr = parsed.filename ? ' data-filename="' + escapeHtml(parsed.filename) + '"' : "";
-        const label = parsed.filename ? (cleanLang + " · " + parsed.filename) : cleanLang;
+        const labelName = /^(?:text|txt|plain|output)$/.test(cleanLang) ? "Output" : (cleanLang || "code");
+        const label = parsed.filename ? (labelName + " · " + parsed.filename) : labelName;
         let extraBtns = "";
         if (cleanLang === "html" || cleanLang === "svg") {
           extraBtns += '<button type="button" class="run-code-btn" onclick="previewHtmlArtifact(this)">▸ Run Live Preview</button>';
@@ -2211,7 +2213,15 @@ window.previewHtmlArtifact = function(btn) {
         return "@@CODEBLOCK_" + idx + "@@";
       });
 
-      let escaped = escapeHtml(cleanLatexAndArtifacts(processed))
+      const tableHtmls = [];
+      let escaped = escapeHtml(cleanLatexAndArtifacts(processed));
+      if (window.DaedalusPresent) {
+        escaped = DaedalusPresent.renderMarkdownTables(escaped).replace(/<div class="md-table-wrap">[\s\S]*?<\/table><\/div>/g, function (html) {
+          tableHtmls.push(html);
+          return "@@TABLE_" + (tableHtmls.length - 1) + "@@";
+        });
+      }
+      escaped = escaped
         .replace(/^\s*---\s*$/gm, '<hr class="md-hr" />')
         .replace(/^###\s+(.+)$/gm, '<span class="md-h3">$1</span>')
         .replace(/^##\s+(.+)$/gm, '<span class="md-h2">$1</span>')
@@ -2248,9 +2258,11 @@ window.previewHtmlArtifact = function(btn) {
         return renderParenSubscripts(seg);
       }).join("");
       let rendered = escaped.replace(/\n*[ \t]*@@CODEBLOCK_(\d+)@@[ \t]*\n*/g, (_, idx) => codeBlocks[parseInt(idx, 10)] || "")
+        .replace(/@@TABLE_(\d+)@@/g, (_, idx) => tableHtmls[parseInt(idx, 10)] || "")
         .replace(/@@RANBLOCK_(\d+)@@/g, function(_, idx) {
           const inner = ranPlaceholders[parseInt(idx, 10)] || "";
-          return '<details class="ran-code"><summary>Ran code</summary><div class="ran-body">' + formatLinksAndMarkdown(inner, false) + '</div></details>';
+          if (window.DaedalusPresent) return DaedalusPresent.presentRanBlock(inner, function (code) { return formatLinksAndMarkdown(code, false); });
+          return '<details class="ran-code"><summary>Code</summary><div class="ran-body">' + formatLinksAndMarkdown(inner, false) + '</div></details>';
         });
       if (codeBlocks.length >= 2) {
         rendered = '<div class="code-zip-bar"><button type="button" class="dl-code-btn" onclick="downloadCodeProject(this)">Download all (.zip)</button></div>' + rendered;
@@ -5112,6 +5124,13 @@ window.previewHtmlArtifact = function(btn) {
       .header-right { order: 0; margin-left: auto; min-width: 0; }
       #account-btn { max-width: 96px; }
     }
+    .md-table-wrap { overflow-x: auto; margin: 12px 0 14px; max-width: 100%; }
+    .msg .body table { display: table; width: 100%; border-collapse: collapse; font-size: 0.9rem; white-space: normal; }
+    .msg .body th, .msg .body td { border: 1px solid rgba(255,255,255,0.16); padding: 7px 10px; text-align: left; vertical-align: top; }
+    .msg .body th { color: #f4f4f6; font-weight: 600; background: #101014; }
+    .ran-result { margin: 0 0 12px; }
+    .ran-result-label { font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; color: #a1a1aa; margin-bottom: 6px; }
+    .ran-result-body { margin: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 13.5px; line-height: 1.55; color: #ececf1; background: #0c0c10; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 12px 14px; }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
       #chat { scroll-behavior: auto; }
