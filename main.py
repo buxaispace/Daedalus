@@ -575,6 +575,7 @@ GROQ_PRIMARY_FALLBACK_POOL = [
     "openai/gpt-oss-20b",
 ]
 MAX_FILE_SIZE = 20 * 1024 * 1024
+MAX_UPLOAD_FILES = 10
 
 SUPPORTED_CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".css", ".scss",
@@ -800,6 +801,7 @@ STEM_DIRECTIVE = (
     "- For interactive controls, apply changes on input and keep labels consistent with the input's units. Keep live simulation state separate from input values. Reset restores all defaults, labels, plots and initial state; Pause/Resume works. Controls remain clickable and their text visible.\n"
     '- For plots, use a dedicated canvas with labelled quantities and units, readable ticks and legends, and clipping and ranges that keep the data visible. Avoid negative-zero readouts.\n'
     '- For Three.js, use module imports with the supplied import map, a correctly aimed camera, appropriate lighting and procedural materials rather than unprovided texture or sprite URLs. Keep star points visually small and round.\n'
+    '- When a request needs more than one file, put each complete file in its own fenced block. Start the fence with the language and the path, like ```python src/app.py. Keep each filename unique. For a single previewable HTML page, still use one self-contained ```html file.\n'
     '- Apply topic-specific physics and simulation instructions only to the relevant task. Do not add simulation features, plots or prescribed layouts to unrelated code.'
 )
 
@@ -16386,8 +16388,235 @@ async def fix_preview(req: PreviewFixRequest, user: User = Depends(get_current_u
         USE_OPENROUTER.reset(or_token)
 
 
+def _normalize_upload_files(file):
+    if file is None:
+        return []
+    if isinstance(file, list):
+        return [item for item in file if item is not None]
+    return [file]
+
+
+def _upload_visible_bubble(item, caption):
+    if item.get("live_share"):
+        return (caption or "").strip() or "Shared screen"
+    label = item.get("visible_label") or f"[File] {item.get('fname') or 'uploaded_file'}"
+    cap = (caption or "").strip()
+    return f"{label}\n{cap}" if cap else label
+
+
+def assemble_upload_context(ingested, caption=None):
+    """Build the stored user message for one or more ingested uploads.
+
+    Returns (stored_db_msg, code_payload, search_vectors, upload_empty, fname, content, extra_trace).
+    extra_trace is a list of strings for the existing upload trace log.
+    """
+    if not ingested:
+        return "", None, [], True, "uploaded_file", b"", []
+    if len(ingested) == 1:
+        item = ingested[0]
+        visible = _upload_visible_bubble(item, caption)
+        thumb_line = item.get("thumb_line") or ""
+        default_req = item.get("default_request") or "Analyze this file."
+        stored = (
+            f"{visible}{thumb_line}\n<!--DAEDALUS_CTX_START-->\n{item.get('ctx_body') or ''}\n"
+            f"Request: {(caption or default_req).strip()}\n<!--DAEDALUS_CTX_END-->"
+        )
+        return (
+            stored,
+            item.get("code_payload"),
+            list(item.get("search_vectors") or []),
+            bool(item.get("upload_empty")),
+            item.get("fname") or "uploaded_file",
+            item.get("content") or b"",
+            list(item.get("trace") or []),
+        )
+    cap = (caption or "").strip()
+    visible_parts = []
+    for item in ingested:
+        if item.get("live_share"):
+            label = "Shared screen"
+        else:
+            label = item.get("visible_label") or f"[File] {item.get('fname') or 'uploaded_file'}"
+        visible_parts.append(label + (item.get("thumb_line") or ""))
+    visible = "\n".join(visible_parts)
+    if cap:
+        visible = f"{visible}\n{cap}"
+    ctxs = "\n\n".join(item.get("ctx_body") or "" for item in ingested if item.get("ctx_body"))
+    request_line = cap or "Analyze these files."
+    stored = (
+        f"{visible}\n<!--DAEDALUS_CTX_START-->\n{ctxs}\n"
+        f"Request: {request_line}\n<!--DAEDALUS_CTX_END-->"
+    )
+    code_parts = [item.get("code_payload") for item in ingested if item.get("code_payload")]
+    code_payload = "\n\n".join(code_parts) if code_parts else None
+    search_vectors = []
+    extra_trace = []
+    for item in ingested:
+        search_vectors.extend(item.get("search_vectors") or [])
+        extra_trace.extend(item.get("trace") or [])
+    extra_trace.append(f"Attached {len(ingested)} files")
+    fname = ", ".join(item.get("fname") or "uploaded_file" for item in ingested)
+    content = b"".join(item.get("content") or b"" for item in ingested)
+    upload_empty = all(item.get("upload_empty") for item in ingested)
+    return stored, code_payload, search_vectors, upload_empty, fname, content, extra_trace
+
+
+async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_plan: str, model: Optional[str], caption: Optional[str]) -> Dict[str, Any]:
+    """Turn one uploaded file into labels, context, and optional speech metadata."""
+    fname = file.filename or "uploaded_file"
+    ext = os.path.splitext(fname.lower())[1]
+    ctype = (file.content_type or "").lower()
+    cap = (caption or "").strip()
+    result: Dict[str, Any] = {
+        "fname": fname,
+        "content": content,
+        "ext": ext,
+        "ctype": ctype,
+        "visible_label": f"[File] {fname}",
+        "ctx_body": "",
+        "default_request": "Analyze this file.",
+        "code_payload": None,
+        "search_vectors": [],
+        "upload_empty": False,
+        "speech": None,
+        "live_share": False,
+        "thumb_line": "",
+        "trace": [],
+        "client_error": None,
+    }
+    pdf_payload = None
+    if looks_like_pdf(fname, ctype, content[:8]):
+        kind, payload = describe_pdf_upload(fname, ctype, content)
+        if kind != "ok":
+            raise UploadReadError(kind, payload)
+        pdf_payload = payload
+    elif len(content) > MAX_FILE_SIZE:
+        raise UploadReadError("too_large", "File too large (max 20 MB)")
+    code_payload = None if pdf_payload is not None else extract_text_from_uploaded_file(fname, content)
+
+    if pdf_payload is not None:
+        result["trace"] = [f"Ingested PDF ({fname})"]
+        result["ctx_body"] = f"### Uploaded PDF: `{fname}`\n{pdf_payload}"
+        result["default_request"] = "Read this PDF and answer from it."
+        return result
+    if code_payload:
+        result["trace"] = [f"Ingested Code ({fname})"]
+        result["code_payload"] = code_payload
+        result["ctx_body"] = code_payload
+        result["default_request"] = "Analyze, debug, and optimize this code."
+        return result
+    if ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
+        mime = ctype if ctype.startswith("video/") else "video/mp4"
+        video_url = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
+        live_share = fname.lower() in {"screen.webm", "live-view.webm", "screen.mp4"}
+        if served_version(user_plan, model) == "speech":
+            result["visible_label"] = f"[Video] {fname}"
+            result["speech"] = {"kind": "video", "data_url": video_url}
+            return result
+        try:
+            vision_note = (await asyncio.to_thread(inspect_media_for_speech, cap, None, video_url) or "").strip()
+        except Exception as vid_err:
+            print(f"[upload] video inspect {type(vid_err).__name__}: {_cap(vid_err, 160)}", flush=True)
+            vision_note = ""
+        result["live_share"] = live_share
+        result["visible_label"] = f"[Video] {fname}"
+        result["trace"] = ["Live screen" if live_share else "Video"]
+        if live_share:
+            result["ctx_body"] = (
+                "LIVE SHARED SCREEN (the last few seconds of the user's current live share):\n"
+                f"{vision_note or '(The current live view could not be read.)'}"
+            )
+            result["default_request"] = "What do you see on my screen right now?"
+        else:
+            result["ctx_body"] = f"Video contents:\n{vision_note or '(The video could not be read.)'}"
+            result["default_request"] = "Watch this video and answer from it."
+        return result
+    if ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
+        try:
+            img = composite_transparency(Image.open(io.BytesIO(content)))
+            img.thumbnail((2048, 2048))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=88, optimize=True)
+            data_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
+        except Exception as img_err:
+            print(f"[upload] image {type(img_err).__name__}: {_cap(img_err, 160)}", flush=True)
+            result["client_error"] = "That image couldn't be read. Try a different file."
+            return result
+
+        if served_version(user_plan, model) == "speech":
+            result["visible_label"] = f"[Image] {fname}"
+            result["speech"] = {
+                "kind": "image",
+                "data_url": data_url,
+                "thumb": image_thumb_marker(content),
+            }
+            return result
+
+        live_share = fname.lower() in {"screen.jpg", "live-view.jpg"}
+        if live_share:
+            try:
+                vision_note = (await asyncio.to_thread(inspect_media_for_speech, cap, data_url, None) or "").strip()
+            except Exception as img_live_err:
+                print(f"[upload] live image inspect {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
+                vision_note = ""
+            if not vision_note:
+                try:
+                    vision_note = (await asyncio.to_thread(describe_image_for_speech, data_url) or "").strip()
+                except Exception as img_live_err:
+                    print(f"[upload] live image describe {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
+                    vision_note = ""
+            thumb = image_thumb_marker(content)
+            result["live_share"] = True
+            result["visible_label"] = "Shared screen"
+            result["thumb_line"] = f"\n{thumb}" if thumb else ""
+            result["trace"] = ["Live screen"]
+            result["ctx_body"] = (
+                "LIVE SHARED SCREEN (current view):\n"
+                f"{vision_note or '(The current live view could not be read.)'}"
+            )
+            result["default_request"] = "What do you see on my screen right now?"
+            return result
+
+        v_prompt = (
+            "Perform a Forensic Visual Feature Extraction on this image:\n"
+            "1. EXACT VISUAL FINGERPRINTS: Describe every specific object, vehicle/hardware model, logo/badge, architectural landmark, environment/biome, lighting/render fidelity (e.g. ray-traced next-gen vs older generation, real photo vs 3D render), and visible text/code.\n"
+            "2. DO NOT PREMATURELY LOCK IN AN OUTDATED SEQUEL/VERSION: If an image shows a recurring franchise, product line, or series, note both the visual setting/landmarks AND the graphical generation so live web search can confirm the exact installment/release (including 2025–2026 releases).\n"
+            "3. Output 3 distinct search queries at the bottom to cross-verify this image on the live web:\n"
+            "SEARCH_1: <specific entity/model name + setting/landmark>\n"
+            "SEARCH_2: <franchise/brand + latest installment/version + key object>\n"
+            "SEARCH_3: <distinctive visual features + architecture/location>"
+        )
+        img_desc = (await asyncio.to_thread(
+            call_llm_with_failover, VISION_MODEL,
+            [{"role": "user", "content": [{"type": "text", "text": v_prompt}, {"type": "image_url", "image_url": {"url": data_url}}]}],
+            0.15, 1800, True,
+        )).strip()
+        search_vectors: List[str] = []
+        for m_q in re.findall(r"SEARCH_\d\s*:\s*([^\n]+)", img_desc, flags=re.IGNORECASE):
+            clean_q = m_q.strip().strip('"\'*')
+            if clean_q:
+                search_vectors.append(clean_q)
+        if not search_vectors:
+            caps = re.findall(r"\b[A-Z][a-zA-Z0-9\-]+\b", img_desc)
+            search_vectors = [" ".join(dict.fromkeys(caps))[:80] or img_desc[:80]]
+        thumb = image_thumb_marker(content)
+        result["visible_label"] = f"[Image] {fname}"
+        result["thumb_line"] = f"\n{thumb}" if thumb else ""
+        result["trace"] = ["Daedalus Vision"]
+        result["search_vectors"] = search_vectors
+        result["ctx_body"] = f"Forensic Visual Fingerprints:\n{img_desc}"
+        result["default_request"] = "Identify and analyze this image accurately."
+        return result
+
+    decoded_txt = content.decode("utf-8", errors="replace")[:35000]
+    result["upload_empty"] = not (decoded_txt or "").strip()
+    result["trace"] = [f"Ingested Text ({fname})"]
+    result["ctx_body"] = f"### Uploaded File: `{fname}`\n```\n{decoded_txt}\n```"
+    return result
+
+
 @app.post("/upload")
-async def upload_file_or_image(file: UploadFile = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     up_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
         return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
@@ -16404,146 +16633,43 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
     t_start = time.monotonic()
     trace_log: List[str] = []
     allowed_urls: List[str] = []
+    attachments = _normalize_upload_files(file)
     try:
         conv = get_user_conversation(db, user, conversation_id)
-        content = await file.read(MAX_FILE_SIZE + 1)
-        fname = file.filename or "uploaded_file"
-        ext = os.path.splitext(fname.lower())[1]
-        ctype = (file.content_type or "").lower()
-        pdf_payload = None
-        upload_empty = False
-        if looks_like_pdf(fname, ctype, content[:8]):
-            kind, payload = describe_pdf_upload(fname, ctype, content)
-            if kind != "ok":
-                raise UploadReadError(kind, payload)
-            pdf_payload = payload
-        elif len(content) > MAX_FILE_SIZE:
-            raise UploadReadError("too_large", "File too large (max 20 MB)")
-        code_payload = None if pdf_payload is not None else extract_text_from_uploaded_file(fname, content)
-        search_vectors: List[str] = []
+        if not attachments:
+            usage_refund(db, user, charged)
+            return JSONResponse({"error": "Choose at least one file to upload."}, status_code=400)
+        if len(attachments) > MAX_UPLOAD_FILES:
+            usage_refund(db, user, charged)
+            return JSONResponse({"error": f"You can attach up to {MAX_UPLOAD_FILES} files at once."}, status_code=400)
 
-        if pdf_payload is not None:
-            trace_log.append(f"Ingested PDF ({fname})")
-            visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
-            stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n### Uploaded PDF: `{fname}`\n{pdf_payload}\nRequest: {(caption or 'Read this PDF and answer from it.').strip()}\n<!--DAEDALUS_CTX_END-->"
-        elif code_payload:
-            trace_log.append(f"Ingested Code ({fname})")
-            visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
-            stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n{code_payload}\nRequest: {(caption or 'Analyze, debug, and optimize this code.').strip()}\n<!--DAEDALUS_CTX_END-->"
-        elif ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
-            mime = ctype if ctype.startswith("video/") else "video/mp4"
-            video_url = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
-            live_share = fname.lower() in {"screen.webm", "live-view.webm", "screen.mp4"}
-            if served_version(user_plan, model) == "speech":
-                visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
+        ingested: List[Dict[str, Any]] = []
+        for item in attachments:
+            content = await item.read(MAX_FILE_SIZE + 1)
+            one = await ingest_uploaded_attachment(item, content, user_plan, model, caption)
+            if one.get("client_error"):
+                log_user_facing_error("/upload", "image")
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": one["client_error"]}, status_code=400)
+            ingested.append(one)
+
+        if len(ingested) == 1 and ingested[0].get("speech"):
+            speech = ingested[0]["speech"]
+            visible_bubble = _upload_visible_bubble(ingested[0], caption)
+            if speech.get("kind") == "video":
                 db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
                 conv.updated_at = datetime.now(timezone.utc)
                 db.commit()
-                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=video_url, speech_voice=speech_voice, speech_speed=speech_speed)
-            try:
-                vision_note = (await asyncio.to_thread(inspect_media_for_speech, (caption or "").strip(), None, video_url) or "").strip()
-            except Exception as vid_err:
-                print(f"[upload] video inspect {type(vid_err).__name__}: {_cap(vid_err, 160)}", flush=True)
-                vision_note = ""
-            trace_log.append("Live screen" if live_share else "Video")
-            if live_share:
-                visible_bubble = caption.strip() if caption and caption.strip() else "Shared screen"
-                stored_db_msg = (
-                    f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n"
-                    "LIVE SHARED SCREEN (the last few seconds of the user's current live share):\n"
-                    f"{vision_note or '(The current live view could not be read.)'}\n"
-                    f"Request: {(caption or 'What do you see on my screen right now?').strip()}\n"
-                    "<!--DAEDALUS_CTX_END-->"
-                )
-            else:
-                visible_bubble = f"[Video] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Video] {fname}"
-                stored_db_msg = (
-                    f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n"
-                    f"Video contents:\n{vision_note or '(The video could not be read.)'}\n"
-                    f"Request: {(caption or 'Watch this video and answer from it.').strip()}\n"
-                    "<!--DAEDALUS_CTX_END-->"
-                )
-        elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
-            try:
-                img = composite_transparency(Image.open(io.BytesIO(content)))
-                img.thumbnail((2048, 2048))
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=88, optimize=True)
-                data_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}"
-            except Exception as img_err:
-                print(f"[upload] image {type(img_err).__name__}: {_cap(img_err, 160)}", flush=True)
-                log_user_facing_error("/upload", "image")
-                usage_refund(db, user, charged)
-                return JSONResponse({"error": "That image couldn't be read. Try a different file."}, status_code=400)
+                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=speech.get("data_url"), speech_voice=speech_voice, speech_speed=speech_speed)
+            thumb = speech.get("thumb") or ""
+            stored_speech = visible_bubble + (f"\n{thumb}" if thumb else "")
+            db.add(Message(conversation_id=conv.id, role="user", content=stored_speech))
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return await finish_speech_turn(db, user, conv, (caption or "").strip(), speech.get("data_url"), charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
 
-            if served_version(user_plan, model) == "speech":
-                visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
-                thumb = image_thumb_marker(content)
-                stored_db_msg = visible_bubble + (f"\n{thumb}" if thumb else "")
-                db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
-                conv.updated_at = datetime.now(timezone.utc)
-                db.commit()
-                return await finish_speech_turn(db, user, conv, (caption or "").strip(), data_url, charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
-
-            live_share = fname.lower() in {"screen.jpg", "live-view.jpg"}
-            if live_share:
-                try:
-                    vision_note = (await asyncio.to_thread(inspect_media_for_speech, (caption or "").strip(), data_url, None) or "").strip()
-                except Exception as img_live_err:
-                    print(f"[upload] live image inspect {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
-                    vision_note = ""
-                if not vision_note:
-                    try:
-                        vision_note = (await asyncio.to_thread(describe_image_for_speech, data_url) or "").strip()
-                    except Exception as img_live_err:
-                        print(f"[upload] live image describe {type(img_live_err).__name__}: {_cap(img_live_err, 160)}", flush=True)
-                        vision_note = ""
-                trace_log.append("Live screen")
-                visible_bubble = caption.strip() if caption and caption.strip() else "Shared screen"
-                thumb = image_thumb_marker(content)
-                thumb_line = f"\n{thumb}" if thumb else ""
-                stored_db_msg = (
-                    f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\n"
-                    "LIVE SHARED SCREEN (current view):\n"
-                    f"{vision_note or '(The current live view could not be read.)'}\n"
-                    f"Request: {(caption or 'What do you see on my screen right now?').strip()}\n"
-                    "<!--DAEDALUS_CTX_END-->"
-                )
-            else:
-                v_prompt = (
-                    "Perform a Forensic Visual Feature Extraction on this image:\n"
-                    "1. EXACT VISUAL FINGERPRINTS: Describe every specific object, vehicle/hardware model, logo/badge, architectural landmark, environment/biome, lighting/render fidelity (e.g. ray-traced next-gen vs older generation, real photo vs 3D render), and visible text/code.\n"
-                    "2. DO NOT PREMATURELY LOCK IN AN OUTDATED SEQUEL/VERSION: If an image shows a recurring franchise, product line, or series, note both the visual setting/landmarks AND the graphical generation so live web search can confirm the exact installment/release (including 2025–2026 releases).\n"
-                    "3. Output 3 distinct search queries at the bottom to cross-verify this image on the live web:\n"
-                    "SEARCH_1: <specific entity/model name + setting/landmark>\n"
-                    "SEARCH_2: <franchise/brand + latest installment/version + key object>\n"
-                    "SEARCH_3: <distinctive visual features + architecture/location>"
-                )
-                img_desc = (await asyncio.to_thread(
-                    call_llm_with_failover, VISION_MODEL,
-                    [{"role": "user", "content": [{"type": "text", "text": v_prompt}, {"type": "image_url", "image_url": {"url": data_url}}]}],
-                    0.15, 1800, True,
-                )).strip()
-                trace_log.append("Daedalus Vision")
-
-                for m_q in re.findall(r"SEARCH_\d\s*:\s*([^\n]+)", img_desc, flags=re.IGNORECASE):
-                    clean_q = m_q.strip().strip('"\'*')
-                    if clean_q:
-                        search_vectors.append(clean_q)
-                if not search_vectors:
-                    caps = re.findall(r"\b[A-Z][a-zA-Z0-9\-]+\b", img_desc)
-                    search_vectors = [" ".join(dict.fromkeys(caps))[:80] or img_desc[:80]]
-
-                visible_bubble = f"[Image] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[Image] {fname}"
-                thumb = image_thumb_marker(content)
-                thumb_line = f"\n{thumb}" if thumb else ""
-                stored_db_msg = f"{visible_bubble}{thumb_line}\n<!--DAEDALUS_CTX_START-->\nForensic Visual Fingerprints:\n{img_desc}\nRequest: {(caption or 'Identify and analyze this image accurately.').strip()}\n<!--DAEDALUS_CTX_END-->"
-        else:
-            decoded_txt = content.decode("utf-8", errors="replace")[:35000]
-            upload_empty = not (decoded_txt or "").strip()
-            trace_log.append(f"Ingested Text ({fname})")
-            visible_bubble = f"[File] {fname}\n{caption.strip()}" if caption and caption.strip() else f"[File] {fname}"
-            stored_db_msg = f"{visible_bubble}\n<!--DAEDALUS_CTX_START-->\n### Uploaded File: `{fname}`\n```\n{decoded_txt}\n```\nRequest: {(caption or 'Analyze this file.').strip()}\n<!--DAEDALUS_CTX_END-->"
+        stored_db_msg, code_payload, search_vectors, upload_empty, fname, content, extra_trace = assemble_upload_context(ingested, caption)
+        trace_log.extend(extra_trace)
 
         db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
         conv.updated_at = datetime.now(timezone.utc); db.commit()
@@ -16683,7 +16809,7 @@ async def upload_file_or_image(file: UploadFile = File(...), conversation_id: in
         print(f"Upload error: {type(e).__name__}: {_cap(e, 300)}\n{traceback.format_exc()}", flush=True)
         log_user_facing_error("/upload", "server", normalize_model_slug(model))
         usage_refund(db, user, charged)
-        return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(file.filename or "", file.content_type or "", b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
+        return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(((attachments[0].filename if attachments else "") or ""), ((attachments[0].content_type if attachments else "") or ""), b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
 
 
 # Audio stays on the authenticated server path; no provider credential reaches a client.
