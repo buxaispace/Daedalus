@@ -576,6 +576,13 @@ GROQ_PRIMARY_FALLBACK_POOL = [
 ]
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_UPLOAD_FILES = 10
+UPLOAD_LATEST_TURN_CHARS = 120000
+UPLOAD_FILE_TURN_CHARS = 100000
+UPLOAD_FILE_TURN_MIN_CHARS = 48000
+MAX_COMBINED_UPLOAD_CTX = 110000
+ZIP_EXTRACT_MAX_FILES = 50
+ZIP_EXTRACT_MAX_CHARS = 80000
+ZIP_EXTRACT_PER_FILE_CHARS = 16000
 
 SUPPORTED_CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".css", ".scss",
@@ -587,6 +594,7 @@ SUPPORTED_CODE_EXTENSIONS = {
     ".tex", ".latex", ".rst", ".org", ".bib", ".ipynb", ".proto", ".graphql",
     ".tf", ".nix", ".cmake", ".log", ".cfg", ".conf", ".properties", ".svg",
     ".rtf", ".adoc", ".sass", ".less",
+    ".uxml", ".uss", ".csproj", ".sln", ".asmdef", ".xaml",
 }
 OFFICE_TEXT_EXTENSIONS = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".ico", ".heic"}
@@ -6099,6 +6107,22 @@ def static_instruction_prefix(plan: str, version: str, desktop: bool) -> str:
     return text
 
 
+def _user_turn_has_file_ctx(text: str) -> bool:
+    if not text:
+        return False
+    return any(
+        mark in text
+        for mark in (
+            "### Uploaded ",
+            "### File: `",
+            "### Uploaded File:",
+            "### Uploaded PDF:",
+            "### Uploaded Archive:",
+            "LIVE SHARED SCREEN",
+        )
+    )
+
+
 def build_messages_for_conversation(db: Session, user: User, conv: Conversation, complexity: str = "standard", version: str = "", desktop: bool = False) -> List[dict]:
     user_plan = access_plan(user)
     rows = db.query(Message).filter(Message.conversation_id == conv.id).order_by(Message.id.desc()).limit(get_history_limit_for_plan(user_plan)).all()
@@ -6133,13 +6157,22 @@ def build_messages_for_conversation(db: Session, user: User, conv: Conversation,
         raw_c = strip_message_thumb(strip_computer_use_mark(m.content)).replace("<!--DAEDALUS_CTX_START-->", "\n").replace("<!--DAEDALUS_CTX_END-->", "\n")
         if m.role == "assistant":
             raw_c = run5.strip_tool_json(raw_c)
-        if rev_idx < 2:
+        file_turn = m.role == "user" and _user_turn_has_file_ctx(raw_c)
+        if rev_idx == 0:
+            c = raw_c[:UPLOAD_LATEST_TURN_CHARS]
+        elif file_turn:
+            c = raw_c[:UPLOAD_FILE_TURN_CHARS]
+        elif rev_idx < 2:
             c = raw_c[:6500]
         else:
             c = _condense_old_turn(raw_c, 600 if m.role == "assistant" else 750)
         cost = estimate_tokens(c) + 4
         if rev_idx >= 1 and used + cost > budget:
-            if rev_idx < 2:
+            if file_turn:
+                remain_chars = max(UPLOAD_FILE_TURN_MIN_CHARS, (budget - used) * 4)
+                c = raw_c[:min(UPLOAD_FILE_TURN_CHARS, remain_chars)]
+                cost = estimate_tokens(c) + 4
+            elif rev_idx < 2:
                 c = _condense_old_turn(raw_c, max(200, (budget - used) * 4))
                 cost = estimate_tokens(c) + 4
             else:
@@ -16211,19 +16244,43 @@ def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[s
         try:
             out = []
             total_chars = 0
+            skipped_more = False
+            zip_text_names = {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}
+            skip_dirs = {"__macosx", "node_modules", ".git", "__pycache__"}
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
-                for info in zf.infolist()[:25]:
-                    if not info.is_dir() and info.file_size <= 500_000:
-                        sext = os.path.splitext(info.filename.lower())[1]
-                        if sext in SUPPORTED_CODE_EXTENSIONS or os.path.basename(info.filename.lower()) in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt"}:
-                            chunk = zf.read(info.filename).decode('utf-8', errors='replace')[:12000]
-                            out.append(f"### File: `{info.filename}`\n```{sext.lstrip('.') or 'text'}\n{chunk}\n```")
-                            total_chars += len(chunk)
-                            if total_chars > 42000:
-                                break
-            return "\n\n".join(out)[:42000] if out else None
+                for info in zf.infolist():
+                    if info.is_dir() or info.file_size > 500_000:
+                        continue
+                    name = info.filename.replace("\\", "/")
+                    parts = [p.lower() for p in name.split("/")]
+                    base = parts[-1] if parts else ""
+                    if any(p in skip_dirs for p in parts) or base in {".ds_store", "thumbs.db"}:
+                        continue
+                    sext = os.path.splitext(base)[1]
+                    if sext not in SUPPORTED_CODE_EXTENSIONS and base not in zip_text_names:
+                        continue
+                    try:
+                        raw = zf.read(info.filename)
+                    except Exception:
+                        continue
+                    if b"\x00" in raw[:2048]:
+                        continue
+                    chunk = raw.decode("utf-8", errors="replace")[:ZIP_EXTRACT_PER_FILE_CHARS]
+                    out.append(f"### File: `{info.filename}`\n```{sext.lstrip('.') or 'text'}\n{chunk}\n```")
+                    total_chars += len(chunk)
+                    if len(out) >= ZIP_EXTRACT_MAX_FILES or total_chars > ZIP_EXTRACT_MAX_CHARS:
+                        skipped_more = True
+                        break
+            if not out:
+                return None
+            header = f"### Uploaded Archive: `{filename}`\nExtracted {len(out)} text file(s) from the zip.\n\n"
+            body = "\n\n".join(out)
+            if skipped_more:
+                body += "\n\n[Further files in the archive were omitted to stay within size limits.]"
+            return (header + body)[: ZIP_EXTRACT_MAX_CHARS + 800]
         except Exception:
             return None
+
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
     office = _office_plain_text(filename, content)
@@ -16404,6 +16461,22 @@ def _upload_visible_bubble(item, caption):
     return f"{label}\n{cap}" if cap else label
 
 
+def _join_upload_ctxs(ingested):
+    bodies = [item.get("ctx_body") or "" for item in ingested if item.get("ctx_body")]
+    if not bodies:
+        return ""
+    if len(bodies) == 1:
+        return bodies[0][:MAX_COMBINED_UPLOAD_CTX]
+    per = max(12000, MAX_COMBINED_UPLOAD_CTX // len(bodies))
+    parts = []
+    for body in bodies:
+        if len(body) <= per:
+            parts.append(body)
+        else:
+            parts.append(body[:per] + "\n\n[Further content from this file was omitted to leave room for the other attachments.]")
+    return "\n\n".join(parts)
+
+
 def assemble_upload_context(ingested, caption=None):
     """Build the stored user message for one or more ingested uploads.
 
@@ -16418,7 +16491,7 @@ def assemble_upload_context(ingested, caption=None):
         thumb_line = item.get("thumb_line") or ""
         default_req = item.get("default_request") or "Analyze this file."
         stored = (
-            f"{visible}{thumb_line}\n<!--DAEDALUS_CTX_START-->\n{item.get('ctx_body') or ''}\n"
+            f"{visible}{thumb_line}\n<!--DAEDALUS_CTX_START-->\n{_join_upload_ctxs([item])}\n"
             f"Request: {(caption or default_req).strip()}\n<!--DAEDALUS_CTX_END-->"
         )
         return (
@@ -16441,7 +16514,7 @@ def assemble_upload_context(ingested, caption=None):
     visible = "\n".join(visible_parts)
     if cap:
         visible = f"{visible}\n{cap}"
-    ctxs = "\n\n".join(item.get("ctx_body") or "" for item in ingested if item.get("ctx_body"))
+    ctxs = _join_upload_ctxs(ingested)
     request_line = cap or "Analyze these files."
     stored = (
         f"{visible}\n<!--DAEDALUS_CTX_START-->\n{ctxs}\n"
@@ -16504,6 +16577,15 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         result["code_payload"] = code_payload
         result["ctx_body"] = code_payload
         result["default_request"] = "Analyze, debug, and optimize this code."
+        return result
+    if ext == ".zip":
+        result["trace"] = [f"Ingested Archive ({fname})"]
+        result["ctx_body"] = (
+            f"### Uploaded Archive: `{fname}`\n"
+            "No readable text or source files could be extracted from this zip "
+            "(it may be binary-only, encrypted, or use unsupported file types)."
+        )
+        result["default_request"] = "Analyze this file."
         return result
     if ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
         mime = ctype if ctype.startswith("video/") else "video/mp4"

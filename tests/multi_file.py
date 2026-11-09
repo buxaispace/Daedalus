@@ -12,9 +12,23 @@ HTML = open(os.path.join(ROOT, "templates", "index.html"), encoding="utf-8").rea
 tree = ast.parse(MAIN)
 ns: Dict[str, Any] = {"Optional": Optional, "Dict": Dict, "List": List, "Any": Any}
 for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            if isinstance(t, ast.Name) and t.id in {
+                "MAX_COMBINED_UPLOAD_CTX",
+                "UPLOAD_LATEST_TURN_CHARS",
+                "UPLOAD_FILE_TURN_CHARS",
+                "UPLOAD_FILE_TURN_MIN_CHARS",
+                "ZIP_EXTRACT_MAX_FILES",
+                "ZIP_EXTRACT_MAX_CHARS",
+                "ZIP_EXTRACT_PER_FILE_CHARS",
+                "SUPPORTED_CODE_EXTENSIONS",
+            }:
+                exec(compile(ast.Module([node], []), "main.py", "exec"), ns)
     if isinstance(node, ast.FunctionDef) and node.name in (
         "_normalize_upload_files",
         "_upload_visible_bubble",
+        "_join_upload_ctxs",
         "assemble_upload_context",
     ):
         exec(compile(ast.Module([node], []), "main.py", "exec"), ns)
@@ -144,3 +158,93 @@ check("named fence parser", "function parseFenceHeader" in HTML)
 check("zip download", "downloadCodeProject" in HTML and "Download all (.zip)" in HTML)
 check("no selectedFile leftover", "selectedFile" not in HTML.replace("selectedFiles", ""))
 print("all multi-file checks passed")
+
+# --- upload contents: zip scan + shared ctx + history caps ---
+import io
+import zipfile
+
+need_assigns = {
+    "SUPPORTED_CODE_EXTENSIONS",
+    "UPLOAD_LATEST_TURN_CHARS",
+    "UPLOAD_FILE_TURN_CHARS",
+    "UPLOAD_FILE_TURN_MIN_CHARS",
+    "MAX_COMBINED_UPLOAD_CTX",
+    "ZIP_EXTRACT_MAX_FILES",
+    "ZIP_EXTRACT_MAX_CHARS",
+    "ZIP_EXTRACT_PER_FILE_CHARS",
+}
+ns.update({"os": os, "io": io, "zipfile": zipfile})
+ns["_office_plain_text"] = lambda filename, content: None
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            if isinstance(t, ast.Name) and t.id in need_assigns:
+                exec(compile(ast.Module([node], []), "main.py", "exec"), ns)
+    if isinstance(node, ast.FunctionDef) and node.name in (
+        "_join_upload_ctxs",
+        "extract_text_from_uploaded_file",
+        "_user_turn_has_file_ctx",
+    ):
+        exec(compile(ast.Module([node], []), "main.py", "exec"), ns)
+
+extract = ns["extract_text_from_uploaded_file"]
+join_ctxs = ns["_join_upload_ctxs"]
+has_file_ctx = ns["_user_turn_has_file_ctx"]
+
+def make_zip(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+leading = [(f"Assets/tex_{i:02d}.png", b"\x89PNG\r\n" + bytes([i]) * 40) for i in range(30)]
+leading += [("bin/Native.dll", b"MZ\x00\x00this is a fake dll" + b"\x00" * 20)]
+leading += [
+    ("DaedalusTerminal/UI/Panel.uxml", "<ui:UXML><ui:Button text=\"Talk\" /></ui:UXML>"),
+    ("DaedalusTerminal/Plugin.cs", "public class Plugin { void Start() {} }"),
+    ("__MACOSX/._notes.md", "resource-fork junk"),
+]
+text = extract("Daedalus-Terminal-2.8.1-Source.zip", make_zip(leading))
+check("zip finds later source after binaries", text is not None and "public class Plugin" in text)
+check("zip finds uxml ui", "<ui:Button text=\"Talk\" />" in text)
+check("zip names the archive", "### Uploaded Archive: `Daedalus-Terminal-2.8.1-Source.zip`" in text)
+check("zip skips macosx junk", "resource-fork junk" not in text)
+check("zip does not dump png bytes", "\x89PNG" not in text)
+
+empty = extract("only-binaries.zip", make_zip([(f"img_{i}.png", b"\x89PNG" + b"\x00" * 10) for i in range(8)]))
+check("binary-only zip returns none", empty is None)
+
+md = extract("Daedalus-Terminal-handoff.md", b"# Handoff\nRestyle the tablet UI to match Daedalus.\n")
+check("markdown extracts", md is not None and "Restyle the tablet UI to match Daedalus." in md)
+
+zip_body = text
+md_body = md
+stored_pair, _, _, _, names, _, _ = assemble(
+    [
+        {"fname": "Daedalus-Terminal-2.8.1-Source.zip", "content": b"zip", "visible_label": "[File] Daedalus-Terminal-2.8.1-Source.zip", "ctx_body": zip_body, "default_request": "Analyze, debug, and optimize this code.", "code_payload": zip_body, "search_vectors": [], "upload_empty": False, "live_share": False, "thumb_line": "", "trace": []},
+        {"fname": "Daedalus-Terminal-handoff.md", "content": b"md", "visible_label": "[File] Daedalus-Terminal-handoff.md", "ctx_body": md_body, "default_request": "Analyze this file.", "code_payload": md_body, "search_vectors": [], "upload_empty": False, "live_share": False, "thumb_line": "", "trace": []},
+    ],
+    "Redesign the UI from the handoff",
+)
+check("pair lists both names", "Daedalus-Terminal-2.8.1-Source.zip" in names and "Daedalus-Terminal-handoff.md" in names)
+check("pair keeps zip source", "public class Plugin" in stored_pair)
+check("pair keeps handoff", "Restyle the tablet UI to match Daedalus." in stored_pair)
+check("pair stored shorter than latest cap", len(stored_pair) < ns["UPLOAD_LATEST_TURN_CHARS"])
+
+big_a = "AAA-UNIQUE-TOKEN " + ("A" * 80000)
+big_b = "BBB-UNIQUE-TOKEN " + ("B" * 80000)
+joined = join_ctxs([{"ctx_body": big_a}, {"ctx_body": big_b}])
+check("fair share keeps first file token", "AAA-UNIQUE-TOKEN" in joined)
+check("fair share keeps second file token", "BBB-UNIQUE-TOKEN" in joined)
+check("fair share stays in combined cap", len(joined) <= ns["MAX_COMBINED_UPLOAD_CTX"] + 200)
+
+check("file ctx helper sees archive", has_file_ctx("### Uploaded Archive: `x.zip`\nExtracted 1"))
+check("file ctx helper sees file heading", has_file_ctx("### File: `src/app.py`\n```py"))
+check("file ctx helper ignores chat", has_file_ctx("hello there") is False)
+
+check("latest turn cap covers a zip plus notes", ns["UPLOAD_LATEST_TURN_CHARS"] >= 100000)
+check("no first-25 zip scan", "infolist()[:25]" not in MAIN)
+check("failed zip note", "No readable text or source files could be extracted from this zip" in MAIN)
+check("history keeps current upload", "if rev_idx == 0:" in MAIN and "UPLOAD_LATEST_TURN_CHARS" in MAIN)
+print("all upload-contents checks passed")
