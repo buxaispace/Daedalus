@@ -141,13 +141,22 @@ GITHUB_FETCH_FAILED_NOTE = (
 )
 
 
+def unsourced_precision_rule() -> str:
+    """Shared limit on precise claims that were not in this turn's retrieved material."""
+    return (
+        "Precise distances, dates, version numbers, statute names and section summaries must come from material supplied in this turn. "
+        "If that detail was not supplied, omit it and say so. Do not invent it."
+    )
+
+
 def honest_failure(kind: str, detail: str = "") -> str:
     """One failure note for every tool: GitHub, web, sandbox, research, uploads."""
+    gap = unsourced_precision_rule()
     notes = {
-        "web": "WEB SEARCH: DuckDuckGo ran for this question but returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures.",
+        "web": "WEB SEARCH: this lookup returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures. " + gap,
         "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
         "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
-        "news": "NEWS: DuckDuckGo ran but returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories.",
+        "news": "NEWS: this lookup returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories. " + gap,
         "github_missing": GITHUB_MISSING_NOTE,
         "github_failed": GITHUB_FETCH_FAILED_NOTE,
         "github": GITHUB_FETCH_FAILED_NOTE,
@@ -1247,19 +1256,22 @@ def run_javascript_sandbox(code: str, plan: str = "free") -> Dict[str, Any]:
 
 
 def format_ran_code_block(lang: str, code: str, result: Dict[str, Any]) -> str:
+    """Record a sandbox run. The result is marked separately so the page can show it outside the code."""
     out = (result.get("stdout") or "").strip()
     err = (result.get("stderr") or "").strip()
-    body = out if out else "(no output)"
+    body = out
     if err:
-        body = (body + "\n" + err).strip()
+        body = (body + "\n" + err).strip() if body else err
     images = result.get("images") or []
     img_md = "".join(f"\n\n![{img.get('name') or 'chart'}]({img['url']})" for img in images if img.get("url"))
     status = "ok" if result.get("ok") else ("timed out" if result.get("timed_out") else "error")
+    output = f"<!--RAN_OUTPUT-->\n{body}\n<!--/RAN_OUTPUT-->\n" if body else ""
     return (
         "<!--RAN_CODE-->\n"
+        f"<!--RAN_STATUS:{status}-->\n"
         f"Ran **{lang}** ({status}).\n\n"
-        f"```{lang}\n{(code or '').rstrip()}\n```\n\n"
-        f"```text\n{body}\n```"
+        f"```{lang}\n{(code or '').rstrip()}\n```\n"
+        f"{output}"
         f"{img_md}\n"
         "<!--/RAN_CODE-->"
     )

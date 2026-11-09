@@ -543,7 +543,7 @@ async def agent_research(query: str, conv_id: int, user_plan: str = "free", max_
         chat_steps_add(conv_id, "search", f"{len(hits)} results via {hits[0].get('provider') or search_provider_name()}")
         sources.extend(hits)
     else:
-        chat_steps_add(conv_id, "search", "No search hits; trying built-in news sources")
+        chat_steps_add(conv_id, "search", "No search results")
     reads = 0
     for hit in hits[:AGENT_MAX_READS]:
         if steps >= cap:

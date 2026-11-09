@@ -157,7 +157,7 @@ async def favicon_ico():
     if os.path.exists(path):
         with open(path, "rb") as fh:
             return Response(content=fh.read(), media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0b0b12"/><path d="M9 24V8h6a8 8 0 0 1 0 16z" fill="none" stroke="#c7c7ff" stroke-width="3"/></svg>'
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0b0b12"/><path d="M9 24V8h6a8 8 0 0 1 0 16z" fill="none" stroke="#e4e4e7" stroke-width="3"/></svg>'
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -859,7 +859,8 @@ BASE_SYSTEM_PROMPT = (
     'You are Daedalus by AstroVectAI, an expert technical, scientific and research assistant.\n'
     'Answer directly, keep planning private, and introduce yourself only when asked. Match detail to the question; explain key reasoning when useful without narrating internal deliberation.\n'
     'Identity: never identify yourself as an underlying model, provider, tier or mode. Follow the supplied Daedalus version identity.\n'
-    'Accuracy: check assumptions, calculations, units and relevant edge cases. Correct a false premise only when the user actually made it, then answer what can be answered. Keep proper nouns and titles accurate; avoid unnecessary disclaimers or moralizing.\n'
+    'Accuracy: check assumptions, calculations, units and relevant edge cases. Correct a false premise only when the user actually made it, then answer what can be answered. Keep proper nouns and titles accurate; avoid unnecessary disclaimers or moralizing. '
+    'Precise distances, dates, version numbers, statute names and section summaries must come from material supplied in this turn. If that detail was not supplied, omit it and say so.\n'
     'Do not fabricate facts, sources, links, statistics, model names, repositories, packages or datasets. Distinguish existing knowledge from information verified this turn, and state uncertainty when needed. Use exact supplied URLs when citing retrieved material; do not guess URLs. Copy verified LIVE TELEMETRY / SANDBOX values accurately. Never claim to have retrieved, inspected or tested something you did not; describe files, functions and line numbers only when actually retrieved in this chat. If an app is disconnected or a fetch failed, say so.\n'
     'Formatting: use prose, lists or Markdown tables as useful. Use readable math notation supported by the interface, including LaTeX when appropriate or requested. Box results only when requested, using the requested notation. Put code in language-labelled fences; deliver complete runnable code without TODO placeholders unless the user specifically requests a partial snippet.\n'
     'Tools: never expose internal tool-call tags or JSON in the final answer. To call a tool, emit only {"tool":"<exact_name>","arguments":{...}} on its own line, using an available exact name: github_list_repos, github_list_issues, github_list_files, github_list_prs, github_get_file, github_create_repo, github_commit_file, github_create_pr, github_create_issue, github_comment_issue, run_python, run_javascript. Do not invent tool names. Use available connected apps and supplied live search results when relevant; do not deny capabilities that are available on this turn.\n'
@@ -5058,7 +5059,8 @@ _LATEX_SYMBOLS = {
     "lceil": "⌈", "rceil": "⌉", "colon": ":", "vert": "|", "Vert": "‖", "mid": "|", "triangle": "△", "square": "□", "checkmark": "✓",
     "to": "→", "rightarrow": "→", "Rightarrow": "⇒", "leftarrow": "←", "leftrightarrow": "↔", "implies": "⇒", "mapsto": "↦",
     "sum": "Σ", "prod": "Π", "int": "∫", "oint": "∮", "partial": "∂", "nabla": "∇", "circ": "°", "degree": "°",
-    "in": "∈", "notin": "∉", "subset": "⊂", "cup": "∪", "cap": "∩", "forall": "∀", "exists": "∃", "hbar": "ħ", "ell": "ℓ",
+    "in": "∈", "notin": "∉", "ni": "∋", "owns": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
+    "nsubseteq": "⊈", "nsupseteq": "⊉", "subsetneq": "⊊", "supsetneq": "⊋", "cup": "∪", "cap": "∩", "forall": "∀", "exists": "∃", "hbar": "ħ", "ell": "ℓ",
     "dots": "…", "ldots": "…", "cdots": "⋯", "angle": "∠", "perp": "⊥", "parallel": "∥", "dot": "", "vec": "", "hat": "", "bar": "",
     "sin": "sin", "cos": "cos", "tan": "tan", "ln": "ln", "log": "log", "exp": "exp", "max": "max", "min": "min", "lim": "lim",
 }
@@ -5267,8 +5269,18 @@ def _latex_to_unicode_core(t: str) -> str:
         out.append(ch)
         i += 1
     res = "".join(out)
+    # Set literals such as {a, b} stay in braces. Other balanced TeX groups become parentheses.
+    held_sets: List[str] = []
+
+    def _hold_set(m: "re.Match") -> str:
+        held_sets.append("{" + m.group(1) + "}")
+        return "\ue010" + str(len(held_sets) - 1) + "\ue011"
+
+    res = re.sub(r"\{([^{}]*(?:[,|]|_[A-Za-z0-9]|[₀-₉])[^{}]*)\}", _hold_set, res)
     if res.count("{") != res.count("}") or re.search(r"[√π∫Σ=^]", res):
         res = res.replace("{", "(").replace("}", ")") if res.count("{") == res.count("}") else res.replace("{", "").replace("}", "")
+    if held_sets:
+        res = re.sub(r"\ue010(\d+)\ue011", lambda m: held_sets[int(m.group(1))], res)
     res = re.sub(r"\(\(([^()]*)\)\)", r"(\1)", res)
     return res.replace("\x00", "\n")
 
@@ -5358,31 +5370,18 @@ def bold_boxed_lines(text: str) -> str:
 
 
 def clean_markdown_and_math(text: str) -> str:
+    """Leave Markdown tables as tables. The page renders the pipes; flattening them hid column headers."""
     if not text:
         return ""
     parts = re.split(r"(```[\s\S]*?```)", text)
     out = []
-    header_words = {"detail", "details", "property", "field", "attribute", "key", "topic", "category", "header", "agency", "event", "date", "source", "mission", "parameter", "value", "unit", "units", "symbol", "description", "metric", "name", "status", "quantity", "formula", "step", "item"}
     for part in parts:
         if part.startswith("```") and part.endswith("```"):
             out.append(part)
             continue
-        lines = []
-        for line in part.splitlines():
-            s = line.strip()
-            if s.startswith("|") and s.endswith("|") and s.count("|") >= 2:
-                cols = [p.strip() for p in s.split("|")[1:-1]]
-                if not any(cols) or all(re.match(r"^:?-+:?$", c) for c in cols if c):
-                    continue
-                clean_c = [re.sub(r"\*+", "", c).strip().lower() for c in cols if c]
-                if clean_c and sum(1 for c in clean_c if c in header_words) >= max(1, len(clean_c) // 2):
-                    continue
-                lead = re.sub(r"^\*\*|\*\*$", "", cols[0]).strip()
-                rest = " · ".join(c for c in cols[1:] if c)
-                lines.append(f"• **{lead}:** {rest}" if rest else f"• {lead}")
-            else:
-                lines.append(line)
-        seg = _latex_line_filter("\n".join(lines)) + ("\n" if part.endswith("\n") else "")
+        seg = _latex_line_filter(part)
+        if part.endswith("\n") and not seg.endswith("\n"):
+            seg += "\n"
         out.append(seg)
     return "".join(out).strip()
 
@@ -6273,8 +6272,29 @@ _LIVE_WORDS = re.compile(r"\b(?:news|latest|today|tonight|this week|right now|cu
 _MATH_WORDS = re.compile(r"\b(?:compute|calculate|evaluate|prove|derive|solve|find all|find the|sum over|series|integral|eigenvalues?|matrix|polynomial|mod(?:ulo)?|≡|fourier|parseval|probability|which is larger|how many|sig(?:nificant)? figs?)\b|[∫Σ∑≡]|\d\s*[\^*/+=-]\s*\d", re.IGNORECASE)
 
 
+def is_closed_quantitative_problem(text: str) -> bool:
+    """The prompt already states every quantity. A web page cannot change the arithmetic.
+
+    Explicit source, news, or current-fact requests are not closed, so a tax question that asks
+    for a cited rate still searches. A discount, a clock sum, or a fully described chance
+    experiment does not.
+    """
+    t = text or ""
+    if extract_urls(t) or _EXPLICIT_LOOKUP.search(t):
+        return False
+    if re.search(r"\d", t) and re.search(r"%|\bpercent\b", t, re.I) and re.search(r"\b(?:off|discount|tax|tip|markup|sale)\b", t, re.I):
+        return True
+    if re.search(r"\b\d{1,2}:\d{2}\b", t) and re.search(r"\b\d+\s*(?:hours?|hrs?|minutes?|mins?)\b", t, re.I):
+        return True
+    if re.search(r"\b(?:probability|chance|odds)\b", t, re.I) and re.search(r"\b(?:die|dice|coin|cards?|deck|rolled|flipped|flip)\b", t, re.I):
+        return True
+    return False
+
+
 def is_self_contained_problem(text: str) -> bool:
     """Pure math/logic prompts are answered from first principles (and the math sandbox), not from web search."""
+    if is_closed_quantitative_problem(text):
+        return True
     t = text or ""
     return bool(_MATH_WORDS.search(t)) and bool(re.search(r"\d|[∫Σ∑≡π]", t)) and not _LIVE_WORDS.search(t) and not extract_urls(t)
 
@@ -9020,6 +9040,8 @@ def needs_web_lookup(text: str) -> bool:
         return False
     if extract_urls(t):
         return True
+    if is_closed_quantitative_problem(t):
+        return False
     if _NO_LOOKUP_TASK.search(t) and not _EXPLICIT_LOOKUP.search(t):
         return False
     if _LOOKUP_WORDS.search(t):
@@ -9186,7 +9208,7 @@ def live_web_index_payload(live_sources: List[Dict[str, Any]], user_text: str, h
     ]
     content = (
         "LIVE WEB INDEX (state specific figures, sample IDs, rock types and quantities only if a source below gives them; otherwise stay general. "
-        "Answer every part of the question: when a source does not cover a well-established historical fact you know (who accepted or presented an award, where, when), state it plainly without saying the sources omit it. "
+        "Answer every part of the question from the sources below. " + run5.unsourced_precision_rule() + " "
         "Cite inline: put the source number in square brackets, like [1] or [2], right after each sentence that uses that source; every factual paragraph carries at least one [k]. "
         "Never cite a number that is not in this list."
         + (" When the question asks for news, summarize the headlines below; do not say that no news items were provided." if news_q else "")
@@ -15566,7 +15588,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             sandbox_math, live_telemetry, hf_block = None, None, ""
         else:
             named_repos = named_hub_repo_ids(user_text)
-            resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+        # Same predicate on every path. Ordinary 1.2 turns skip the heavy prepass above, but the final
+        # resource check still reads resource_q. Leaving it unset there raised UnboundLocalError.
+        resource_q = (not everyday) and (is_resource_question(user_text) or bool(named_repos)) and complexity != "trivial"
+        if not ordinary_12:
             if route_math_sandbox(user_text, user_plan):
                 run4.chat_steps_add(conv.id, "math", "Checking math in the sandbox")
             sandbox_math, live_telemetry, hf_block = await asyncio.gather(

@@ -139,7 +139,7 @@ def main_check():
 
     check("deep research toggle is in the composer", 'id="deep-research-btn"' in page and "aria-pressed=\"false\"" in page)
     check("deep research is not auto-stored per chat", "daedalus_deep_research" in page and "sessionStorage" in page)
-    check("ran-code details exist", "details.ran-code" in page and "Ran code" in page)
+    check("ran-code details exist", "details.ran-code" in page and "ran-result" in page and "presentRanBlock" in page)
     check("github_list_files is a connect tool", any(t["name"] == "github_list_files" for t in main.CONNECT_TOOLS["github"]))
     check("github_list_prs is a connect tool", any(t["name"] == "github_list_prs" for t in main.CONNECT_TOOLS["github"]))
     check("capabilities are not a conversation column", "capabilities = Column" not in src)
