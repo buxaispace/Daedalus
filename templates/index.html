@@ -742,6 +742,13 @@
     .agent-steps { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px 25px; }
     .agent-steps .as-line { font-size: 0.76rem; color: #9a9aa4; }
     .agent-steps .as-line b { color: #ececf1; font-weight: 650; margin-right: 6px; text-transform: capitalize; }
+    .work-progress { padding: 2px 0 8px 25px; }
+    .work-progress-track { height: 3px; background: #2a2a2e; border-radius: 2px; overflow: hidden; max-width: 220px; }
+    .work-progress-fill { height: 100%; width: 0; background: #ececf1; transition: width 0.28s ease; }
+    .work-progress-label { font-size: 0.72rem; color: #9a9aa4; margin-top: 5px; }
+    @media (max-width: 720px) {
+      .work-progress { padding-left: 0; }
+    }
     .provider-row, .routine-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 8px 0; background: #111116; }
     .provider-row h3, .routine-row h3 { font-size: 0.92rem; margin: 0 0 4px; }
     .provider-row p, .routine-row p { font-size: 0.78rem; color: #9a9aa4; margin: 0 0 8px; line-height: 1.45; }
@@ -3384,7 +3391,7 @@ window.previewHtmlArtifact = function(btn) {
 
     function showTyping() {
       const div = document.createElement("div"); div.className = "msg ai"; div.id = "typing";
-      div.innerHTML = '<div class="role">Daedalus</div><div class="typing-status" aria-live="polite"><div class="ts-line on">Thinking…</div></div><div class="agent-steps" id="agent-steps"></div><div class="typing"><span></span><span></span><span></span></div>';
+      div.innerHTML = '<div class="role">Daedalus</div><div class="typing-status" aria-live="polite"><div class="ts-line on">Thinking…</div></div><div class="work-progress" hidden><div class="work-progress-track"><div class="work-progress-fill"></div></div><div class="work-progress-label"></div></div><div class="agent-steps" id="agent-steps"></div><div class="typing"><span></span><span></span><span></span></div>';
       chatEl.appendChild(div); chatEl.scrollTop = chatEl.scrollHeight;
     }
     function renderAgentSteps(steps, status) {
@@ -3401,6 +3408,28 @@ window.previewHtmlArtifact = function(btn) {
         host.appendChild(line);
       });
       if (status) setStatus(status);
+    }
+    function renderTypingProgress(pct, steps) {
+      const box = document.getElementById("typing") || document.getElementById("stream-msg");
+      if (!box) return;
+      let bar = box.querySelector(".work-progress");
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.className = "work-progress";
+        bar.innerHTML = '<div class="work-progress-track"><div class="work-progress-fill"></div></div><div class="work-progress-label"></div>';
+        const hint = box.querySelector(".typing-status");
+        if (hint && hint.parentNode) hint.parentNode.insertBefore(bar, hint.nextSibling);
+        else box.appendChild(bar);
+      }
+      bar.hidden = false;
+      const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      const fill = bar.querySelector(".work-progress-fill");
+      const label = bar.querySelector(".work-progress-label");
+      if (fill) fill.style.width = n + "%";
+      const latest = (steps && steps.length) ? String((steps[steps.length - 1] && steps[steps.length - 1].text) || "").trim() : "";
+      if (label) label.textContent = (latest ? latest.replace(/…$/, "") + " · " : "") + n + "%";
+      const hintLine = box.querySelector(".ts-line.on");
+      if (hintLine && latest) hintLine.textContent = latest;
     }
     function hideTyping() { document.getElementById("typing")?.remove(); }
     function stripToolJsonClient(text) {
@@ -3952,6 +3981,9 @@ window.previewHtmlArtifact = function(btn) {
           if (d && d.partial) applyStreamPartial(d.partial);
           if (d && d.steps && d.steps.length) renderAgentSteps(d.steps, d.status);
           if (d && d.status) setStatus(d.status);
+          var pct = (d && typeof d.progress === "number") ? d.progress : 0;
+          if (!pct && d && d.steps && d.steps.length) pct = Math.min(90, 12 + d.steps.length * 14);
+          if (pct || (d && d.steps && d.steps.length)) renderTypingProgress(pct, (d && d.steps) || []);
         } catch (e) {}
       }, 220);
     }
@@ -4191,6 +4223,7 @@ window.previewHtmlArtifact = function(btn) {
       setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
+      startStatusPoll();
       try {
         const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
         let data = null;

@@ -429,6 +429,89 @@ def chat_partial_get(conv_id: int) -> str:
         return _CHAT_PARTIAL.get(int(conv_id), "")
 
 
+_CHAT_PROGRESS: Dict[int, int] = {}
+
+
+def chat_progress_set(conv_id: int, pct) -> None:
+    with _CHAT_STATUS_LOCK:
+        if pct is None:
+            _CHAT_PROGRESS.pop(int(conv_id), None)
+        else:
+            try:
+                n = int(pct)
+            except (TypeError, ValueError):
+                n = 0
+            _CHAT_PROGRESS[int(conv_id)] = max(0, min(100, n))
+
+
+def chat_progress_get(conv_id: int) -> int:
+    with _CHAT_STATUS_LOCK:
+        return int(_CHAT_PROGRESS.get(int(conv_id), 0) or 0)
+
+
+def chat_work_set(conv_id: int, kind: str, text: str, pct: int) -> None:
+    """Publish a live step and percent for /chat/status without changing the footer status words."""
+    run4.chat_steps_add(conv_id, kind, text)
+    chat_progress_set(conv_id, pct)
+
+
+def clear_chat_live(conv_id: int) -> None:
+    try:
+        STREAM_CONV.set(0)
+        chat_partial_set(conv_id, "")
+        chat_status_set(conv_id, "")
+        chat_progress_set(conv_id, None)
+        run4.chat_steps_clear(conv_id)
+    except Exception:
+        pass
+
+
+def _is_db_disconnect(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    blob = f"{name} {exc}".lower()
+    return name in {"OperationalError", "DisconnectionError", "InterfaceError", "PendingRollbackError"} or any(
+        s in blob for s in (
+            "ssl connection has been closed",
+            "server closed the connection",
+            "connection unexpectedly",
+            "connection already closed",
+            "ssl syscall",
+            "server closed the connection unexpectedly",
+        )
+    )
+
+
+def _safe_request_capabilities(db, user, conv):
+    try:
+        return run5.request_capabilities(db, user, conv) or {}
+    except Exception as e:
+        print(f"[upload] capabilities {type(e).__name__}: {_cap(e, 200)}", flush=True)
+        try:
+            db.rollback()
+            return run5.request_capabilities(db, user, conv) or {}
+        except Exception as e2:
+            print(f"[upload] capabilities retry {type(e2).__name__}: {_cap(e2, 200)}", flush=True)
+            return {
+                "plan": access_plan(user),
+                "search": True,
+                "github": False,
+                "gmail": False,
+                "calendar": False,
+                "drive": False,
+                "connected_apps": [],
+                "tools": {},
+                "tool_names": [],
+                "memory": False,
+                "sandbox": True,
+                "sandbox_daily": 0,
+                "deep_research": False,
+                "deep_research_on": False,
+                "deep_research_daily": 0,
+                "coding_providers": [],
+                "temporary": bool(getattr(conv, "temporary", False)),
+            }
+
+
 def friendly_client_error(text: str, fallback: str) -> str:
     """Short copy for the user. Technical detail stays in the log line the caller already printed."""
     raw = (text or "").strip()
@@ -14183,7 +14266,7 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
 @app.get("/chat/status")
 async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_user_conversation(db, user, conversation_id)
-    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id)}
+    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id), "progress": chat_progress_get(conversation_id)}
 
 
 @app.get("/sandbox/file/{token}")
@@ -16718,6 +16801,17 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
     attachments = _normalize_upload_files(file)
     try:
         conv = get_user_conversation(db, user, conversation_id)
+        try:
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        run4.chat_steps_clear(conv.id)
+        STREAM_CONV.set(conv.id)
+        chat_status_set(conv.id, THINKING_STATUS)
+        chat_work_set(conv.id, "files", "Reading your files…", 8)
         if not attachments:
             usage_refund(db, user, charged)
             return JSONResponse({"error": "Choose at least one file to upload."}, status_code=400)
@@ -16726,7 +16820,9 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
             return JSONResponse({"error": f"You can attach up to {MAX_UPLOAD_FILES} files at once."}, status_code=400)
 
         ingested: List[Dict[str, Any]] = []
-        for item in attachments:
+        for idx, item in enumerate(attachments):
+            label = item.filename or "file"
+            chat_work_set(conv.id, "files", f"Reading {label}…", 10 + int(28 * idx / max(len(attachments), 1)))
             content = await item.read(MAX_FILE_SIZE + 1)
             one = await ingest_uploaded_attachment(item, content, user_plan, model, caption)
             if one.get("client_error"):
@@ -16752,12 +16848,22 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
 
         stored_db_msg, code_payload, search_vectors, upload_empty, fname, content, extra_trace = assemble_upload_context(ingested, caption)
         trace_log.extend(extra_trace)
+        chat_work_set(conv.id, "analyze", "Analyzing your files…", 45)
 
-        db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
-        conv.updated_at = datetime.now(timezone.utc); db.commit()
+        try:
+            db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
+            conv.updated_at = datetime.now(timezone.utc); db.commit()
+        except Exception as store_err:
+            if not _is_db_disconnect(store_err):
+                raise
+            print(f"[upload] store retry {type(store_err).__name__}: {_cap(store_err, 160)}", flush=True)
+            db.rollback()
+            conv = get_user_conversation(db, user, conversation_id)
+            db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
+            conv.updated_at = datetime.now(timezone.utc); db.commit()
         version = served_version(user_plan, model)
         messages = build_messages_for_conversation(db, user, conv, "hard", version)
-        upload_caps = run5.request_capabilities(db, user, conv)
+        upload_caps = _safe_request_capabilities(db, user, conv)
         run5.apply_turn_context(messages, upload_caps)
 
         if search_vectors:
@@ -16785,6 +16891,12 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
             messages.append({"role": "system", "content": run5.honest_failure("upload")})
         if code_payload:
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
+        if any((item.get("ctx_body") or "").strip() for item in ingested):
+            messages.append({"role": "system", "content": (
+                "The user attached one or more files. The extracted contents are in the latest user message. "
+                "Use those contents to do what they asked. Never say you do not have access to an attached file, archive, or note."
+            )})
+        chat_work_set(conv.id, "write", "Writing a reply…", 70)
         if "LIVE SHARED SCREEN" in (stored_db_msg or ""):
             messages.append({"role": "system", "content": (
                 "The user is sharing their screen live. The notes describe what just happened "
@@ -16892,6 +17004,8 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
         log_user_facing_error("/upload", "server", normalize_model_slug(model))
         usage_refund(db, user, charged)
         return JSONResponse({"error": PDF_UPLOAD_ERRORS["server"] if looks_like_pdf(((attachments[0].filename if attachments else "") or ""), ((attachments[0].content_type if attachments else "") or ""), b"") else "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
+    finally:
+        clear_chat_live(conversation_id)
 
 
 # Audio stays on the authenticated server path; no provider credential reaches a client.

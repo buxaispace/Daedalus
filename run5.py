@@ -672,12 +672,28 @@ def request_capabilities(db, user, conv=None, deep_research: bool = False) -> Di
     plan = _MAIN.access_plan(user) if _MAIN and user else "free"
     temp = bool(conv and getattr(conv, "temporary", False))
     mcp_on = bool(_MAIN and user and _MAIN.mcp_allowed(user))
-    github_on = bool(user) and github_connected(db, user)
+    github_on = False
+    try:
+        github_on = bool(user) and github_connected(db, user)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        github_on = False
     apps: List[str] = []
     tools: Dict[str, List[str]] = {}
     if user:
         if mcp_on:
-            for row in db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id).all():
+            try:
+                mcp_rows = db.query(_MAIN.McpConnection).filter(_MAIN.McpConnection.user_id == user.id).all()
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                mcp_rows = []
+            for row in mcp_rows:
                 slug = row.slug
                 if slug and slug not in apps:
                     apps.append(slug)
