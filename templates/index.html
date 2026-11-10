@@ -996,7 +996,7 @@
           <div class="ld-card"><h3>Live data</h3><p>Crypto from public exchanges, stocks from Yahoo Finance, weather from Open-Meteo, launch news, and web search. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><h3>Server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus and Premium</span></div>
           <div class="ld-card"><h3>Live previews</h3><p>HTML answers get a Run Live Preview button that opens full-screen. Canvas simulations include zoom and pan. Three.js scenes load in the same frame. Python blocks can run in the browser.</p><span class="ld-tag">All plans</span></div>
-          <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files or a .zip (up to 20 MB each, 10 files at once). Vision describes images against fetched sources. Code files are reviewed in chat.</p><span class="ld-tag">Plus and Premium</span></div>
+          <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files, DLLs or a .zip (up to 1 GB / 1,000,000,000 bytes each, 10 files at once). Large files are chunked; archives, decompiles and the model still use smaller processing caps. Vision describes images against fetched sources.</p><span class="ld-tag">Plus and Premium</span></div>
         </div>
       </div>
     </section>
@@ -2361,6 +2361,15 @@ window.previewHtmlArtifact = function(btn) {
     function setToken(t) { localStorage.setItem("nebula_token", t); }
     function clearToken() { ["nebula_token","nebula_email","nebula_name","nebula_conv"].forEach(k => localStorage.removeItem(k)); }
     function authHeaders() { const t = getToken(); return t ? { Authorization: "Bearer " + t } : {}; }
+    const UPLOAD_MAX_FILE_BYTES = Number({{ max_file_bytes|default(1000000000) }}) || 1000000000;
+    const UPLOAD_CHUNK_BYTES = Number({{ upload_chunk_bytes|default(4194304) }}) || 4194304;
+    const UPLOAD_MAX_FILES = Number({{ max_upload_files|default(10) }}) || 10;
+    function formatUploadBytes(n) {
+      n = Number(n) || 0;
+      if (n >= 1000000000) return (n / 1000000000).toFixed(n % 1000000000 ? 2 : 0) + " GB";
+      if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 ? 1 : 0) + " MB";
+      return Math.max(n ? 1 : 0, Math.round(n / 1024)) + " KB";
+    }
     const TURNSTILE_SITE_KEY = {{ turnstile_site_key|default('', true)|tojson }};
     let turnstileWidget = null;
     function showError(msg) { authNote.style.display = "none"; authError.textContent = msg; authError.style.display = "block"; }
@@ -4036,13 +4045,23 @@ window.previewHtmlArtifact = function(btn) {
         return;
       }
       const next = selectedFiles.slice();
+      let batch = next.reduce(function(sum, f) { return sum + (f.size || 0); }, 0);
       for (let i = 0; i < fileList.length; i++) {
         const file = fileList[i];
         if (!file) continue;
-        if (next.length >= 10) break;
+        if (next.length >= UPLOAD_MAX_FILES) break;
+        if (file.size > UPLOAD_MAX_FILE_BYTES) {
+          addMessage("system", "Each file must be 1 GB (1,000,000,000 bytes) or smaller. \"" + file.name + "\" is " + formatUploadBytes(file.size) + ".");
+          continue;
+        }
+        if (batch + file.size > UPLOAD_MAX_FILE_BYTES) {
+          addMessage("system", "This batch would exceed 1 GB (1,000,000,000 bytes). Upload fewer files, or send this file on its own.");
+          continue;
+        }
         const key = file.name + ":" + file.size + ":" + file.lastModified;
         if (next.some(function(f) { return f.name + ":" + f.size + ":" + f.lastModified === key; })) continue;
         next.push(file);
+        batch += file.size;
       }
       selectedFiles = next;
       renderFilePreview();
@@ -4065,7 +4084,7 @@ window.previewHtmlArtifact = function(btn) {
           previewFileBadge.textContent = (file.name.split(".").pop() || "FILE").slice(0, 5).toUpperCase();
           previewFileBadge.style.display = "flex";
         }
-        previewMeta.textContent = file.name + " · " + Math.max(1, Math.round(file.size / 1024)) + " KB";
+        previewMeta.textContent = file.name + " · " + formatUploadBytes(file.size);
         return;
       }
       if (firstImg) { previewImg.style.display = "block"; previewImg.src = URL.createObjectURL(firstImg); }
@@ -4321,6 +4340,49 @@ window.previewHtmlArtifact = function(btn) {
       setGeneratingState(false); msgInput.focus();
     }
 
+    async function uploadFileChunked(file, convId, signal) {
+      const initHeaders = Object.assign({ "Content-Type": "application/json" }, authHeaders());
+      const initRes = await fetch("/upload/session", {
+        method: "POST",
+        headers: initHeaders,
+        body: JSON.stringify({ conversation_id: convId, filename: file.name, size: file.size, content_type: file.type || "" }),
+        signal: signal
+      });
+      const initData = await initRes.json().catch(function() { return null; });
+      if (!initRes.ok || !initData || !initData.token) {
+        const err = new Error((initData && initData.error) || "Could not start the upload.");
+        err.status = initRes.status;
+        throw err;
+      }
+      const token = initData.token;
+      const chunkSize = UPLOAD_CHUNK_BYTES;
+      try {
+        let offset = 0, index = 0;
+        while (offset < file.size) {
+          const end = Math.min(offset + chunkSize, file.size);
+          const blob = file.slice(offset, end);
+          const headers = Object.assign({ "Content-Type": "application/octet-stream" }, authHeaders());
+          const put = await fetch("/upload/session/" + encodeURIComponent(token) + "/chunk?index=" + index, {
+            method: "PUT",
+            headers: headers,
+            body: blob,
+            signal: signal
+          });
+          const putData = await put.json().catch(function() { return null; });
+          if (!put.ok) {
+            const err = new Error((putData && putData.error) || "A chunk was rejected.");
+            err.status = put.status;
+            throw err;
+          }
+          offset = end;
+          index += 1;
+        }
+        return token;
+      } catch (err) {
+        try { await fetch("/upload/session/" + encodeURIComponent(token), { method: "DELETE", headers: authHeaders() }); } catch (e) {}
+        throw err;
+      }
+    }
     async function sendUploadedFile(caption) {
       if (!canUploads) {
         openPlansWithUpsell("File and image uploads require Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
@@ -4329,6 +4391,12 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) await createConversation();
       if (!selectedFiles.length) return;
       const files = selectedFiles.slice();
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].size > UPLOAD_MAX_FILE_BYTES) {
+          addMessage("system", "Each file must be 1 GB (1,000,000,000 bytes) or smaller.");
+          return;
+        }
+      }
       const firstImg = files.find(function(f) { return f.type && f.type.startsWith("image/"); });
       const only = files.length === 1 ? files[0] : null;
       const shotUrl = firstImg ? URL.createObjectURL(firstImg) : "";
@@ -4344,19 +4412,33 @@ window.previewHtmlArtifact = function(btn) {
         }).join("\n") + (caption ? "\n" + caption : "");
       }
       addMessage("user", bubble, null, false, shotUrl);
-      const form = new FormData();
-      files.forEach(function(f) { form.append("file", f); });
-      form.append("conversation_id", currentConvId); form.append("model", chosenModel());
-      if (caption) form.append("caption", caption);
-      appendSpeechFields(form);
       clearPreview(); msgInput.value = ""; autoResize();
       if (msgInput.dataset) delete msgInput.dataset.spokenBase;
       setStatus("Thinking…"); showTyping();
       activeAbortCtrl = new AbortController();
       setGeneratingState(true);
       startStatusPoll();
+      const useChunks = files.some(function(f) { return f.size > UPLOAD_CHUNK_BYTES; });
       try {
-        const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
+        let res;
+        if (useChunks) {
+          setStatus("Uploading…");
+          const sessionIds = [];
+          for (let i = 0; i < files.length; i++) {
+            sessionIds.push(await uploadFileChunked(files[i], currentConvId, activeAbortCtrl.signal));
+          }
+          const headers = Object.assign({ "Content-Type": "application/json" }, authHeaders());
+          const payload = { conversation_id: currentConvId, model: chosenModel(), session_ids: sessionIds };
+          if (caption) payload.caption = caption;
+          res = await fetch("/upload/complete", { method: "POST", headers: headers, body: JSON.stringify(payload), signal: activeAbortCtrl.signal });
+        } else {
+          const form = new FormData();
+          files.forEach(function(f) { form.append("file", f); });
+          form.append("conversation_id", currentConvId); form.append("model", chosenModel());
+          if (caption) form.append("caption", caption);
+          appendSpeechFields(form);
+          res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
+        }
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
         finishStream(); refreshUsage();
@@ -4369,7 +4451,7 @@ window.previewHtmlArtifact = function(btn) {
         refreshConversations();
       } catch (err) {
         finishStream();
-        if (err.name !== "AbortError") addMessage("system", "The server couldn't read that file. Please try again.");
+        if (err.name !== "AbortError") addMessage("system", err && err.message ? String(err.message) : "The server couldn't read that file. Please try again.");
       }
       setGeneratingState(false); msgInput.focus();
     }

@@ -663,6 +663,32 @@ def extract_named_code_files(text: str, user_text: str = "") -> List[Tuple[str, 
     return files
 
 
+def register_binary_files(user_id: int, files: List[Tuple[str, bytes, str]]) -> List[Dict[str, str]]:
+    """Store raw bytes (DLL/zip/log) in the existing sandbox-file table. New tokens only; never overwrite another user."""
+    rows: List[Dict[str, str]] = []
+    for raw_name, blob, mime in files or []:
+        name = sanitize_download_name(raw_name)
+        if not name or name.endswith("/") or blob is None:
+            continue
+        data = blob if isinstance(blob, (bytes, bytearray)) else b""
+        if not data:
+            continue
+        if len(data) > 4_000_000:
+            data = bytes(data[:4_000_000])
+        token = secrets.token_urlsafe(12)
+        fname = name.split("/")[-1]
+        with _SANDBOX_FILES_LOCK:
+            _SANDBOX_FILES[token] = {
+                "bytes": bytes(data),
+                "mime": (mime or "application/octet-stream")[:120],
+                "user_id": int(user_id or 0),
+                "name": fname,
+                "created": time.time(),
+            }
+        rows.append({"name": fname, "url": "/sandbox/file/" + token, "mime": (mime or "application/octet-stream")[:120]})
+    return rows
+
+
 def register_download_files(user_id: int, files: List[Tuple[str, str]]) -> List[Dict[str, str]]:
     """Store text files and a zip in the existing sandbox-file table. Paths cannot escape."""
     import zipfile as _zipfile
@@ -711,10 +737,11 @@ def register_download_files(user_id: int, files: List[Tuple[str, str]]) -> List[
 def attach_download_links(text: str, files: List[Dict[str, str]]) -> str:
     if not files:
         return text or ""
-    if any("/sandbox/file/" in (text or "") for row in files):
+    missing = [row for row in files if row.get("url") and str(row.get("url")) not in (text or "")]
+    if not missing:
         return text or ""
     lines = ["Download:"]
-    for row in files:
+    for row in missing:
         lines.append(f"- [{row['name']}]({row['url']})")
     return (text or "").rstrip() + "\n\n" + "\n".join(lines) + "\n"
 
@@ -1332,7 +1359,14 @@ def _norm_project_path(path: str) -> str:
     return sanitize_download_name(path or "")
 
 
-def remember_project_files(user_id: int, conv_id: int, archive_name: str, files: List[Tuple[str, str]], inventory: str = "") -> str:
+def remember_project_files(
+    user_id: int,
+    conv_id: int,
+    archive_name: str,
+    files: List[Tuple[str, str]],
+    inventory: str = "",
+    binaries: Optional[List[Tuple[str, bytes]]] = None,
+) -> str:
     """Keep uploaded source texts for this chat so a later turn can re-read them. In-memory, user-scoped, TTL."""
     key = (int(user_id or 0), int(conv_id or 0))
     if key[0] <= 0 or key[1] <= 0:
@@ -1340,8 +1374,9 @@ def remember_project_files(user_id: int, conv_id: int, archive_name: str, files:
     arch = sanitize_download_name(archive_name or "") or "upload"
     with _CONV_PROJECTS_LOCK:
         _expire_conv_projects()
-        store = _CONV_PROJECTS.get(key) or {"files": {}, "inventory": "", "digest": "", "updated": time.time()}
+        store = _CONV_PROJECTS.get(key) or {"files": {}, "binaries": {}, "inventory": "", "digest": "", "updated": time.time()}
         kept = {p: row for p, row in (store.get("files") or {}).items() if row.get("archive") != arch}
+        kept_bin = {p: row for p, row in (store.get("binaries") or {}).items() if row.get("archive") != arch}
         for raw_path, text in files or []:
             path = _norm_project_path(raw_path)
             if not path:
@@ -1354,11 +1389,46 @@ def remember_project_files(user_id: int, conv_id: int, archive_name: str, files:
                 "archive": arch,
                 "digest": hashlib.sha256(data.encode("utf-8", errors="replace")).hexdigest()[:16],
             }
+        if binaries:
+            import dll_inspect as _dll_inspect
+            cap = min(_CONV_PROJECT_TEXT_CAP, int(getattr(_dll_inspect, "DLL_INSPECT_MAX_BYTES", 2 * 1024 * 1024)))
+            for raw_path, blob in binaries:
+                path = _norm_project_path(raw_path)
+                if not path or not blob:
+                    continue
+                data = bytes(blob)
+                if len(data) > cap:
+                    continue
+                kept_bin[path] = {
+                    "bytes": data,
+                    "archive": arch,
+                    "digest": hashlib.sha256(data).hexdigest()[:16],
+                }
         blob = "\n".join(p + "\n" + (kept[p].get("text") or "") for p in sorted(kept))
         digest = hashlib.sha256(blob.encode("utf-8", errors="replace")).hexdigest()[:24]
-        store = {"files": kept, "inventory": (inventory or store.get("inventory") or "")[:8000], "digest": digest, "updated": time.time(), "archive": arch}
+        store = {
+            "files": kept,
+            "binaries": kept_bin,
+            "inventory": (inventory or store.get("inventory") or "")[:8000],
+            "digest": digest,
+            "updated": time.time(),
+            "archive": arch,
+        }
         _CONV_PROJECTS[key] = store
         return digest
+
+
+def lookup_project_binaries(user_id: int, conv_id: int) -> Dict[str, bytes]:
+    key = (int(user_id or 0), int(conv_id or 0))
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        store = _CONV_PROJECTS.get(key) or {}
+        out: Dict[str, bytes] = {}
+        for path, row in (store.get("binaries") or {}).items():
+            blob = row.get("bytes") if isinstance(row, dict) else None
+            if blob:
+                out[path] = blob
+        return out
 
 
 def project_digest(user_id: int, conv_id: int) -> str:

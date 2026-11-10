@@ -56,6 +56,11 @@ def looks_like_pe(data: bytes) -> bool:
     return 0 < le < len(data) - 4 and data[le:le + 4] == b"PE\x00\x00"
 
 
+def is_managed_assembly(data: bytes) -> bool:
+    """True when the bytes are a PE with a CLR directory. Does not load or run the image."""
+    return looks_like_pe(data) and bool(_clr_directory_rva(data))
+
+
 def inspect_uploaded_dll(content: bytes, filename: str = "upload.dll", hint: str = "", deadline: Optional[float] = None) -> Dict[str, Any]:
     """Return a report dict: text, kind, partial, stored (path, text) list."""
     path = (filename or "upload.dll").replace("\\", "/")

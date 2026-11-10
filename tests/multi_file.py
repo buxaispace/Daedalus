@@ -149,7 +149,7 @@ check("upload cap", "MAX_UPLOAD_FILES = 10" in MAIN)
 check("helpers present", "def assemble_upload_context(" in MAIN and "async def ingest_uploaded_attachment(" in MAIN)
 check("transcribe still one file", "max_files=1" in MAIN)
 check("stem allows multi file", "more than one file" in MAIN and "```python src/app.py" in MAIN)
-upload = MAIN[MAIN.index('@app.post("/upload")'):MAIN.index("# Audio stays on the authenticated server path")]
+upload = MAIN[MAIN.index("async def finish_ingested_upload_turn"):MAIN.index("# Audio stays on the authenticated server path")]
 check("speech early return only for one file", "if len(ingested) == 1 and ingested[0].get(\"speech\")" in upload)
 check("no leftover single file.read", "await file.read" not in upload)
 
