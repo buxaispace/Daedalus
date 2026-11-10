@@ -120,6 +120,14 @@ def main_check():
     plan = run5.github_read_plan("list files in buxaispace/Daedalus")
     check("deterministic files fallback", plan and plan[0]["name"] == "github_list_files" and plan[0]["arguments"]["owner"] == "buxaispace", str(plan))
     check("write intent is not a read fallback", run5.github_write_intent("open a github issue on ada/demo") and not run5.github_write_intent("list files in ada/demo"))
+    check("downloadable files are not a github write", not run5.github_write_intent(
+        "Create two downloadable files: main.py importing greet from helpers.py, and helpers.py returning 'Hello, Northglass!'. Also provide a zip containing both."
+    ))
+    check("downloadable files are detected", run5.wants_downloadable_files(
+        "Create two downloadable files: main.py and helpers.py. Also provide a zip containing both."
+    ))
+    two = "```python main.py\nprint(1)\n```\n```python helpers.py\nprint(2)\n```"
+    check("adjacent named fences are not stripped as empty json", "helpers.py" in run5.strip_tool_json(two) and run5.strip_tool_json(two).count("```") == 4, run5.strip_tool_json(two))
 
     py = run5.run_python_sandbox("print(2+2)\nopen('out.txt','w').write('x')\nprint('wrote')")
     check("python sandbox prints", py.get("ok") is True and "4" in (py.get("stdout") or "") and "wrote" in (py.get("stdout") or ""), str(py))

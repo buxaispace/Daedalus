@@ -449,6 +449,22 @@ def chat_progress_get(conv_id: int) -> int:
         return int(_CHAT_PROGRESS.get(int(conv_id), 0) or 0)
 
 
+_CHAT_ROUTE: Dict[int, Dict[str, str]] = {}
+
+
+def chat_route_set(conv_id: int, requested: Optional[str], brand: str) -> None:
+    """Remember the selected public model for this turn so stream status matches the final badge."""
+    slug = normalize_model_slug(requested) or ""
+    with _CHAT_STATUS_LOCK:
+        _CHAT_ROUTE[int(conv_id)] = {"model": brand or "", "model_requested": slug}
+
+
+def chat_route_get(conv_id: int) -> Dict[str, str]:
+    with _CHAT_STATUS_LOCK:
+        row = _CHAT_ROUTE.get(int(conv_id)) or {}
+        return {"model": str(row.get("model") or ""), "model_requested": str(row.get("model_requested") or "")}
+
+
 def chat_work_set(conv_id: int, kind: str, text: str, pct: int) -> None:
     """Publish a live step and percent for /chat/status without changing the footer status words."""
     run4.chat_steps_add(conv_id, kind, text)
@@ -461,6 +477,8 @@ def clear_chat_live(conv_id: int) -> None:
         chat_partial_set(conv_id, "")
         chat_status_set(conv_id, "")
         chat_progress_set(conv_id, None)
+        with _CHAT_STATUS_LOCK:
+            _CHAT_ROUTE.pop(int(conv_id), None)
         run4.chat_steps_clear(conv_id)
     except Exception:
         pass
@@ -5313,8 +5331,45 @@ def _latex_line_filter(seg: str) -> str:
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", out)
 
 
+_SCAFFOLD_SECTION = re.compile(
+    r"(?ims)^[ \t]*#{1,6}[ \t]*\**[ \t]*(?:Requirements(?: checklist)?|Independent Re-?solution|"
+    r"Verification via Python Tests|Self[- ]Check|Verifier Notes)[ \t]*:?[ \t]*\**[ \t]*\n"
+    r"(?:(?!^[ \t]*#{1,6}[ \t]).*\n)*"
+)
+_SCAFFOLD_LINE = re.compile(
+    r"(?im)^[ \t]*(?:The draft answer correctly covers[^\n]*|No additional constraints on format[^\n]*|"
+    r"Writing and checking the code[^\n]*|VERDICT:\s*(?:OK|WRONG)[^\n]*)\n?"
+)
+_SCAFFOLD_MARK = re.compile(
+    r"Independent Re-?solution|Verification via Python Tests|The draft answer correctly covers|VERDICT:\s*(?:OK|WRONG)",
+    re.I,
+)
+
+
+def strip_internal_scaffold(text: str) -> str:
+    """Drop 1.2 verifier/checklist sections if they leaked into the user-visible draft."""
+    if not text:
+        return ""
+    leaked = bool(_SCAFFOLD_MARK.search(text))
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    out = []
+    for part in parts:
+        if part.startswith("```"):
+            out.append(part)
+            continue
+        seg = _SCAFFOLD_SECTION.sub("\n", part) if leaked else re.sub(
+            r"(?ims)^[ \t]*#{1,6}[ \t]*\**[ \t]*(?:Independent Re-?solution|Verification via Python Tests)[ \t]*:?[ \t]*\**[ \t]*\n(?:(?!^[ \t]*#{1,6}[ \t]).*\n)*",
+            "\n",
+            part,
+        )
+        seg = _SCAFFOLD_LINE.sub("", seg)
+        out.append(seg)
+    return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
+
+
 def strip_reasoning_leak(text: str) -> str:
     """Fallback models sometimes ship their scratch work; keep only the final answer section and drop self-check blocks."""
+    text = strip_internal_scaffold(text)
     m = None
     for m in re.finditer(r"^\s*\**(?:Final Answer(?: Formulation)?|Final Response|Final Output)\s*:?\**\s*:?\s*$", text, flags=re.IGNORECASE | re.MULTILINE):
         pass
@@ -5402,7 +5457,10 @@ def strip_unverified_links(text: str, allowed_urls: List[str]) -> str:
         "github.com", "stackoverflow.com", "stackexchange.com", "doi.org",
         "nasa.gov", "spacex.com", "rockstargames.com", "nobelprize.org", "britannica.com", "nih.gov", "who.int",
         "nature.com", "science.org", "royalsocietypublishing.org", "cern.ch", "esa.int", "noaa.gov", "nist.gov",
-        "binance.com", "news.ycombinator.com", "learn.microsoft.com", "huggingface.co"
+        "binance.com", "news.ycombinator.com", "learn.microsoft.com", "huggingface.co",
+        "python.org", "docs.python.org", "developer.mozilla.org", "mdn.io", "readthedocs.io",
+        "cppreference.com", "go.dev", "rust-lang.org", "nodejs.org", "pypi.org", "w3.org",
+        "rfc-editor.org", "postgresql.org", "docs.oracle.com", "numpy.org", "pandas.pydata.org",
     }
 
     def is_url_permitted(u_str: str) -> bool:
@@ -5907,7 +5965,7 @@ def strip_tex_leaks(text: str) -> str:
 
 def sanitize_response(text: str, allow_identity_intro: bool = False, streaming: bool = False) -> str:
     if streaming:
-        return run5.strip_tool_json(text or "", streaming=True)
+        return strip_internal_scaffold(run5.strip_tool_json(text or "", streaming=True))
     text = run5.strip_tool_json(text or "")
     text = drop_leak_paragraphs(strip_planning_paragraphs(strip_thinking_and_tool_tags(text or "")))
     text = repair_html_code_blocks(fence_bare_html(text or ""))
@@ -8851,7 +8909,7 @@ def user_public(user: User, db: Optional[Session] = None) -> dict:
         "stripe_enabled": stripe_enabled(),
         "default_model": default_model_for_plan(plan),
         "models": list(PUBLIC_MODEL_SLUGS),
-        "allowed_models": list(allowed_models_for_plan(plan)),
+        "allowed_models": [s for s in allowed_models_for_plan(plan) if s != "daedalus-speech"],
         "model_required_plan": MODEL_REQUIRED_PLAN,
         "can_switch_models": plan in ("plus", "premium", "dev", "pilot", "commander"),
         "dev_enabled": run4.coding_allowed(user),
@@ -11267,6 +11325,12 @@ def mcp_select_tools(user_text: str, conns: List[McpConnection]) -> List[Dict[st
         if (conn.slug == "gmail" or (conn.name or "").lower() == "gmail") and mcp_gmail_would_send(t.get("name", ""), {}):
             continue
         picked.append(_mcp_pick_tool(conn, t))
+    if run5.wants_downloadable_files(user_text) and not github_question(user_text):
+        picked = [p for p in picked if (p.get("slug") or "") != "github" and not str(p.get("tool") or "").startswith("github_")]
+    if not github_write_question(user_text):
+        picked = [p for p in picked if not (
+            p.get("destructive") and ((p.get("slug") or "") == "github" or str(p.get("tool") or "").startswith("github_"))
+        )]
     if github_question(user_text) and not github_write_question(user_text):
         picked = [p for p in picked if not p.get("destructive")]
     wanted = github_read_tools_for(user_text) if github_question(user_text) else []
@@ -11332,6 +11396,14 @@ def mcp_llm_step(model: str, messages: List[dict], tools: List[dict]) -> Dict[st
 async def mcp_run_tool_loop(db: Session, user: "User", state: Dict[str, Any], trace_log: List[str]) -> Dict[str, Any]:
     """Runs up to MCP_MAX_TOOL_ROUNDS tool rounds. Returns {'done': True, 'results': [...]} or
     {'done': False, 'pending': {...}} when a destructive call needs the user's confirmation."""
+    saved_stream = STREAM_CONV.set(0)
+    try:
+        return await _mcp_run_tool_loop_body(db, user, state, trace_log)
+    finally:
+        STREAM_CONV.reset(saved_stream)
+
+
+async def _mcp_run_tool_loop_body(db: Session, user: "User", state: Dict[str, Any], trace_log: List[str]) -> Dict[str, Any]:
     picked = {p["fname"]: p for p in state["picked"]}
     specs = [p["spec"] for p in state["picked"]]
     convo = state["convo"]
@@ -11798,11 +11870,11 @@ def github_question(text: str) -> bool:
 
 
 def github_write_question(text: str) -> bool:
-    t = (text or "").lower()
-    return bool(re.search(
-        r"\b(?:create|open|commit|push|merge|comment on|leave a comment|new (?:repo|repository|issue|pr|pull)|update (?:the )?file|edit (?:the )?file|delete)\b",
-        t,
-    ))
+    """True when the user asked to change GitHub state, not when they asked for local files."""
+    t = text or ""
+    if run5.wants_downloadable_files(t) and not re.search(r"\b(?:github|repos?|repositor(?:y|ies))\b", t, re.I):
+        return False
+    return run5.github_write_intent(t)
 
 
 def github_read_tools_for(text: str) -> List[str]:
@@ -14288,7 +14360,15 @@ async def begin_computer_use_turn(db: Session, user: "User", conv: "Conversation
 @app.get("/chat/status")
 async def chat_live_status(conversation_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     get_user_conversation(db, user, conversation_id)
-    return {"status": chat_status_get(conversation_id), "partial": chat_partial_get(conversation_id), "steps": run4.chat_steps_get(conversation_id), "progress": chat_progress_get(conversation_id)}
+    route = chat_route_get(conversation_id)
+    return {
+        "status": chat_status_get(conversation_id),
+        "partial": chat_partial_get(conversation_id),
+        "steps": run4.chat_steps_get(conversation_id),
+        "progress": chat_progress_get(conversation_id),
+        "model": route.get("model") or "",
+        "model_requested": route.get("model_requested") or "",
+    }
 
 
 @app.get("/sandbox/file/{token}")
@@ -14296,7 +14376,15 @@ async def sandbox_file(token: str, user: User = Depends(get_current_user)):
     row = run5.get_sandbox_file(token, user.id)
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
-    return Response(content=row["bytes"], media_type=row.get("mime") or "application/octet-stream", headers={"Cache-Control": "private, max-age=600"})
+    fname = re.sub(r'[^A-Za-z0-9._-]', "_", str(row.get("name") or "download"))[:180] or "download"
+    return Response(
+        content=row["bytes"],
+        media_type=row.get("mime") or "application/octet-stream",
+        headers={
+            "Cache-Control": "private, max-age=600",
+            "Content-Disposition": f'attachment; filename="{fname}"',
+        },
+    )
 
 
 SPEECH_MAX_TOKENS = 640
@@ -14982,17 +15070,21 @@ def parse_speech_output(raw: str, user_text: str = "") -> Tuple[str, List[dict]]
 
 
 def describe_image_for_speech(data_url: str) -> str:
-    raw = call_llm_with_failover(
-        VISION_MODEL,
-        [{"role": "user", "content": [
-            {"type": "text", "text": SPEECH_VISION_PROMPT},
-            {"type": "image_url", "image_url": {"url": data_url}},
-        ]}],
-        0.1,
-        SPEECH_VISION_MAX_TOKENS,
-        True,
-    ) or ""
-    return format_speech_reply(raw)
+    saved_stream = STREAM_CONV.set(0)
+    try:
+        raw = call_llm_with_failover(
+            VISION_MODEL,
+            [{"role": "user", "content": [
+                {"type": "text", "text": SPEECH_VISION_PROMPT},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ]}],
+            0.1,
+            SPEECH_VISION_MAX_TOKENS,
+            True,
+        ) or ""
+        return format_speech_reply(raw)
+    finally:
+        STREAM_CONV.reset(saved_stream)
 
 
 def speech_video_frame_urls(data: bytes, mime: str) -> List[str]:
@@ -15077,29 +15169,33 @@ def inspect_media_for_speech(user_text: str, image_data_url: Optional[str], vide
 
 def call_speech_text_model(messages: List[dict]) -> str:
     """Free OpenRouter speaker with reasoning off. Groq 120B is only a last resort for availability."""
-    for model_id in (SPEECH_TEXT_MODEL, SPEECH_TEXT_MODEL_FALLBACK):
-        model_id = (model_id or "").strip()
-        if not model_id:
-            continue
-        try:
-            raw = call_openrouter(messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, None, model=model_id, exclude_reasoning=True) or ""
-        except Exception as e:
-            print(f"[speech] text {model_id} {type(e).__name__}: {_cap(e, 160)}", flush=True)
-            raw = ""
-        if (raw or "").strip():
-            return raw
-    saved_tier = STRICT_TIER.set("1.1")
-    saved_or = USE_OPENROUTER.set(False)
-    saved_hold = HOLD_PRIMARY.set(True)
+    saved_stream = STREAM_CONV.set(0)
     try:
+        for model_id in (SPEECH_TEXT_MODEL, SPEECH_TEXT_MODEL_FALLBACK):
+            model_id = (model_id or "").strip()
+            if not model_id:
+                continue
+            try:
+                raw = call_openrouter(messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, None, model=model_id, exclude_reasoning=True) or ""
+            except Exception as e:
+                print(f"[speech] text {model_id} {type(e).__name__}: {_cap(e, 160)}", flush=True)
+                raw = ""
+            if (raw or "").strip():
+                return raw
+        saved_tier = STRICT_TIER.set("1.1")
+        saved_or = USE_OPENROUTER.set(False)
+        saved_hold = HOLD_PRIMARY.set(True)
         try:
-            return call_llm_with_failover(MODEL_PAID, messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, False, "low") or ""
-        except DaedalusBusy:
-            return ""
+            try:
+                return call_llm_with_failover(MODEL_PAID, messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, False, "low") or ""
+            except DaedalusBusy:
+                return ""
+        finally:
+            STRICT_TIER.reset(saved_tier)
+            USE_OPENROUTER.reset(saved_or)
+            HOLD_PRIMARY.reset(saved_hold)
     finally:
-        STRICT_TIER.reset(saved_tier)
-        USE_OPENROUTER.reset(saved_or)
-        HOLD_PRIMARY.reset(saved_hold)
+        STREAM_CONV.reset(saved_stream)
 
 
 def normalize_speech_voice(raw: Optional[str] = None) -> str:
@@ -15283,6 +15379,7 @@ async def finish_speech_turn(
         STREAM_CONV.reset(saved_stream)
     spoken, actions = parse_speech_output(raw or "", user_text or "")
     final = format_speech_reply(spoken) or SPEECH_BUSY_REPLY
+    chat_route_set(conv.id, "daedalus-speech", "Daedalus Speech")
     audio = ""
     if final and final != SPEECH_BUSY_REPLY:
         try:
@@ -15359,6 +15456,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
     trace_log: List[str] = []
     allowed_urls: List[str] = extract_urls(message)
     STREAM_CONV.set(conversation_id)
+    chat_route_set(conversation_id, model, served_brand(served_version(access_plan(user), model)))
     run4.chat_steps_clear(conversation_id)
     run4.chat_steps_add(conversation_id, "think", "Thinking…")
     chat_status_set(conversation_id, "Thinking…")
@@ -15441,7 +15539,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             conv.chat_memory = (((conv.chat_memory or "") + " | " + c_note).strip(" |"))[:4000]; db.commit()
 
         user_plan = access_plan(user)
-        if served_version(user_plan, model) == "speech":
+        if is_speech_slug(model):
             return await finish_speech_turn(db, user, conv, user_text, None, charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
         desktop_flag = _form_flag(desktop_app)
         if mcp_resume is None and not _AGENT_BLOCK.search(user_text) and decide_computer_use(user_text, _prior_computer_use(db, conv.id)):
@@ -15487,6 +15585,13 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 "error": "Deep research is included with Plus, Premium, and Dev.",
                 "deep_research_locked": True,
             }, status_code=403)
+        if run5.wants_downloadable_files(user_text):
+            messages.append({"role": "system", "content": (
+                "The user asked for downloadable files in this chat, not a GitHub repository. "
+                "Write each requested file in its own named fence, for example ```python main.py ... ```. "
+                "Do not call github_create_repo, github_commit_file, or any GitHub write tool unless they "
+                "explicitly asked to create or change a GitHub repository."
+            )})
         if mcp_resume is None and run5.coding_launch_intent(user_text) and run4.coding_allowed(user):
             spec = run5.resolve_chat_coding_launch(db, user, user_text)
             if spec.get("ok"):
@@ -15991,7 +16096,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             deep_kind = None
         if deep_kind:
             t_deep = time.monotonic()
-            raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
+            saved_stream = STREAM_CONV.set(0)
+            try:
+                raw, deep_info = await asyncio.to_thread(deep_verify_and_repair, user_text, raw, temperature, max_out, trace_log, deep_kind, deep_sources or (live_telemetry or ""), sandbox_math or "")
+            finally:
+                STREAM_CONV.reset(saved_stream)
             stage_times["deep"] = round(time.monotonic() - t_deep, 2)
             print(f"[deep] conv={conv.id} engine={deep_kind} verdict={deep_info['verdict']} program={deep_info['program']} repaired={deep_info['repaired']}", flush=True)
         if cached is None:
@@ -16041,7 +16150,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 if healed_draft is not raw and healed_draft != raw:
                     raw = healed_draft
                     trace_log.append("Auto-Heal Compiler Pass")
-            if stem_mode:
+            if stem_mode and wants_run:
                 has_reply_code = bool(re.search(r"```(?:python|py|python3)\b", raw, flags=re.IGNORECASE))
                 chat_status_set(conv.id, THINKING_STATUS)
                 test_run = user_code_run if (user_code_run is not None and not has_reply_code) else await asyncio.to_thread(execute_python_tests_in_sandbox, raw, user_text)
@@ -16129,7 +16238,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             raise RuntimeError("Empty model reply")
         if "Server execution check" not in raw:
             raw = re.sub(r"^[^\n]*\b(?:measured|actual|real) (?:runtime|run ?time|time|elapsed)\b[^\n]*\d[^\n]*\n?", "", raw, flags=re.IGNORECASE | re.MULTILINE)
-        if stem_mode and not server_ran and not verified_math_pill(sandbox_math) and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
+        if wants_run and stem_mode and not server_ran and not verified_math_pill(sandbox_math) and re.search(r"```(?:python|py)\b", raw, flags=re.IGNORECASE) and "Server execution check" not in raw:
             raw = strip_model_claimed_outputs(raw, False)
         if resource_q or re.search(r"\b(?:pip3? install|npm (?:install|i))\b", raw):
             try:
@@ -16175,6 +16284,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             log_user_facing_error("/chat", "empty_reply", normalize_model_slug(model) or version)
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
         final = normalize_coordinate_hemispheres(strip_empty_links(final))
+        packed = run5.extract_named_code_files(final, user_text) or run5.extract_named_code_files(raw, user_text)
+        if packed and (run5.wants_downloadable_files(user_text) or len(packed) >= 2):
+            stored_files = run5.register_download_files(user.id, packed)
+            final = run5.attach_download_links(final, stored_files)
         res_set = set(locals().get("res_urls") or [])
         used = count_rendered_sources(final, [u for u in allowed_urls if u not in res_set])
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
@@ -16699,7 +16812,7 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         mime = ctype if ctype.startswith("video/") else "video/mp4"
         video_url = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
         live_share = fname.lower() in {"screen.webm", "live-view.webm", "screen.mp4"}
-        if served_version(user_plan, model) == "speech":
+        if is_speech_slug(model):
             result["visible_label"] = f"[Video] {fname}"
             result["speech"] = {"kind": "video", "data_url": video_url}
             return result
@@ -16733,7 +16846,7 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
             result["client_error"] = "That image couldn't be read. Try a different file."
             return result
 
-        if served_version(user_plan, model) == "speech":
+        if is_speech_slug(model):
             result["visible_label"] = f"[Image] {fname}"
             result["speech"] = {
                 "kind": "image",
@@ -16835,6 +16948,7 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
                 pass
         run4.chat_steps_clear(conv.id)
         STREAM_CONV.set(conv.id)
+        chat_route_set(conv.id, model, served_brand(served_version(user_plan, model)))
         chat_status_set(conv.id, THINKING_STATUS)
         chat_work_set(conv.id, "files", "Reading your files…", 8)
         if not attachments:
@@ -16856,7 +16970,7 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
                 return JSONResponse({"error": one["client_error"]}, status_code=400)
             ingested.append(one)
 
-        if len(ingested) == 1 and ingested[0].get("speech"):
+        if len(ingested) == 1 and ingested[0].get("speech") and is_speech_slug(model):
             speech = ingested[0]["speech"]
             visible_bubble = _upload_visible_bubble(ingested[0], caption)
             if speech.get("kind") == "video":

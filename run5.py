@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
 import json
 import os
 import re
@@ -178,11 +179,21 @@ _GITHUB_TOPIC = re.compile(
     re.I,
 )
 _GITHUB_WRITE = re.compile(
-    r"\b(?:create|open|commit|push|comment on|file an?|new)\b.{0,40}\b(?:repo|repository|issue|pull request|\bpr\b|file)\b",
+    r"\b(?:create|open|make|new)\b.{0,40}\b(?:github\s+)?(?:repos?|repositor(?:y|ies)|issues?|pull requests?|\bprs?\b)\b"
+    r"|\b(?:commit|push|merge)\b"
+    r"|\b(?:comment on|leave a comment|file an? issue)\b"
+    r"|\b(?:update|edit) (?:the )?file\b.{0,40}\b(?:github|repos?|repositor)",
+    re.I,
+)
+_DOWNLOAD_FILES = re.compile(
+    r"\b(?:downloadable files?|provide a zip|zip containing|files? (?:i can |to )?download|"
+    r"download(?:able)? (?:the )?(?:files?|zip)|create (?:two |three |\d+ )?downloadable)\b",
     re.I,
 )
 _CODE_INTENT = re.compile(
-    r"\b(?:run (?:this |the )?(?:code|script|program)|execute|python|javascript|\bjs\b|plot|chart|matplotlib|numpy|sandbox)\b",
+    r"\b(?:run (?:this |the |it |that )?(?:code|script|program|suite|tests?)|actually run|"
+    r"execute (?:it|this|the code)|show (?:me )?the (?:real|actual) (?:printed )?output|"
+    r"plot|chart|matplotlib|numpy|sandbox)\b",
     re.I,
 )
 _REPO_ANALYSIS = re.compile(
@@ -558,7 +569,7 @@ def strip_tool_json(text: str, streaming: bool = False) -> str:
     else:
         remainder = _INTERNAL_LINE.sub("", remainder)
     remainder = re.sub(r"\n{3,}", "\n\n", remainder or "").strip()
-    remainder = re.sub(r"```(?:json|jsonc)?\s*\n\s*```", "", remainder, flags=re.I).strip()
+    remainder = re.sub(r"```(?:json|jsonc)?[ \t]*\n[ \t]*```(?!\w)", "", remainder, flags=re.I).strip()
     return remainder
 
 
@@ -574,6 +585,137 @@ def github_topic(text: str) -> bool:
 
 def github_write_intent(text: str) -> bool:
     return bool(_GITHUB_WRITE.search(text or ""))
+
+
+def wants_downloadable_files(text: str) -> bool:
+    """Local named files / a zip in this chat, not a GitHub repository."""
+    t = text or ""
+    if not _DOWNLOAD_FILES.search(t) and not (
+        re.search(r"\b(?:create|write|make)\b.{0,48}\bfiles?\b", t, re.I) and re.search(r"\b(?:zip|download)\b", t, re.I)
+    ):
+        return False
+    if re.search(r"\b(?:create|open|new)\b.{0,40}\b(?:github\s+)?(?:repos?|repositor(?:y|ies))\b", t, re.I):
+        return False
+    return True
+
+
+def sanitize_download_name(name: str) -> str:
+    n = str(name or "").replace("\\", "/").lstrip("/")
+    parts = [p for p in n.split("/") if p and p not in (".", "..")]
+    n = "/".join(parts)
+    n = re.sub(r'[<>:"|?*\x00-\x1f]', "_", n)
+    return (n or "file.txt")[:180]
+
+
+def parse_fence_filename(header: str, body: str = "") -> str:
+    raw = (header or "").strip()
+    colon = re.match(r"^([A-Za-z0-9+#]+)\s*:\s*(\S+\.\S+)$", raw)
+    if colon:
+        return sanitize_download_name(colon.group(2))
+    titled = re.search(r"(?:title|file|filename|name)\s*=\s*[\"']?([^\s\"']+)", raw, re.I)
+    if titled:
+        return sanitize_download_name(titled.group(1))
+    for tok in raw.split():
+        t = tok.strip("\"'").lstrip(":=")
+        if re.search(r"\.[A-Za-z0-9]+$", t) and not t.lower().startswith("http"):
+            return sanitize_download_name(t)
+    first = (body or "").lstrip().split("\n", 1)[0].strip()
+    commented = re.match(r"^(?:#|//|--)\s*([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)\s*$", first)
+    if commented:
+        return sanitize_download_name(commented.group(1))
+    return ""
+
+
+def requested_download_names(text: str) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for name in re.findall(r"\b([A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|html|css|txt|json|md|rs|go|java))\b", text or ""):
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(sanitize_download_name(name))
+    return out
+
+
+def extract_named_code_files(text: str, user_text: str = "") -> List[Tuple[str, str]]:
+    """Named fences become downloadable files. Unnamed fences map onto names the user asked for."""
+    asked = requested_download_names(user_text)
+    files: List[Tuple[str, str]] = []
+    used = set()
+    unnamed = 0
+    for header, body in re.findall(r"```([^\n`]*)\n([\s\S]*?)```", text or ""):
+        name = parse_fence_filename(header, body)
+        if not name and unnamed < len(asked):
+            name = asked[unnamed]
+            unnamed += 1
+        if not name:
+            lang = (header or "").strip().split()[0].lower() if (header or "").strip() else ""
+            ext = {"python": "py", "py": "py", "javascript": "js", "js": "js"}.get(lang, "txt")
+            unnamed += 1
+            name = f"file{unnamed}.{ext}"
+        key = name.lower()
+        if key in used:
+            continue
+        used.add(key)
+        files.append((name, (body or "").replace("\r\n", "\n")))
+    return files
+
+
+def register_download_files(user_id: int, files: List[Tuple[str, str]]) -> List[Dict[str, str]]:
+    """Store text files and a zip in the existing sandbox-file table. Paths cannot escape."""
+    import zipfile as _zipfile
+
+    rows: List[Dict[str, str]] = []
+    packed: List[Tuple[str, bytes]] = []
+    for raw_name, text in files or []:
+        name = sanitize_download_name(raw_name)
+        if not name or name.endswith("/"):
+            continue
+        data = (text or "").encode("utf-8")
+        if len(data) > 400_000:
+            data = data[:400_000]
+        packed.append((name, data))
+        token = secrets.token_urlsafe(12)
+        with _SANDBOX_FILES_LOCK:
+            _SANDBOX_FILES[token] = {
+                "bytes": data,
+                "mime": "text/plain; charset=utf-8",
+                "user_id": int(user_id or 0),
+                "name": name.split("/")[-1],
+                "created": time.time(),
+            }
+        rows.append({"name": name, "url": "/sandbox/file/" + token, "mime": "text/plain"})
+    if len(packed) >= 2:
+        buf = io.BytesIO()
+        with _zipfile.ZipFile(buf, "w", compression=_zipfile.ZIP_STORED) as zf:
+            for name, data in packed:
+                info = _zipfile.ZipInfo(name)
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, data)
+        zbytes = buf.getvalue()
+        token = secrets.token_urlsafe(12)
+        with _SANDBOX_FILES_LOCK:
+            _SANDBOX_FILES[token] = {
+                "bytes": zbytes,
+                "mime": "application/zip",
+                "user_id": int(user_id or 0),
+                "name": "daedalus_files.zip",
+                "created": time.time(),
+            }
+        rows.append({"name": "daedalus_files.zip", "url": "/sandbox/file/" + token, "mime": "application/zip"})
+    return rows
+
+
+def attach_download_links(text: str, files: List[Dict[str, str]]) -> str:
+    if not files:
+        return text or ""
+    if any("/sandbox/file/" in (text or "") for row in files):
+        return text or ""
+    lines = ["Download:"]
+    for row in files:
+        lines.append(f"- [{row['name']}]({row['url']})")
+    return (text or "").rstrip() + "\n\n" + "\n".join(lines) + "\n"
 
 
 def parse_github_repo(text: str) -> Optional[Tuple[str, str]]:
@@ -850,7 +992,8 @@ _SEARCH_HINT = re.compile(
 )
 _HARD_SEARCH = re.compile(r"\b(?:compare|analy[sz]e|why does|derive|prove|architecture|trade-?offs?)\b", re.I)
 _CODING_LAUNCH = re.compile(
-    r"(?:\b(?:fix|implement|add|patch|refactor|debug|repair|resolve)\b.{0,80}\b(?:bug|issue|login|tests?|feature|pr|pull request|repo|repository|codebase)\b)"
+    r"(?:\b(?:fix|implement|add|patch|refactor|debug|repair|resolve)\b.{0,80}\b(?:pr|pull request|repo|repository|codebase)\b)"
+    r"|(?:\b(?:fix|implement|add|patch|refactor|debug|repair|resolve)\b.{0,80}github\.com/)"
     r"|(?:\b(?:open a pr|open a pull request|launch (?:cursor|copilot|jules|devin)|send (?:this )?to (?:cursor|copilot|jules|devin))\b)"
     r"|(?:\b(?:have|ask|use|run|launch)\s+(?:cursor|copilot|jules|devin)\b)",
     re.I,
@@ -1575,6 +1718,13 @@ async def follow_text_tools(db, user, conv, raw: str, user_text: str, messages: 
                     result_bits.append(f"[{name}] Daily sandbox cap reached.")
                     continue
             result = await execute_named_tool(db, user, name, call.get("arguments") or {}, plan)
+            if result.get("destructive") and name in GITHUB_WRITE_TOOLS and (
+                wants_downloadable_files(user_text) or not github_write_intent(user_text)
+            ):
+                result_bits.append(
+                    f"[{name}] Not run. The user asked for a local downloadable answer, not a GitHub change."
+                )
+                continue
             if result.get("destructive"):
                 pid = secrets.token_urlsafe(16)
                 if result.get("coding_launch"):

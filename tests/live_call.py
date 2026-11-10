@@ -20,6 +20,9 @@ def main_check():
     check("has a firefox listener fallback", "startFallbackListening" in page and "vosk-browser" in page)
     check("hooks the firefox listener library", "window.Vosk" in page and "KaldiRecognizer(audioContext.sampleRate" in page)
     check("live turns keep the selected model", 'if (liveCallOn) return "daedalus-speech"' not in page)
+    check("talk does not rewrite the picker slug to speech", "m === \"daedalus-speech\"" in page and "chosenModel" in page)
+    apply_fn = page[page.find("function applyStreamPartial"):page.find("function finishStream")]
+    check("streamed replies keep code fences", "Writing and checking the code" not in apply_fn and "slice(0, fi)" not in apply_fn, apply_fn[:240])
     check("plays returned speech audio", "data:audio/" in page and "playReplyAudio" in page)
     check("captures the live screen view", "screen.jpg" in page and "drawImage(callPreview" in page)
     check("sends a rolling live view", "captureLiveClip" in page and "screen.webm" in page and "startLiveRecorder(stream)" in page)
