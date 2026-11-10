@@ -54,6 +54,7 @@ from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 import signup_guard
 import run4
 import run5
+import dll_inspect
 
 app = FastAPI(title="Daedalus")
 
@@ -16617,14 +16618,40 @@ def unpack_uploaded_zip(content: bytes, archive_name: str = "upload.zip", hint: 
                 skipped_counts["junk"] = skipped_counts.get("junk", 0) + 1
                 continue
             size = int(getattr(info, "file_size", 0) or 0)
-            if size > ZIP_FILE_MAX_BYTES:
+            is_dll = dll_inspect.dll_filename(path)
+            per_file_cap = dll_inspect.DLL_INSPECT_MAX_BYTES if is_dll else ZIP_FILE_MAX_BYTES
+            if size > per_file_cap:
                 skipped_counts["too large"] = skipped_counts.get("too large", 0) + 1
-                inventory.append(f"- `{path}` (skipped: {size} bytes over per-file limit)")
+                limit_name = "per-DLL inspect limit" if is_dll else "per-file limit"
+                inventory.append(f"- `{path}` (skipped: {size} bytes over {limit_name})")
                 continue
             if sext in IMAGE_EXTENSIONS or sext in VIDEO_EXTENSIONS:
                 kind = "image" if sext in IMAGE_EXTENSIONS else "video"
                 skipped_counts[kind] = skipped_counts.get(kind, 0) + 1
                 inventory.append(f"- `{path}` ({kind}, skipped)")
+                continue
+            if is_dll:
+                if uncompressed + max(size, 1) > ZIP_SCAN_MAX_UNCOMPRESSED:
+                    skipped_counts["archive budget"] = skipped_counts.get("archive budget", 0) + 1
+                    inventory.append(f"- `{path}` (skipped: archive uncompressed budget)")
+                    continue
+                try:
+                    raw = zf.read(info.filename)
+                except Exception:
+                    skipped_counts["unreadable"] = skipped_counts.get("unreadable", 0) + 1
+                    inventory.append(f"- `{path}` (error: could not read)")
+                    continue
+                uncompressed += len(raw)
+                report = dll_inspect.inspect_uploaded_dll(raw, path, hint)
+                text = report.get("text") or ""
+                stored.append((path, text[:400_000]))
+                score = 40
+                if path.lower() in hint_l or base in hint_l:
+                    score += 100
+                if str(report.get("kind") or "").startswith("managed"):
+                    score += 12
+                candidates.append((score, path, ".dll", text))
+                inventory.append(f"- `{path}` (dll {report.get('kind') or 'inspect'}, {len(text)} chars)")
                 continue
             if sext not in SUPPORTED_CODE_EXTENSIONS and base not in zip_text_names:
                 skipped_counts["unsupported type"] = skipped_counts.get("unsupported type", 0) + 1
@@ -16712,6 +16739,8 @@ def extract_text_from_uploaded_file(filename: str, content: bytes, hint: str = "
         if not packed:
             return None
         return packed.get("text") or None
+    if dll_inspect.dll_filename(filename):
+        return (dll_inspect.inspect_uploaded_dll(content, filename, hint) or {}).get("text") or None
 
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
@@ -17021,11 +17050,16 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         result["upload_empty"] = not bool(packed_zip.get("files"))
         return result
     if code_payload:
-        result["trace"] = [f"Ingested Code ({fname})"]
+        dll = dll_inspect.dll_filename(fname)
+        result["trace"] = [f"Ingested DLL ({fname})" if dll else f"Ingested Code ({fname})"]
         result["code_payload"] = code_payload
         result["ctx_body"] = code_payload
-        result["project_files"] = [(fname, content.decode("utf-8", errors="replace")[:400_000])]
-        result["default_request"] = "Analyze, debug, and optimize this code."
+        if dll:
+            result["project_files"] = [(fname, code_payload[:400_000])]
+            result["default_request"] = "Analyze this assembly from the static inspect report. Do not claim the DLL was executed."
+        else:
+            result["project_files"] = [(fname, content.decode("utf-8", errors="replace")[:400_000])]
+            result["default_request"] = "Analyze, debug, and optimize this code."
         return result
     if ext == ".zip":
         result["trace"] = [f"Ingested Archive ({fname})"]

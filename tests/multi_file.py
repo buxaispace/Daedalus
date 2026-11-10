@@ -2,6 +2,7 @@
 import ast
 import os
 import re
+import sys
 from typing import Any, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -180,6 +181,9 @@ need_assigns = {
 }
 ns.update({"os": os, "io": io, "zipfile": zipfile, "re": re})
 ns["_office_plain_text"] = lambda filename, content: None
+sys.path.insert(0, ROOT)
+import dll_inspect as _dll_inspect
+ns["dll_inspect"] = _dll_inspect
 for node in tree.body:
     if isinstance(node, ast.Assign):
         for t in node.targets:

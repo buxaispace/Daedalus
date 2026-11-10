@@ -1312,7 +1312,7 @@ _CONV_PROJECTS_LOCK = threading.Lock()
 _CONV_PROJECT_TTL = 3600.0
 _CONV_PROJECT_TEXT_CAP = 400_000
 _SOURCE_NAME = re.compile(
-    r"(?:^|[\s`\"'(=/])((?:[A-Za-z0-9_.-]+/){0,8}[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|rs|go|java|toml|ya?ml|txt|c|h|hpp|cs|vue|svelte|rb|php|lua|luau|sh|sql))(?=[\s`\"').,;:]|$)",
+    r"(?:^|[\s`\"'(=/])((?:[A-Za-z0-9_.-]+/){0,8}[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|rs|go|java|toml|ya?ml|txt|c|h|hpp|cs|vue|svelte|rb|php|lua|luau|sh|sql|dll))(?=[\s`\"').,;:]|$)",
     re.I,
 )
 _REREAD_ASK = re.compile(
