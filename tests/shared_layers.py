@@ -123,7 +123,11 @@ def main_check():
     check("hello is easy", run5.classify_turn("hello daedalus") == "easy")
     check("news is search", run5.classify_turn("latest SpaceX news today") in ("search", "complex"))
     check("login bug is coding intent", run5.coding_launch_intent("fix the login bug in my repo"))
+    check("github url fix is coding intent", run5.coding_launch_intent("fix the login bug in https://github.com/host/demo"))
     check("explain is not a launch", not run5.coding_launch_intent("how do I fix a login bug"))
+    check("ordinary js fix is not a launch", not run5.coding_launch_intent(
+        "This JS function incorrectly returns 0 for [2,3]: function sum(xs){let n=0; xs.forEach(x=>{return n+x}); return n;} Fix it without changing the signature and include a runnable test."
+    ))
     check("free deep research is locked", run5.deep_research_allowed("free") is False and run5.feature_limit("free", "dr") == 0)
     check("plus deep research is allowed", run5.deep_research_allowed("plus") is True)
 

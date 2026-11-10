@@ -2489,7 +2489,7 @@ window.previewHtmlArtifact = function(btn) {
       const manual = localStorage.getItem("daedalus_manual_choice") || "";
       const manualSlug = manual ? (manual.indexOf("daedalus-") === 0 ? manual : "daedalus-" + manual) : "";
       const stored = manualSlug || localStorage.getItem("daedalus_selected_model") || selectedModel;
-      selectedModel = allowed.includes(stored) ? stored : allowed[allowed.length - 1];
+      selectedModel = (stored !== "daedalus-speech" && allowed.includes(stored)) ? stored : allowed[allowed.length - 1];
       [[tab10, "daedalus-1.0", "Daedalus 1.0"], [tab11v, "daedalus-1.1", "Daedalus 1.1"], [tab11, "daedalus-1.2", "Daedalus 1.2"], [tabSol, "daedalus-sol", "Pilot"], [tabAstra, "daedalus-astra", "Commander"]].forEach(([btn, slug, label]) => {
         if (!btn) return;
         const locked = !allowed.includes(slug);
@@ -2572,8 +2572,9 @@ window.previewHtmlArtifact = function(btn) {
       return local.filter(function (slug) { return serverAllowed.indexOf(slug) !== -1; });
     }
     function noteModelAccess(data) {
-      if (data && Array.isArray(data.allowed_models) && data.allowed_models.length) serverAllowed = data.allowed_models;
-      else serverAllowed = null;
+      if (data && Array.isArray(data.allowed_models) && data.allowed_models.length) {
+        serverAllowed = data.allowed_models.filter(function (s) { return s !== "daedalus-speech"; });
+      } else serverAllowed = null;
     }
     function pickModel(slug) {
       const allowed = modelsForPlan(userPlan);
@@ -2599,7 +2600,7 @@ window.previewHtmlArtifact = function(btn) {
 
     window.__daedalusSetPlan = function (plan, allowed) {
       userPlan = plan || "free";
-      serverAllowed = Array.isArray(allowed) ? allowed.slice() : null;
+      serverAllowed = Array.isArray(allowed) ? allowed.filter(function (s) { return s !== "daedalus-speech"; }) : null;
       try { localStorage.removeItem("daedalus_manual_choice"); localStorage.removeItem("daedalus_selected_model"); } catch (e) {}
       selectedModel = "";
       applyPlanUI();
@@ -2609,7 +2610,7 @@ window.previewHtmlArtifact = function(btn) {
       const allowed = modelsForPlan(userPlan);
       const active = [tab10, tab11v, tab11, tabSol, tabAstra].find(b => b && b.classList.contains("active") && !b.classList.contains("locked"));
       let m = active ? active.dataset.model : selectedModel;
-      if (!allowed.includes(m)) m = allowed[allowed.length - 1];
+      if (m === "daedalus-speech" || !allowed.includes(m)) m = allowed[allowed.length - 1];
       selectedModel = m;
       localStorage.setItem("daedalus_selected_model", m);
       return m;
@@ -3507,10 +3508,17 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/(?:```(?:json|jsonc)?\s*\n)?\s*\{[^{}]*"(?:tool|name|function)"\s*:\s*"(?:\\.|[^"\\])*"?\s*(?:,\s*"(?:arguments|parameters|args)"\s*:\s*\{?[^`]*?)?\s*$/i, "")
         .replace(/\n{3,}/g, "\n\n").trim();
     }
+    function stripScaffoldClient(text) {
+      if (!text) return "";
+      return String(text)
+        .replace(/(?:^|\n)[ \t]*#{1,6}[ \t]*\**[ \t]*(?:Independent Re-?solution|Verification via Python Tests|Requirements checklist)[ \t]*:?[ \t]*\**[ \t]*(?:\n|$)/gi, "\n")
+        .replace(/^[ \t]*The draft answer correctly covers[^\n]*\n?/gim, "")
+        .replace(/^[ \t]*Writing and checking the code[^\n]*\n?/gim, "")
+        .replace(/\n{3,}/g, "\n\n").trim();
+    }
     function applyStreamPartial(text) {
-      text = stripToolJsonClient(text);
+      text = stripScaffoldClient(stripToolJsonClient(text));
       if (!text) return;
-      { const fi = text.indexOf("```"); if (fi !== -1) text = text.slice(0, fi).trimEnd() + "\n\nWriting and checking the code…"; }
       let box = document.getElementById("stream-msg");
       const typing = document.getElementById("typing");
       if (!box) {
@@ -4097,6 +4105,11 @@ window.previewHtmlArtifact = function(btn) {
           const d = await r.json();
           if (gen !== statusPollGen || convId !== currentConvId) return;
           if (d && d.partial) applyStreamPartial(d.partial);
+          if (d && (d.model || d.model_requested) && d.model_requested !== "daedalus-speech") {
+            const streamBox = document.getElementById("stream-msg");
+            const label = streamBox && streamBox.querySelector(".model-label");
+            if (label && String(label.textContent || "").indexOf("Speech") !== -1) label.textContent = d.model || "Daedalus 1.2";
+          }
           if (d && d.steps && d.steps.length) renderAgentSteps(d.steps, d.status);
           if (d && d.status) setStatus(d.status);
           var pct = (d && typeof d.progress === "number") ? d.progress : 0;
