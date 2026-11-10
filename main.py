@@ -54,6 +54,9 @@ from sqlalchemy.orm import sessionmaker, declarative_base, Session, relationship
 import signup_guard
 import run4
 import run5
+import dll_inspect
+import dll_compile
+import large_upload
 
 app = FastAPI(title="Daedalus")
 
@@ -703,8 +706,12 @@ GROQ_PRIMARY_FALLBACK_POOL = [
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-20b",
 ]
-MAX_FILE_SIZE = 20 * 1024 * 1024
+# Per-file transport ceiling: decimal 1 GB. Processing caps below stay smaller.
+MAX_FILE_SIZE = 1_000_000_000
 MAX_UPLOAD_FILES = 10
+PDF_MAX_BYTES = 20 * 1024 * 1024
+IMAGE_PROCESS_MAX_BYTES = 20 * 1024 * 1024
+VIDEO_PROCESS_MAX_BYTES = 20 * 1024 * 1024
 UPLOAD_LATEST_TURN_CHARS = 120000
 UPLOAD_FILE_TURN_CHARS = 100000
 UPLOAD_FILE_TURN_MIN_CHARS = 48000
@@ -13564,6 +13571,9 @@ async def home(request: Request):
         "premium_intro_price": run4.PREMIUM_INTRO_PRICE,
         "dev_price": run4.DEV_PRICE,
         "dev_intro_price": run4.DEV_INTRO_PRICE,
+        "max_file_bytes": MAX_FILE_SIZE,
+        "upload_chunk_bytes": large_upload.CHUNK_MAX_BYTES,
+        "max_upload_files": MAX_UPLOAD_FILES,
     })
 
 
@@ -15650,7 +15660,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return await begin_computer_use_turn(db, user, conv, user_text, desktop_flag, title_task)
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
-        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text)) or run5.wants_downloadable_files(user_text)
+        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text)) or run5.wants_downloadable_files(user_text) or dll_compile.wants_dll_build(user_text)
         if run5.project_has_files(user.id, conv.id) and (run5.requested_source_paths(user_text) or run5._REREAD_ASK.search(user_text or "")):
             stem_mode = True
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
@@ -16398,6 +16408,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if packed and (run5.wants_downloadable_files(user_text) or len(packed) >= 2):
             stored_files = run5.register_download_files(user.id, packed)
             final = run5.attach_download_links(final, stored_files)
+        if dll_compile.wants_dll_build(user_text):
+            chat_work_set(conv.id, "compile", "Compiling class library…", 88)
+            final = dll_compile.attach_compiled_dll(user.id, conv.id, user_text, final, packed)
         res_set = set(locals().get("res_urls") or [])
         used = count_rendered_sources(final, [u for u in allowed_urls if u not in res_set])
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
@@ -16557,7 +16570,7 @@ def _pdf_plain_text(content: bytes) -> str:
 
 def describe_pdf_upload(filename: str, content_type: str, content: bytes, limit: Optional[int] = None) -> Tuple[str, str]:
     """('ok', text) or (too_large|unreadable|unsupported|server, message the user can read)."""
-    cap = MAX_FILE_SIZE if limit is None else limit
+    cap = PDF_MAX_BYTES if limit is None else limit
     if len(content or b"") > cap:
         return "too_large", PDF_UPLOAD_ERRORS["too_large"]
     try:
@@ -16576,20 +16589,26 @@ def _safe_zip_path(name: str) -> Optional[str]:
     return "/".join(parts)
 
 
-def unpack_uploaded_zip(content: bytes, archive_name: str = "upload.zip", hint: str = "") -> Optional[Dict[str, Any]]:
+def unpack_uploaded_zip(content: Optional[bytes] = None, archive_name: str = "upload.zip", hint: str = "", path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Inventory scanned zip entries, then embed a bounded set of source files. A name list is not a full read."""
     zip_text_names = {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}
     skip_dirs = {"__macosx", "node_modules", ".git", "__pycache__", "dist", "build", ".venv", "venv", "vendor", "target"}
     skip_base = {".ds_store", "thumbs.db"}
     hint_l = (hint or "").lower()
     try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
+        if path:
+            zf = zipfile.ZipFile(path)
+        elif content is not None:
+            zf = zipfile.ZipFile(io.BytesIO(content))
+        else:
+            return None
     except Exception:
         return None
     inventory: List[str] = []
     skipped_counts: Dict[str, int] = {}
     candidates: List[Tuple[int, str, str, str]] = []
     stored: List[Tuple[str, str]] = []
+    binaries: List[Tuple[str, bytes]] = []
     uncompressed = 0
     scanned = 0
     try:
@@ -16617,14 +16636,42 @@ def unpack_uploaded_zip(content: bytes, archive_name: str = "upload.zip", hint: 
                 skipped_counts["junk"] = skipped_counts.get("junk", 0) + 1
                 continue
             size = int(getattr(info, "file_size", 0) or 0)
-            if size > ZIP_FILE_MAX_BYTES:
+            is_dll = dll_inspect.dll_filename(path)
+            per_file_cap = dll_inspect.DLL_INSPECT_MAX_BYTES if is_dll else ZIP_FILE_MAX_BYTES
+            if size > per_file_cap:
                 skipped_counts["too large"] = skipped_counts.get("too large", 0) + 1
-                inventory.append(f"- `{path}` (skipped: {size} bytes over per-file limit)")
+                limit_name = "per-DLL inspect limit" if is_dll else "per-file limit"
+                inventory.append(f"- `{path}` (skipped: {size} bytes over {limit_name})")
                 continue
             if sext in IMAGE_EXTENSIONS or sext in VIDEO_EXTENSIONS:
                 kind = "image" if sext in IMAGE_EXTENSIONS else "video"
                 skipped_counts[kind] = skipped_counts.get(kind, 0) + 1
                 inventory.append(f"- `{path}` ({kind}, skipped)")
+                continue
+            if is_dll:
+                if uncompressed + max(size, 1) > ZIP_SCAN_MAX_UNCOMPRESSED:
+                    skipped_counts["archive budget"] = skipped_counts.get("archive budget", 0) + 1
+                    inventory.append(f"- `{path}` (skipped: archive uncompressed budget)")
+                    continue
+                try:
+                    raw = zf.read(info.filename)
+                except Exception:
+                    skipped_counts["unreadable"] = skipped_counts.get("unreadable", 0) + 1
+                    inventory.append(f"- `{path}` (error: could not read)")
+                    continue
+                uncompressed += len(raw)
+                report = dll_inspect.inspect_uploaded_dll(raw, path, hint)
+                text = report.get("text") or ""
+                stored.append((path, text[:400_000]))
+                if dll_inspect.looks_like_pe(raw) and len(raw) <= dll_inspect.DLL_INSPECT_MAX_BYTES:
+                    binaries.append((path, raw))
+                score = 40
+                if path.lower() in hint_l or base in hint_l:
+                    score += 100
+                if str(report.get("kind") or "").startswith("managed"):
+                    score += 12
+                candidates.append((score, path, ".dll", text))
+                inventory.append(f"- `{path}` (dll {report.get('kind') or 'inspect'}, {len(text)} chars)")
                 continue
             if sext not in SUPPORTED_CODE_EXTENSIONS and base not in zip_text_names:
                 skipped_counts["unsupported type"] = skipped_counts.get("unsupported type", 0) + 1
@@ -16699,9 +16746,9 @@ def unpack_uploaded_zip(content: bytes, archive_name: str = "upload.zip", hint: 
     if not embedded:
         body = "No source text was embedded from this zip (binary, encrypted, or unsupported types). The inventory above is the record of what was scanned."
         text = header + "\n" + body
-        return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "inventory": header, "embedded": []}
+        return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "binaries": binaries, "inventory": header, "embedded": []}
     text = header + "\n" + "\n\n".join(embedded)
-    return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "inventory": header, "embedded": used_paths}
+    return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "binaries": binaries, "inventory": header, "embedded": used_paths}
 
 
 def extract_text_from_uploaded_file(filename: str, content: bytes, hint: str = "") -> Optional[str]:
@@ -16712,6 +16759,8 @@ def extract_text_from_uploaded_file(filename: str, content: bytes, hint: str = "
         if not packed:
             return None
         return packed.get("text") or None
+    if dll_inspect.dll_filename(filename):
+        return (dll_inspect.inspect_uploaded_dll(content, filename, hint) or {}).get("text") or None
 
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
@@ -16734,7 +16783,7 @@ def decode_data_image(raw: str) -> Tuple[bytes, str, str]:
         raise ValueError("invalid image data")
     if not data:
         raise ValueError("invalid image data")
-    if len(data) > MAX_FILE_SIZE:
+    if len(data) > IMAGE_PROCESS_MAX_BYTES:
         raise ValueError("image too large")
     subtype = mime.split("/", 1)[-1].split("+", 1)[0].lower()
     if subtype == "jpeg":
@@ -16761,7 +16810,7 @@ def decode_data_video(raw: str) -> Tuple[bytes, str, str]:
         raise ValueError("invalid video data")
     if not data:
         raise ValueError("invalid video data")
-    if len(data) > MAX_FILE_SIZE:
+    if len(data) > VIDEO_PROCESS_MAX_BYTES:
         raise ValueError("video too large")
     subtype = mime.split("/", 1)[-1].split("+", 1)[0].lower()
     aliases = {"quicktime": "mov", "x-msvideo": "avi", "mp4": "mp4", "webm": "webm", "mpeg": "mpeg", "x-m4v": "m4v"}
@@ -16961,13 +17010,27 @@ def assemble_upload_context(ingested, caption=None):
         extra_trace.extend(item.get("trace") or [])
     extra_trace.append(f"Attached {len(ingested)} files")
     fname = ", ".join(item.get("fname") or "uploaded_file" for item in ingested)
-    content = b"".join(item.get("content") or b"" for item in ingested)
+    parts = [item.get("content") or b"" for item in ingested]
+    total_n = sum(int(item.get("size") or len(p)) for item, p in zip(ingested, parts))
+    content = b"".join(parts) if total_n <= 2_000_000 else b""
     upload_empty = all(item.get("upload_empty") for item in ingested)
     return stored, code_payload, search_vectors, upload_empty, fname, content, extra_trace
 
 
-async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_plan: str, model: Optional[str], caption: Optional[str]) -> Dict[str, Any]:
-    """Turn one uploaded file into labels, context, and optional speech metadata."""
+async def ingest_uploaded_attachment(
+    file: "UploadFile",
+    content: Optional[bytes],
+    user_plan: str,
+    model: Optional[str],
+    caption: Optional[str],
+    spool_path: Optional[str] = None,
+    size: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Turn one uploaded file into labels, context, and optional speech metadata.
+
+    Large files should be passed as spool_path so the whole body is not held in RAM
+    or copied into model context.
+    """
     fname = file.filename or "uploaded_file"
     ext = os.path.splitext(fname.lower())[1]
     ctype = (file.content_type or "").lower()
@@ -16990,18 +17053,71 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         "client_error": None,
         "project_files": [],
         "project_inventory": "",
+        "project_binaries": [],
+        "size": 0,
     }
+    if spool_path:
+        try:
+            total_size = int(size if size is not None else os.path.getsize(spool_path))
+        except OSError:
+            total_size = 0
+        if total_size > MAX_FILE_SIZE:
+            raise UploadReadError("too_large", large_upload.too_large_message(total_size))
+        head8, _, _ = large_upload.read_prefix(spool_path, 8)
+        if looks_like_pdf(fname, ctype, head8):
+            if total_size > PDF_MAX_BYTES:
+                raise UploadReadError("too_large", PDF_UPLOAD_ERRORS["too_large"])
+            content, _, _ = large_upload.read_prefix(spool_path, PDF_MAX_BYTES)
+        elif dll_inspect.dll_filename(fname):
+            content, truncated_dll, _ = large_upload.read_prefix(spool_path, dll_inspect.DLL_INSPECT_MAX_BYTES)
+            if truncated_dll:
+                result["trace"] = [f"Ingested DLL prefix ({fname})"]
+        elif ext == ".zip":
+            content = b""
+        elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
+            if total_size > IMAGE_PROCESS_MAX_BYTES:
+                result["size"] = total_size
+                result["visible_label"] = f"[File] {fname}"
+                result["ctx_body"] = (
+                    f"### Uploaded File: `{fname}`\n"
+                    f"Accepted as a {total_size:,} byte upload (limit 1,000,000,000 bytes). "
+                    f"Vision processing is capped at {IMAGE_PROCESS_MAX_BYTES:,} bytes, so this image was not decoded or sent to the model as pixels."
+                )
+                result["default_request"] = "The image was too large for vision. Use a smaller image or ask about the filename only."
+                result["upload_empty"] = True
+                return result
+            content, _, _ = large_upload.read_prefix(spool_path, IMAGE_PROCESS_MAX_BYTES)
+        elif ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
+            if total_size > VIDEO_PROCESS_MAX_BYTES:
+                result["size"] = total_size
+                result["visible_label"] = f"[File] {fname}"
+                result["ctx_body"] = (
+                    f"### Uploaded File: `{fname}`\n"
+                    f"Accepted as a {total_size:,} byte upload (limit 1,000,000,000 bytes). "
+                    f"Video processing is capped at {VIDEO_PROCESS_MAX_BYTES:,} bytes, so this video was not decoded."
+                )
+                result["upload_empty"] = True
+                return result
+            content, _, _ = large_upload.read_prefix(spool_path, VIDEO_PROCESS_MAX_BYTES)
+        else:
+            content, truncated_src, _ = large_upload.read_prefix(spool_path, 400_000)
+            if truncated_src:
+                result["ctx_body"] = ""  # filled below from bounded decode
+        size = total_size
+    content = content or b""
+    result["content"] = content
+    result["size"] = int(size if size is not None else len(content))
     pdf_payload = None
     if looks_like_pdf(fname, ctype, content[:8]):
         kind, payload = describe_pdf_upload(fname, ctype, content)
         if kind != "ok":
             raise UploadReadError(kind, payload)
         pdf_payload = payload
-    elif len(content) > MAX_FILE_SIZE:
-        raise UploadReadError("too_large", "File too large (max 20 MB)")
+    elif (content and len(content) > MAX_FILE_SIZE) or (size is not None and int(size) > MAX_FILE_SIZE):
+        raise UploadReadError("too_large", large_upload.too_large_message(size if size is not None else len(content)))
     packed_zip = None
     if ext == ".zip" and pdf_payload is None:
-        packed_zip = unpack_uploaded_zip(content, fname, cap)
+        packed_zip = unpack_uploaded_zip(content if not spool_path else None, fname, cap, path=spool_path)
     code_payload = None if pdf_payload is not None or packed_zip is not None else extract_text_from_uploaded_file(fname, content, cap)
     if packed_zip:
         code_payload = packed_zip.get("text") or ""
@@ -17016,16 +17132,37 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         result["code_payload"] = packed_zip.get("text") or ""
         result["ctx_body"] = packed_zip.get("text") or ""
         result["project_files"] = list(packed_zip.get("files") or [])
+        result["project_binaries"] = list(packed_zip.get("binaries") or [])
         result["project_inventory"] = packed_zip.get("inventory") or ""
+        if spool_path and int(result.get("size") or 0) > ZIP_SCAN_MAX_UNCOMPRESSED:
+            extra = (
+                f"\n\nThe archive is {int(result['size']):,} bytes. Listing names is not a full read. "
+                f"Scan/extract caps still apply (entries {ZIP_SCAN_MAX_ENTRIES}, uncompressed {ZIP_SCAN_MAX_UNCOMPRESSED:,} bytes)."
+            )
+            result["ctx_body"] = (result.get("ctx_body") or "") + extra
+            result["code_payload"] = (result.get("code_payload") or "") + extra
         result["default_request"] = "Analyze, debug, and optimize this code."
         result["upload_empty"] = not bool(packed_zip.get("files"))
         return result
     if code_payload:
-        result["trace"] = [f"Ingested Code ({fname})"]
+        dll = dll_inspect.dll_filename(fname)
+        result["trace"] = [f"Ingested DLL ({fname})" if dll else f"Ingested Code ({fname})"]
+        if dll and spool_path and int(result.get("size") or 0) > dll_inspect.DLL_INSPECT_MAX_BYTES:
+            code_payload = (
+                (code_payload or "")
+                + f"\n\nThe file is {int(result['size']):,} bytes. Static inspect used at most "
+                f"{dll_inspect.DLL_INSPECT_MAX_BYTES:,} bytes. This is not a full decompile of the image."
+            )
         result["code_payload"] = code_payload
         result["ctx_body"] = code_payload
-        result["project_files"] = [(fname, content.decode("utf-8", errors="replace")[:400_000])]
-        result["default_request"] = "Analyze, debug, and optimize this code."
+        if dll:
+            result["project_files"] = [(fname, code_payload[:400_000])]
+            if content and dll_inspect.looks_like_pe(content) and len(content) <= dll_inspect.DLL_INSPECT_MAX_BYTES:
+                result["project_binaries"] = [(fname, content)]
+            result["default_request"] = "Analyze this assembly from the static inspect report. Do not claim the DLL was executed."
+        else:
+            result["project_files"] = [(fname, (content or b"").decode("utf-8", errors="replace")[:400_000])]
+            result["default_request"] = "Analyze, debug, and optimize this code."
         return result
     if ext == ".zip":
         result["trace"] = [f"Ingested Archive ({fname})"]
@@ -17146,8 +17283,366 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
     return result
 
 
+async def finish_ingested_upload_turn(db, user, conv, ingested, caption, model, speak, speech_voice, speech_speed, charged, t_start, user_plan, trace_log, allowed_urls):
+    """Shared upload reply path after files are ingested from a spool or multipart body."""
+    replaced_names = []
+    for item in ingested:
+        files = list(item.get("project_files") or [])
+        fname_one = item.get("fname") or "upload"
+        if files or item.get("project_binaries"):
+            if run5.project_has_files(user.id, conv.id):
+                replaced_names.append(fname_one)
+            run5.remember_project_files(
+                user.id,
+                conv.id,
+                fname_one,
+                files,
+                item.get("project_inventory") or "",
+                binaries=list(item.get("project_binaries") or []),
+            )
+    if replaced_names:
+        supersede_replaced_upload_ctx(db, conv.id, replaced_names)
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+
+    if len(ingested) == 1 and ingested[0].get("speech") and is_speech_slug(model):
+        speech = ingested[0]["speech"]
+        visible_bubble = _upload_visible_bubble(ingested[0], caption)
+        if speech.get("kind") == "video":
+            db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=speech.get("data_url"), speech_voice=speech_voice, speech_speed=speech_speed)
+        thumb = speech.get("thumb") or ""
+        stored_speech = visible_bubble + (f"\n{thumb}" if thumb else "")
+        db.add(Message(conversation_id=conv.id, role="user", content=stored_speech))
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return await finish_speech_turn(db, user, conv, (caption or "").strip(), speech.get("data_url"), charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
+
+    stored_db_msg, code_payload, search_vectors, upload_empty, fname, content, extra_trace = assemble_upload_context(ingested, caption)
+    trace_log.extend(extra_trace)
+    chat_work_set(conv.id, "analyze", "Analyzing your files…", 45)
+
+    try:
+        db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
+        conv.updated_at = datetime.now(timezone.utc); db.commit()
+    except Exception as store_err:
+        if not _is_db_disconnect(store_err):
+            raise
+        print(f"[upload] store retry {type(store_err).__name__}: {_cap(store_err, 160)}", flush=True)
+        db.rollback()
+        conv = get_user_conversation(db, user, conversation_id)
+        db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
+        conv.updated_at = datetime.now(timezone.utc); db.commit()
+    version = served_version(user_plan, model)
+    messages = build_messages_for_conversation(db, user, conv, "hard", version)
+    upload_caps = _safe_request_capabilities(db, user, conv)
+    run5.apply_turn_context(messages, upload_caps)
+
+    if search_vectors:
+        img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
+        if not img_sources:
+            img_sources = await execute_python_rag(search_vectors[0], max_sources=5, deep_niche=False, crawl_count=1)
+        if img_sources:
+            trace_log.append(f"Visual Web Verification ({len(img_sources)} sources)")
+            allowed_urls.extend(s["url"] for s in img_sources if s.get("url"))
+            fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:450]}" for i, s in enumerate(img_sources, 1)]
+            messages.append({
+                "role": "system",
+                "content": (
+                    "LIVE WEB VISUAL & ENTITY VERIFICATION INDEX:\n" + "\n\n".join(fmt) + "\n\n"
+                    "UNIVERSAL VISUAL IDENTIFICATION & ANTI-HALLUCINATION RULES:\n"
+                    "1. Cross-reference the Forensic Visual Fingerprints (setting, landmarks, graphical fidelity, models) against the `LIVE WEB VISUAL & ENTITY VERIFICATION INDEX` above.\n"
+                    "2. If the visual setting/landmarks and graphical fidelity match a newer 2025–2026 installment or release in the web index, always attribute it to that exact installment rather than an older pre-2024 predecessor.\n"
+                    "3. STRICT LINK RULE: You may ONLY output clickable links `[Title](URL)` using exact URLs from the index above. NEVER invent hypothetical YouTube video titles, view counts, or Reddit post titles."
+                )
+            })
+        else:
+            messages.append({"role": "system", "content": run5.honest_failure("web")})
+
+    if upload_empty:
+        messages.append({"role": "system", "content": run5.honest_failure("upload")})
+    reread_note = run5.reread_prompt(user.id, conv.id, caption or "")
+    if reread_note:
+        messages.append({"role": "system", "content": reread_note})
+    if code_payload:
+        messages.append({"role": "system", "content": STEM_DIRECTIVE})
+    if any((item.get("ctx_body") or "").strip() for item in ingested):
+        messages.append({"role": "system", "content": (
+            "The user attached one or more files. The extracted contents are in the latest user message. "
+            "Use those contents to do what they asked. Never say you do not have access to an attached file, archive, or note."
+        )})
+    chat_work_set(conv.id, "write", "Writing a reply…", 70)
+    if "LIVE SHARED SCREEN" in (stored_db_msg or ""):
+        messages.append({"role": "system", "content": (
+            "The user is sharing their screen live. The notes describe what just happened "
+            "in the current live view (a short slice of that share). Answer their question "
+            "as if you can see their screen right now. Help with what they asked. "
+            "Do not say you only received a screenshot, cannot see their screen, or cannot see live video. "
+            "If the notes say the view could not be read, say you could not read the current view and ask them to try again. "
+            "Do not mention filenames, uploads, or forensic analysis unless they ask."
+        )})
+    messages.append({"role": "system", "content": HARD_TASK_CHECK})
+
+    stem_upload = bool(code_payload) or is_stem_or_coding_query(caption or fname or "")
+    active_model = coding_model_for_task(user_plan, model, "hard", stem_upload)
+    served_models: List[str] = []
+    SERVED_MODELS.set(served_models)
+    HOLD_PRIMARY.set(version in ("1.1", "1.2"))
+    STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
+    USE_OPENROUTER.set(version == "1.2")
+    OR12_ROUTE_MODEL.set(OPENROUTER_MODEL_12_HEAVY if version == "1.2" else "")
+    if stem_upload and PAID_CODING_MODEL and active_model == PAID_CODING_MODEL:
+        STRICT_TIER.set("")
+        HOLD_PRIMARY.set(False)
+        USE_OPENROUTER.set("gpt-oss" not in PAID_CODING_MODEL.lower())
+    if version in ("sol", "astra"):
+        block = agent_tokens_block_reason(db, user)
+        if block:
+            raise AgentModelError(block, 429)
+        raw, agent_use = await asyncio.to_thread(
+            call_openrouter_text, version, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
+        )
+        agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
+        served_models.append("openrouter:" + agent_model_for_version(version))
+    else:
+        raw, busy_failed = await answer_or_busy_retry(
+            version, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True),
+            get_reasoning_effort_for_task(user_plan, "hard"), conv.id,
+        )
+        if busy_failed:
+            final = BUSY_MESSAGE
+            db.add(Message(conversation_id=conv.id, role="assistant", content=final))
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            log_user_facing_error("/upload", "busy", normalize_model_slug(model))
+            return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "model": served_brand(version, served_models),
+                                 "model_requested": normalize_model_slug(model), "trace": ["Busy: no full-size model available"], "busy": True})
+
+    if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
+        audit_needed, reason = needs_self_audit(raw, is_coding=True)
+        if audit_needed:
+            healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
+            if healed_draft != raw:
+                raw = healed_draft
+                trace_log.append("Auto-Heal Compiler Pass")
+    if code_payload and "```" in (raw or ""):
+        raw = _gate_importmap(raw)
+        gate_needed, gate_reason = final_code_gate(raw, caption or fname)
+        if gate_needed:
+            fixed_gate = await asyncio.to_thread(run_patch_heal_pass, caption or fname, raw, gate_reason, False, False, MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID)
+            if fixed_gate and not final_code_gate(fixed_gate, caption or fname)[0]:
+                raw = fixed_gate
+                trace_log.append("Final Code Gate Repair")
+
+    def _upload_tool_llm(msgs: List[dict]) -> str:
+        return call_llm_with_failover(active_model, msgs, 0.1, min(get_max_tokens_for_plan(user_plan, is_coding=True), 2048), False, "low") or ""
+    upload_caps = run5.request_capabilities(db, user, conv)
+    tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", caption or fname, messages, upload_caps, trace_log, _upload_tool_llm)
+    if tool_follow.get("pending"):
+        pend = tool_follow["pending"]
+        return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
+                             "mcp_confirm": pend, "title": conv.title, "trace": trace_log, "filename": fname})
+    raw = tool_follow.get("text") or raw
+
+    raw = strip_out_of_range_citations(raw, len(locals().get("cited_sources") or []))
+    raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
+    caption_l = (caption or "").lower()
+    final = visible_reply(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", caption_l)))
+    if final == EMPTY_REPLY_MESSAGE:
+        log_user_facing_error("/upload", "empty_reply", normalize_model_slug(model))
+    final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", caption_l) else final
+    final = normalize_coordinate_hemispheres(final)
+    if take_reply_incomplete(conv.id):
+        if INCOMPLETE_OUTPUT_NOTE.strip() not in (final or ""):
+            final = (final or "").rstrip() + INCOMPLETE_OUTPUT_NOTE
+        trace_log.append("Incomplete output (length limit)")
+    packed = run5.extract_named_code_files(final, caption or "") or run5.extract_named_code_files(raw, caption or "")
+    if packed and (run5.wants_downloadable_files(caption or "") or len(packed) >= 2):
+        stored_files = run5.register_download_files(user.id, packed)
+        final = run5.attach_download_links(final, stored_files)
+    if dll_compile.wants_dll_build(caption or ""):
+        chat_work_set(conv.id, "compile", "Compiling class library…", 88)
+        final = dll_compile.attach_compiled_dll(user.id, conv.id, caption or "", final, packed)
+    used = count_rendered_sources(final, allowed_urls)
+    trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
+    trace_log = [x for x in trace_log if x]
+    brand_label = served_brand(version, served_models)
+    trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
+
+    charged = charge_preview_extra(db, user, user_plan, final, charged)
+    await maybe_apply_generated_title(db, conv, caption or f"File: {fname}", final)
+    asst = Message(conversation_id=conv.id, role="assistant", content=final)
+    db.add(asst)
+    conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
+    return JSONResponse(await maybe_attach_spoken_audio({"reply": final, "title": conv.title, "filename": fname, "size": sum(int(item.get("size") or 0) for item in ingested), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "message_id": asst.id}, speak, speech_voice, speech_speed))
+
+
+class UploadSessionInit(BaseModel):
+    conversation_id: int
+    filename: str
+    size: int
+    content_type: Optional[str] = ""
+    sha256: Optional[str] = ""
+
+
+class UploadCompleteBody(BaseModel):
+    conversation_id: int
+    session_ids: List[str]
+    caption: Optional[str] = None
+    model: Optional[str] = None
+    speak: Optional[str] = None
+    speech_voice: Optional[str] = None
+    speech_speed: Optional[str] = None
+
+
+@app.get("/upload/limits")
+async def upload_limits():
+    data = large_upload.limits_public()
+    data.update({
+        "pdf_process_bytes": PDF_MAX_BYTES,
+        "image_process_bytes": IMAGE_PROCESS_MAX_BYTES,
+        "video_process_bytes": VIDEO_PROCESS_MAX_BYTES,
+        "zip_scan_max_uncompressed": ZIP_SCAN_MAX_UNCOMPRESSED,
+        "zip_file_max_bytes": ZIP_FILE_MAX_BYTES,
+        "dll_inspect_max_bytes": dll_inspect.DLL_INSPECT_MAX_BYTES,
+        "compile_max_source_bytes": dll_compile.COMPILE_MAX_SOURCE_BYTES,
+    })
+    return data
+
+
+@app.post("/upload/session")
+async def upload_session_init(body: UploadSessionInit, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    if not can_use_uploads(access_plan(user)):
+        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
+    get_user_conversation(db, user, body.conversation_id)
+    result = large_upload.create_session(user.id, body.conversation_id, body.filename, body.size, body.content_type or "", body.sha256 or "")
+    if not result.get("ok"):
+        return JSONResponse({"error": result.get("error") or "Could not start upload."}, status_code=int(result.get("status") or 400))
+    return result
+
+
+@app.put("/upload/session/{token}/chunk")
+async def upload_session_chunk(token: str, request: Request, index: int = 0, user: User = Depends(get_current_user)):
+    require_verified(user)
+    cl_raw = request.headers.get("content-length")
+    cl_n = None
+    if cl_raw is not None and cl_raw != "":
+        try:
+            cl_n = int(cl_raw)
+        except ValueError:
+            return JSONResponse({"error": "Invalid Content-Length."}, status_code=400)
+        if cl_n > large_upload.CHUNK_MAX_BYTES:
+            return JSONResponse({"error": f"Each chunk must be {large_upload.CHUNK_MAX_BYTES} bytes or smaller."}, status_code=413)
+    result = await large_upload.accept_chunk_stream(token, user.id, index, request.stream(), cl_n)
+    if not result.get("ok"):
+        return JSONResponse({"error": result.get("error") or "Chunk rejected."}, status_code=int(result.get("status") or 400))
+    return result
+
+
+@app.delete("/upload/session/{token}")
+async def upload_session_cancel(token: str, user: User = Depends(get_current_user)):
+    require_verified(user)
+    if not large_upload.cancel_session(token, user.id):
+        return JSONResponse({"error": "Upload session not found."}, status_code=404)
+    return {"ok": True}
+
+
+@app.post("/upload/complete")
+async def upload_session_complete(body: UploadCompleteBody, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    up_slug, gate_err = enforce_model_access(access_plan(user), body.model)
+    if gate_err:
+        return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(body.model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(body.model) or "")}, status_code=403)
+    model = up_slug
+    require_verified(user)
+    user_plan = access_plan(user)
+    if not can_use_uploads(user_plan):
+        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
+    if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
+        return burst_response()
+    tokens = [t for t in (body.session_ids or []) if t]
+    if not tokens:
+        return JSONResponse({"error": "Choose at least one file to upload."}, status_code=400)
+    if len(tokens) > MAX_UPLOAD_FILES:
+        return JSONResponse({"error": f"You can attach up to {MAX_UPLOAD_FILES} files at once."}, status_code=400)
+    ok, charged = usage_charge(db, user, request_cost(user_plan, body.caption or ""))
+    if not ok:
+        return usage_limit_response(db, user)
+    t_start = time.monotonic()
+    trace_log: List[str] = []
+    allowed_urls: List[str] = []
+    released: List[str] = []
+    try:
+        conv = get_user_conversation(db, user, body.conversation_id)
+        try:
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        run4.chat_steps_clear(conv.id)
+        STREAM_CONV.set(conv.id)
+        chat_route_set(conv.id, model, served_brand(served_version(user_plan, model)))
+        chat_status_set(conv.id, THINKING_STATUS)
+        chat_work_set(conv.id, "files", "Reading your files…", 8)
+        ingested: List[Dict[str, Any]] = []
+        batch_bytes = 0
+        for idx, token in enumerate(tokens):
+            fin = large_upload.finalize_session(token, user.id, body.conversation_id)
+            if not fin.get("ok"):
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": fin.get("error") or "Upload incomplete."}, status_code=int(fin.get("status") or 400))
+            next_batch = batch_bytes + int(fin.get("size") or 0)
+            if next_batch > large_upload.MAX_BATCH_BYTES:
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": "This batch would exceed 1 GB (1,000,000,000 bytes). Upload fewer files, or send a single file."}, status_code=413)
+            batch_bytes = next_batch
+            ns = type("SpooledUpload", (), {"filename": fin.get("filename") or "upload.bin", "content_type": fin.get("content_type") or ""})()
+            chat_work_set(conv.id, "files", f"Reading {ns.filename}…", 10 + int(28 * idx / max(len(tokens), 1)))
+            one = await ingest_uploaded_attachment(
+                ns, None, user_plan, model, body.caption,
+                spool_path=fin.get("path"), size=int(fin.get("size") or 0),
+            )
+            if one.get("client_error"):
+                log_user_facing_error("/upload", "image")
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": one["client_error"]}, status_code=400)
+            ingested.append(one)
+            released.append(token)
+        result = await finish_ingested_upload_turn(
+            db, user, conv, ingested, body.caption, model, body.speak, body.speech_voice, body.speech_speed,
+            charged, t_start, user_plan, trace_log, allowed_urls,
+        )
+        return result
+    except UploadReadError as e:
+        usage_refund(db, user, charged)
+        status = 500 if e.kind == "server" else 400
+        fallback = PDF_UPLOAD_ERRORS.get(e.kind, "Daedalus encountered an issue analyzing that file. Please try again.")
+        return JSONResponse({"error": friendly_client_error(str(e), fallback), "error_type": e.kind}, status_code=status)
+    except AgentModelError as e:
+        usage_refund(db, user, charged)
+        body_out = {"error": friendly_client_error(str(e), "Daedalus couldn't finish reading that file. Please try again.")}
+        if e.status == 429:
+            body_out["limit_reached"] = True
+        return JSONResponse(body_out, status_code=e.status)
+    except Exception as e:
+        print(f"Upload complete error: {type(e).__name__}: {_cap(e, 300)}\n{traceback.format_exc()}", flush=True)
+        log_user_facing_error("/upload", "server", normalize_model_slug(body.model))
+        usage_refund(db, user, charged)
+        return JSONResponse({"error": "Daedalus encountered an issue analyzing that file. Please try again.", "error_type": "server"}, status_code=500)
+    finally:
+        clear_chat_live(body.conversation_id)
+        for token in released:
+            large_upload.release_session(token, user.id)
+
+
 @app.post("/upload")
-async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def upload_file_or_image(request: Request, file: List[UploadFile] = File(...), conversation_id: int = Form(...), caption: Optional[str] = Form(None), model: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     up_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
         return JSONResponse({"error": gate_err, "locked_model": normalize_model_slug(model), "allowed_models": list(allowed_models_for_plan(access_plan(user))), "upgrade": MODEL_REQUIRED_PLAN.get(normalize_model_slug(model) or "")}, status_code=403)
@@ -17186,202 +17681,50 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
             usage_refund(db, user, charged)
             return JSONResponse({"error": f"You can attach up to {MAX_UPLOAD_FILES} files at once."}, status_code=400)
 
-        ingested: List[Dict[str, Any]] = []
-        for idx, item in enumerate(attachments):
-            label = item.filename or "file"
-            chat_work_set(conv.id, "files", f"Reading {label}…", 10 + int(28 * idx / max(len(attachments), 1)))
-            content = await item.read(MAX_FILE_SIZE + 1)
-            one = await ingest_uploaded_attachment(item, content, user_plan, model, caption)
-            if one.get("client_error"):
-                log_user_facing_error("/upload", "image")
-                usage_refund(db, user, charged)
-                return JSONResponse({"error": one["client_error"]}, status_code=400)
-            ingested.append(one)
-
-        replaced_names = []
-        for item in ingested:
-            files = list(item.get("project_files") or [])
-            fname_one = item.get("fname") or "upload"
-            if files:
-                if run5.project_has_files(user.id, conv.id):
-                    replaced_names.append(fname_one)
-                run5.remember_project_files(user.id, conv.id, fname_one, files, item.get("project_inventory") or "")
-        if replaced_names:
-            supersede_replaced_upload_ctx(db, conv.id, replaced_names)
+        cl_raw = request.headers.get("content-length")
+        if cl_raw:
             try:
-                db.commit()
-            except Exception:
-                db.rollback()
+                cl_n = int(cl_raw)
+            except ValueError:
+                cl_n = -1
+            if cl_n > MAX_FILE_SIZE * MAX_UPLOAD_FILES + 2_000_000:
+                usage_refund(db, user, charged)
+                return JSONResponse({"error": large_upload.too_large_message(cl_n)}, status_code=413)
 
-        if len(ingested) == 1 and ingested[0].get("speech") and is_speech_slug(model):
-            speech = ingested[0]["speech"]
-            visible_bubble = _upload_visible_bubble(ingested[0], caption)
-            if speech.get("kind") == "video":
-                db.add(Message(conversation_id=conv.id, role="user", content=visible_bubble))
-                conv.updated_at = datetime.now(timezone.utc)
-                db.commit()
-                return await finish_speech_turn(db, user, conv, (caption or "").strip(), None, charged, t_start, video_data_url=speech.get("data_url"), speech_voice=speech_voice, speech_speed=speech_speed)
-            thumb = speech.get("thumb") or ""
-            stored_speech = visible_bubble + (f"\n{thumb}" if thumb else "")
-            db.add(Message(conversation_id=conv.id, role="user", content=stored_speech))
-            conv.updated_at = datetime.now(timezone.utc)
-            db.commit()
-            return await finish_speech_turn(db, user, conv, (caption or "").strip(), speech.get("data_url"), charged, t_start, speech_voice=speech_voice, speech_speed=speech_speed)
-
-        stored_db_msg, code_payload, search_vectors, upload_empty, fname, content, extra_trace = assemble_upload_context(ingested, caption)
-        trace_log.extend(extra_trace)
-        chat_work_set(conv.id, "analyze", "Analyzing your files…", 45)
-
+        ingested: List[Dict[str, Any]] = []
+        spool_folders: List[str] = []
+        batch_bytes = 0
         try:
-            db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
-            conv.updated_at = datetime.now(timezone.utc); db.commit()
-        except Exception as store_err:
-            if not _is_db_disconnect(store_err):
-                raise
-            print(f"[upload] store retry {type(store_err).__name__}: {_cap(store_err, 160)}", flush=True)
-            db.rollback()
-            conv = get_user_conversation(db, user, conversation_id)
-            db.add(Message(conversation_id=conv.id, role="user", content=stored_db_msg))
-            conv.updated_at = datetime.now(timezone.utc); db.commit()
-        version = served_version(user_plan, model)
-        messages = build_messages_for_conversation(db, user, conv, "hard", version)
-        upload_caps = _safe_request_capabilities(db, user, conv)
-        run5.apply_turn_context(messages, upload_caps)
+            for idx, item in enumerate(attachments):
+                label = item.filename or "file"
+                chat_work_set(conv.id, "files", f"Reading {label}…", 10 + int(28 * idx / max(len(attachments), 1)))
+                spooled = await large_upload.spool_starlette_upload(item, MAX_FILE_SIZE)
+                if not spooled.get("ok"):
+                    usage_refund(db, user, charged)
+                    return JSONResponse({"error": spooled.get("error") or large_upload.too_large_message()}, status_code=int(spooled.get("status") or 413))
+                spool_folders.append(str(spooled.get("folder") or ""))
+                next_batch = batch_bytes + int(spooled.get("size") or 0)
+                if next_batch > large_upload.MAX_BATCH_BYTES:
+                    usage_refund(db, user, charged)
+                    return JSONResponse({"error": "This batch would exceed 1 GB (1,000,000,000 bytes). Upload fewer files, or send a single file."}, status_code=413)
+                batch_bytes = next_batch
+                one = await ingest_uploaded_attachment(
+                    item, None, user_plan, model, caption,
+                    spool_path=spooled.get("path"), size=int(spooled.get("size") or 0),
+                )
+                if one.get("client_error"):
+                    log_user_facing_error("/upload", "image")
+                    usage_refund(db, user, charged)
+                    return JSONResponse({"error": one["client_error"]}, status_code=400)
+                ingested.append(one)
+        finally:
+            for folder in spool_folders:
+                large_upload.drop_folder(folder)
 
-        if search_vectors:
-            img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)
-            if not img_sources:
-                img_sources = await execute_python_rag(search_vectors[0], max_sources=5, deep_niche=False, crawl_count=1)
-            if img_sources:
-                trace_log.append(f"Visual Web Verification ({len(img_sources)} sources)")
-                allowed_urls.extend(s["url"] for s in img_sources if s.get("url"))
-                fmt = [f"[{i}] [{s['title']}]({s['url']}) ({s.get('site', 'Web')})\nExcerpt: {s.get('snippet', '')[:450]}" for i, s in enumerate(img_sources, 1)]
-                messages.append({
-                    "role": "system",
-                    "content": (
-                        "LIVE WEB VISUAL & ENTITY VERIFICATION INDEX:\n" + "\n\n".join(fmt) + "\n\n"
-                        "UNIVERSAL VISUAL IDENTIFICATION & ANTI-HALLUCINATION RULES:\n"
-                        "1. Cross-reference the Forensic Visual Fingerprints (setting, landmarks, graphical fidelity, models) against the `LIVE WEB VISUAL & ENTITY VERIFICATION INDEX` above.\n"
-                        "2. If the visual setting/landmarks and graphical fidelity match a newer 2025–2026 installment or release in the web index, always attribute it to that exact installment rather than an older pre-2024 predecessor.\n"
-                        "3. STRICT LINK RULE: You may ONLY output clickable links `[Title](URL)` using exact URLs from the index above. NEVER invent hypothetical YouTube video titles, view counts, or Reddit post titles."
-                    )
-                })
-            else:
-                messages.append({"role": "system", "content": run5.honest_failure("web")})
-
-        if upload_empty:
-            messages.append({"role": "system", "content": run5.honest_failure("upload")})
-        reread_note = run5.reread_prompt(user.id, conv.id, caption or "")
-        if reread_note:
-            messages.append({"role": "system", "content": reread_note})
-        if code_payload:
-            messages.append({"role": "system", "content": STEM_DIRECTIVE})
-        if any((item.get("ctx_body") or "").strip() for item in ingested):
-            messages.append({"role": "system", "content": (
-                "The user attached one or more files. The extracted contents are in the latest user message. "
-                "Use those contents to do what they asked. Never say you do not have access to an attached file, archive, or note."
-            )})
-        chat_work_set(conv.id, "write", "Writing a reply…", 70)
-        if "LIVE SHARED SCREEN" in (stored_db_msg or ""):
-            messages.append({"role": "system", "content": (
-                "The user is sharing their screen live. The notes describe what just happened "
-                "in the current live view (a short slice of that share). Answer their question "
-                "as if you can see their screen right now. Help with what they asked. "
-                "Do not say you only received a screenshot, cannot see their screen, or cannot see live video. "
-                "If the notes say the view could not be read, say you could not read the current view and ask them to try again. "
-                "Do not mention filenames, uploads, or forensic analysis unless they ask."
-            )})
-        messages.append({"role": "system", "content": HARD_TASK_CHECK})
-
-        stem_upload = bool(code_payload) or is_stem_or_coding_query(caption or fname or "")
-        active_model = coding_model_for_task(user_plan, model, "hard", stem_upload)
-        served_models: List[str] = []
-        SERVED_MODELS.set(served_models)
-        HOLD_PRIMARY.set(version in ("1.1", "1.2"))
-        STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
-        USE_OPENROUTER.set(version == "1.2")
-        OR12_ROUTE_MODEL.set(OPENROUTER_MODEL_12_HEAVY if version == "1.2" else "")
-        if stem_upload and PAID_CODING_MODEL and active_model == PAID_CODING_MODEL:
-            STRICT_TIER.set("")
-            HOLD_PRIMARY.set(False)
-            USE_OPENROUTER.set("gpt-oss" not in PAID_CODING_MODEL.lower())
-        if version in ("sol", "astra"):
-            block = agent_tokens_block_reason(db, user)
-            if block:
-                raise AgentModelError(block, 429)
-            raw, agent_use = await asyncio.to_thread(
-                call_openrouter_text, version, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True)
-            )
-            agent_tokens_charge(db, user, agent_use.get("prompt_tokens", 0), agent_use.get("completion_tokens", 0))
-            served_models.append("openrouter:" + agent_model_for_version(version))
-        else:
-            raw, busy_failed = await answer_or_busy_retry(
-                version, active_model, messages, get_temperature_for_plan(user_plan), get_max_tokens_for_plan(user_plan, is_coding=True),
-                get_reasoning_effort_for_task(user_plan, "hard"), conv.id,
-            )
-            if busy_failed:
-                final = BUSY_MESSAGE
-                db.add(Message(conversation_id=conv.id, role="assistant", content=final))
-                conv.updated_at = datetime.now(timezone.utc)
-                db.commit()
-                log_user_facing_error("/upload", "busy", normalize_model_slug(model))
-                return JSONResponse({"reply": final, "title": conv.title, "filename": fname, "model": served_brand(version, served_models),
-                                     "model_requested": normalize_model_slug(model), "trace": ["Busy: no full-size model available"], "busy": True})
-
-        if code_payload and version not in ("sol", "astra") and user_plan in ("plus", "premium", "dev", "pilot", "commander"):
-            audit_needed, reason = needs_self_audit(raw, is_coding=True)
-            if audit_needed:
-                healed_draft = await asyncio.to_thread(run_prover_critic_audit_pass, caption or fname, raw, reason, "")
-                if healed_draft != raw:
-                    raw = healed_draft
-                    trace_log.append("Auto-Heal Compiler Pass")
-        if code_payload and "```" in (raw or ""):
-            raw = _gate_importmap(raw)
-            gate_needed, gate_reason = final_code_gate(raw, caption or fname)
-            if gate_needed:
-                fixed_gate = await asyncio.to_thread(run_patch_heal_pass, caption or fname, raw, gate_reason, False, False, MODEL_FREE if (user_plan or "free").lower() == "free" else MODEL_PAID)
-                if fixed_gate and not final_code_gate(fixed_gate, caption or fname)[0]:
-                    raw = fixed_gate
-                    trace_log.append("Final Code Gate Repair")
-
-        def _upload_tool_llm(msgs: List[dict]) -> str:
-            return call_llm_with_failover(active_model, msgs, 0.1, min(get_max_tokens_for_plan(user_plan, is_coding=True), 2048), False, "low") or ""
-        upload_caps = run5.request_capabilities(db, user, conv)
-        tool_follow = await run5.run_tool_pipeline(db, user, conv, raw or "", caption or fname, messages, upload_caps, trace_log, _upload_tool_llm)
-        if tool_follow.get("pending"):
-            pend = tool_follow["pending"]
-            return JSONResponse({"reply": f"Daedalus wants to run **{pend['tool']}** on **{pend['server']}**. This action can change data or send something, so it needs your approval.",
-                                 "mcp_confirm": pend, "title": conv.title, "trace": trace_log, "filename": fname})
-        raw = tool_follow.get("text") or raw
-
-        raw = strip_out_of_range_citations(raw, len(locals().get("cited_sources") or []))
-        raw = fix_live_stamps(expand_known_initials(strip_unverified_links(raw, allowed_urls)), locals().get("live_telemetry") or "")
-        caption_l = (caption or "").lower()
-        final = visible_reply(raw, allow_identity_intro=bool(re.search(r"\b(?:who are you|what(?:'s| is) your name|introduce yourself)\b", caption_l)))
-        if final == EMPTY_REPLY_MESSAGE:
-            log_user_facing_error("/upload", "empty_reply", normalize_model_slug(model))
-        final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", caption_l) else final
-        final = normalize_coordinate_hemispheres(final)
-        if take_reply_incomplete(conv.id):
-            if INCOMPLETE_OUTPUT_NOTE.strip() not in (final or ""):
-                final = (final or "").rstrip() + INCOMPLETE_OUTPUT_NOTE
-            trace_log.append("Incomplete output (length limit)")
-        packed = run5.extract_named_code_files(final, caption or "") or run5.extract_named_code_files(raw, caption or "")
-        if packed and (run5.wants_downloadable_files(caption or "") or len(packed) >= 2):
-            stored_files = run5.register_download_files(user.id, packed)
-            final = run5.attach_download_links(final, stored_files)
-        used = count_rendered_sources(final, allowed_urls)
-        trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
-        trace_log = [x for x in trace_log if x]
-        brand_label = served_brand(version, served_models)
-        trace_log.append(f"{brand_label} · {round(time.monotonic() - t_start, 2)}s")
-
-        charged = charge_preview_extra(db, user, user_plan, final, charged)
-        await maybe_apply_generated_title(db, conv, caption or f"File: {fname}", final)
-        asst = Message(conversation_id=conv.id, role="assistant", content=final)
-        db.add(asst)
-        conv.updated_at = datetime.now(timezone.utc); db.commit(); db.refresh(asst)
-        return JSONResponse(await maybe_attach_spoken_audio({"reply": final, "title": conv.title, "filename": fname, "size": len(content), "model": brand_label, "model_requested": normalize_model_slug(model), "trace": trace_log, "message_id": asst.id}, speak, speech_voice, speech_speed))
+        return await finish_ingested_upload_turn(
+            db, user, conv, ingested, caption, model, speak, speech_voice, speech_speed,
+            charged, t_start, user_plan, trace_log, allowed_urls,
+        )
     except UploadReadError as e:
         usage_refund(db, user, charged)
         print(f"[upload] {e.kind}: {_cap(e, 200)}", flush=True)

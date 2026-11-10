@@ -13,3 +13,6 @@ python-jose[cryptography]==3.3.0
 stripe==11.4.1
 httpx==0.28.1
 sympy==1.13.3
+pefile==2024.8.26
+dnfile==0.15.1
+dncil==1.0.2

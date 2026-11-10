@@ -2,6 +2,7 @@
 import ast
 import os
 import re
+import sys
 from typing import Any, Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,7 +149,7 @@ check("upload cap", "MAX_UPLOAD_FILES = 10" in MAIN)
 check("helpers present", "def assemble_upload_context(" in MAIN and "async def ingest_uploaded_attachment(" in MAIN)
 check("transcribe still one file", "max_files=1" in MAIN)
 check("stem allows multi file", "more than one file" in MAIN and "```python src/app.py" in MAIN)
-upload = MAIN[MAIN.index('@app.post("/upload")'):MAIN.index("# Audio stays on the authenticated server path")]
+upload = MAIN[MAIN.index("async def finish_ingested_upload_turn"):MAIN.index("# Audio stays on the authenticated server path")]
 check("speech early return only for one file", "if len(ingested) == 1 and ingested[0].get(\"speech\")" in upload)
 check("no leftover single file.read", "await file.read" not in upload)
 
@@ -180,6 +181,9 @@ need_assigns = {
 }
 ns.update({"os": os, "io": io, "zipfile": zipfile, "re": re})
 ns["_office_plain_text"] = lambda filename, content: None
+sys.path.insert(0, ROOT)
+import dll_inspect as _dll_inspect
+ns["dll_inspect"] = _dll_inspect
 for node in tree.body:
     if isinstance(node, ast.Assign):
         for t in node.targets:
