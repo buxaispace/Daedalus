@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -1304,6 +1305,181 @@ def _collect_images(td: str, user_id: int) -> List[Dict[str, str]]:
             _SANDBOX_FILES[token] = {"bytes": data, "mime": mime, "user_id": user_id, "name": name, "created": time.time()}
         out.append({"name": name, "url": "/sandbox/file/" + token, "mime": mime})
     return out
+
+
+_CONV_PROJECTS: Dict[Tuple[int, int], Dict[str, Any]] = {}
+_CONV_PROJECTS_LOCK = threading.Lock()
+_CONV_PROJECT_TTL = 3600.0
+_CONV_PROJECT_TEXT_CAP = 400_000
+_SOURCE_NAME = re.compile(
+    r"(?:^|[\s`\"'(=/])((?:[A-Za-z0-9_.-]+/){0,8}[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|rs|go|java|toml|ya?ml|txt|c|h|hpp|cs|vue|svelte|rb|php|lua|luau|sh|sql))(?=[\s`\"').,;:]|$)",
+    re.I,
+)
+_REREAD_ASK = re.compile(
+    r"\b(?:re-?read|read(?: it| them| again)?|open(?: the)? file|inspect|show(?: me)?(?: the)?(?: full)? contents?|what(?:'s| is) in)\b",
+    re.I,
+)
+
+
+def _expire_conv_projects(now: Optional[float] = None) -> None:
+    now = time.time() if now is None else now
+    stale = [k for k, v in _CONV_PROJECTS.items() if now - float(v.get("updated") or 0) > _CONV_PROJECT_TTL]
+    for k in stale:
+        _CONV_PROJECTS.pop(k, None)
+
+
+def _norm_project_path(path: str) -> str:
+    return sanitize_download_name(path or "")
+
+
+def remember_project_files(user_id: int, conv_id: int, archive_name: str, files: List[Tuple[str, str]], inventory: str = "") -> str:
+    """Keep uploaded source texts for this chat so a later turn can re-read them. In-memory, user-scoped, TTL."""
+    key = (int(user_id or 0), int(conv_id or 0))
+    if key[0] <= 0 or key[1] <= 0:
+        return ""
+    arch = sanitize_download_name(archive_name or "") or "upload"
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        store = _CONV_PROJECTS.get(key) or {"files": {}, "inventory": "", "digest": "", "updated": time.time()}
+        kept = {p: row for p, row in (store.get("files") or {}).items() if row.get("archive") != arch}
+        for raw_path, text in files or []:
+            path = _norm_project_path(raw_path)
+            if not path:
+                continue
+            data = text or ""
+            if len(data) > _CONV_PROJECT_TEXT_CAP:
+                data = data[:_CONV_PROJECT_TEXT_CAP]
+            kept[path] = {
+                "text": data,
+                "archive": arch,
+                "digest": hashlib.sha256(data.encode("utf-8", errors="replace")).hexdigest()[:16],
+            }
+        blob = "\n".join(p + "\n" + (kept[p].get("text") or "") for p in sorted(kept))
+        digest = hashlib.sha256(blob.encode("utf-8", errors="replace")).hexdigest()[:24]
+        store = {"files": kept, "inventory": (inventory or store.get("inventory") or "")[:8000], "digest": digest, "updated": time.time(), "archive": arch}
+        _CONV_PROJECTS[key] = store
+        return digest
+
+
+def project_digest(user_id: int, conv_id: int) -> str:
+    key = (int(user_id or 0), int(conv_id or 0))
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        row = _CONV_PROJECTS.get(key) or {}
+        return str(row.get("digest") or "")
+
+
+def project_has_files(user_id: int, conv_id: int) -> bool:
+    key = (int(user_id or 0), int(conv_id or 0))
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        files = (_CONV_PROJECTS.get(key) or {}).get("files") or {}
+        return bool(files)
+
+
+def requested_source_paths(text: str) -> List[str]:
+    seen = set()
+    out: List[str] = []
+    for name in _SOURCE_NAME.findall(text or ""):
+        n = _norm_project_path(name)
+        key = n.lower()
+        if not n or key in seen:
+            continue
+        seen.add(key)
+        out.append(n)
+    return out
+
+
+def lookup_project_files(user_id: int, conv_id: int, names: List[str]) -> Dict[str, List[Tuple[str, str]]]:
+    """Exact path wins. Same basename in two directories is returned as ambiguous, not guessed."""
+    key = (int(user_id or 0), int(conv_id or 0))
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        files = dict(((_CONV_PROJECTS.get(key) or {}).get("files") or {}))
+    exact: List[Tuple[str, str]] = []
+    ambiguous: List[Tuple[str, str]] = []
+    missing: List[Tuple[str, str]] = []
+    by_base: Dict[str, List[str]] = {}
+    for path in files:
+        by_base.setdefault(path.split("/")[-1].lower(), []).append(path)
+    for raw in names or []:
+        want = _norm_project_path(raw)
+        if not want:
+            continue
+        low = want.lower()
+        if low in {p.lower(): p for p in files}:
+            path = next(p for p in files if p.lower() == low)
+            exact.append((path, files[path].get("text") or ""))
+            continue
+        base = want.split("/")[-1].lower()
+        hits = by_base.get(base) or []
+        if len(hits) == 1:
+            path = hits[0]
+            exact.append((path, files[path].get("text") or ""))
+        elif len(hits) > 1:
+            for path in hits:
+                ambiguous.append((path, files[path].get("text") or ""))
+        else:
+            missing.append((want, ""))
+    return {"exact": exact, "ambiguous": ambiguous, "missing": missing}
+
+
+def reread_prompt(user_id: int, conv_id: int, user_text: str) -> str:
+    """Full current stored text for named files. Ambiguous basenames are all included with paths."""
+    names = requested_source_paths(user_text)
+    if not names and not _REREAD_ASK.search(user_text or ""):
+        return ""
+    key = (int(user_id or 0), int(conv_id or 0))
+    with _CONV_PROJECTS_LOCK:
+        _expire_conv_projects()
+        store = _CONV_PROJECTS.get(key) or {}
+        files = dict(store.get("files") or {})
+        inv = str(store.get("inventory") or "")
+    if not files and not inv:
+        return ""
+    if not names:
+        parts = [
+            "The user asked to re-read uploaded files. Use the current stored bytes below, not earlier excerpts. "
+            "This is not a whole-project inspection unless every stored source file is attached."
+        ]
+        if inv:
+            parts.append(inv)
+        used = 0
+        cap = 80_000
+        omitted: List[str] = []
+        for path in sorted(files):
+            text = files[path].get("text") or ""
+            block = f"### File: `{path}`\n```text\n{text}\n```"
+            if used and used + len(block) > cap:
+                omitted.append(path)
+                continue
+            parts.append(block)
+            used += len(block)
+        if omitted:
+            parts.append(
+                f"{len(omitted)} stored file(s) were not attached this turn: "
+                + ", ".join(f"`{p}`" for p in omitted[:40])
+                + (f", plus {len(omitted) - 40} more" if len(omitted) > 40 else "")
+                + ". Name a path to inspect one."
+            )
+        return "\n\n".join(parts)
+    found = lookup_project_files(user_id, conv_id, names)
+    parts = [
+        "Current uploaded file contents for this chat. Use these bytes, not earlier excerpts or a previous upload with the same name."
+    ]
+    for path, text in found.get("exact") or []:
+        parts.append(f"### File: `{path}`\n```text\n{text}\n```")
+    amb = found.get("ambiguous") or []
+    if amb:
+        paths = ", ".join(f"`{p}`" for p, _ in amb)
+        parts.append("Several uploaded files share that basename. Not guessing; here are all of them: " + paths + ".")
+        for path, text in amb:
+            parts.append(f"### File: `{path}`\n```text\n{text}\n```")
+    for path, _ in found.get("missing") or []:
+        parts.append(f"No current uploaded file is stored at `{path}`. Do not invent its contents.")
+    if len(parts) == 1:
+        return ""
+    return "\n\n".join(parts)
 
 
 def get_sandbox_file(token: str, user_id: int) -> Optional[Dict[str, Any]]:

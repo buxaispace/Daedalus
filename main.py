@@ -382,6 +382,34 @@ _CHAT_STATUS: Dict[int, str] = {}
 _CHAT_PARTIAL: Dict[int, str] = {}
 _CHAT_STATUS_LOCK = threading.Lock()
 STREAM_CONV: "contextvars.ContextVar[int]" = contextvars.ContextVar("stream_conv", default=0)
+REPLY_INCOMPLETE: "contextvars.ContextVar[bool]" = contextvars.ContextVar("reply_incomplete", default=False)
+_INCOMPLETE_LOCK = threading.Lock()
+_INCOMPLETE_CONVS: set = set()
+INCOMPLETE_OUTPUT_NOTE = (
+    "\n\nThis reply stopped before it was finished because the model hit an output limit. "
+    "It is not a complete project. Ask to continue, or name the files you still need."
+)
+
+
+def mark_reply_incomplete(conv_id: Optional[int] = None) -> None:
+    """Length-cut replies are flagged here because asyncio.to_thread does not copy ContextVar writes back."""
+    REPLY_INCOMPLETE.set(True)
+    cid = int(conv_id or STREAM_CONV.get() or 0)
+    if cid <= 0:
+        return
+    with _INCOMPLETE_LOCK:
+        _INCOMPLETE_CONVS.add(cid)
+
+
+def take_reply_incomplete(conv_id: Optional[int] = None) -> bool:
+    flagged = bool(REPLY_INCOMPLETE.get())
+    REPLY_INCOMPLETE.set(False)
+    cid = int(conv_id or STREAM_CONV.get() or 0)
+    with _INCOMPLETE_LOCK:
+        if cid > 0 and cid in _INCOMPLETE_CONVS:
+            _INCOMPLETE_CONVS.discard(cid)
+            flagged = True
+    return flagged
 
 
 class DaedalusBusy(RuntimeError):
@@ -684,6 +712,9 @@ MAX_COMBINED_UPLOAD_CTX = 110000
 ZIP_EXTRACT_MAX_FILES = 50
 ZIP_EXTRACT_MAX_CHARS = 80000
 ZIP_EXTRACT_PER_FILE_CHARS = 16000
+ZIP_SCAN_MAX_ENTRIES = 4000
+ZIP_SCAN_MAX_UNCOMPRESSED = 8 * 1024 * 1024
+ZIP_FILE_MAX_BYTES = 500_000
 
 SUPPORTED_CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".htm", ".css", ".scss",
@@ -2449,8 +2480,9 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
     A 429 cools that id down and returns immediately so the next free model still gets a real try.
     A 408/502/503/504/529 or an overload gets one short retry, then a brief cooldown. A finish_reason
     of length is one continuation when the visible text is already substantial, otherwise one
-    lower-effort retry when the first pass was not already low. A still-cut answer is a failure so
-    the caller can try the next model. None of these paths call Groq.
+    lower-effort retry when the first pass was not already low. A still-cut short stub is a failure
+    so the caller can try the next model. A still-cut substantial or fenced reply is kept as
+    incomplete rather than discarded. None of these paths call Groq.
     """
     key = os.getenv("OPENROUTER_API_KEY", "").strip()
     model_id = (model or OPENROUTER_MODEL_12).strip()
@@ -2501,6 +2533,18 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
             _OR_FAIL_STREAK.pop(model_id, None)
             return content
         return None
+
+    def keep_truncated(text: str, served: str) -> Optional[str]:
+        """Keep a useful length-cut reply. Short stubs still fail so the next model can try."""
+        body = (text or "").strip()
+        if not body:
+            return None
+        if len(body) < _OR12_LENGTH_CONTINUE_CHARS and "```" not in body:
+            return None
+        mark_reply_incomplete()
+        _LLM_TL.model = "openrouter:" + (served or model_id)
+        _OR_FAIL_STREAK.pop(model_id, None)
+        return text
 
     response = None
     status, err_text, content, finish, served = 0, "", "", "", ""
@@ -2559,6 +2603,9 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
         if done:
             return done
         print(f"[openrouter] continuation still cut off on {model_id}", flush=True)
+        kept = keep_truncated(joined or content, c_served or served)
+        if kept:
+            return kept
         return None
 
     if (not content or finish == "length") and reasoning_effort in ("medium", "high"):
@@ -2577,11 +2624,24 @@ def call_openrouter(messages: List[dict], temperature: float, max_tokens: int, r
             done = accept(r_text, r_finish, r_served or served)
             if done:
                 return done
+            if r_text and r_finish == "length":
+                kept = keep_truncated(r_text, r_served or served)
+                if kept:
+                    return kept
+        if content:
+            kept = keep_truncated(content, served)
+            if kept:
+                return kept
         return None
 
     done = accept(content, finish, served)
     if done:
         return done
+    if content and finish == "length":
+        kept = keep_truncated(content, served)
+        if kept:
+            print(f"[openrouter] incomplete answer kept on {model_id}", flush=True)
+            return kept
     print(f"[openrouter] incomplete answer on {model_id}", flush=True)
     return None
 
@@ -2981,6 +3041,8 @@ def _call_llm_cascade(
                         last_err = cont_e
                         break
                 if out.strip():
+                    if str(finish).lower() == "length" and (len(out) >= _OR12_LENGTH_CONTINUE_CHARS or "```" in out):
+                        mark_reply_incomplete()
                     return out
                 last_err = RuntimeError("Empty completion")
                 continue
@@ -6245,6 +6307,45 @@ def static_instruction_prefix(plan: str, version: str, desktop: bool) -> str:
         _STATIC_PREFIX_CACHE.clear()
     _STATIC_PREFIX_CACHE[key] = text
     return text
+
+
+def supersede_replaced_upload_ctx(db: "Session", conv_id: int, archive_names: List[str]) -> int:
+    """Drop stale hidden extracts when a later upload reuses the same filename. Visible chat text is left alone."""
+    names = [n for n in (archive_names or []) if (n or "").strip()]
+    if not conv_id or not names:
+        return 0
+    rows = db.query(Message).filter(Message.conversation_id == conv_id, Message.role == "user").all()
+    changed = 0
+    for m in rows:
+        raw = m.content or ""
+        if "<!--DAEDALUS_CTX_START-->" not in raw:
+            continue
+        updated = raw
+        for arch in names:
+            if arch not in updated:
+                continue
+
+            def _repl(match: "re.Match", replaced=arch) -> str:
+                body = match.group(1) or ""
+                if replaced not in body:
+                    return match.group(0)
+                return (
+                    "<!--DAEDALUS_CTX_START-->\n"
+                    f"### Uploaded File: `{replaced}`\n"
+                    "This attachment was replaced by a later upload with the same filename. "
+                    "Do not use the previous extract. Use the current stored files for this chat.\n"
+                    "<!--DAEDALUS_CTX_END-->"
+                )
+
+            updated = re.sub(
+                r"<!--DAEDALUS_CTX_START-->([\s\S]*?)<!--DAEDALUS_CTX_END-->",
+                _repl,
+                updated,
+            )
+        if updated != raw:
+            m.content = updated
+            changed += 1
+    return changed
 
 
 def _user_turn_has_file_ctx(text: str) -> bool:
@@ -15549,7 +15650,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return await begin_computer_use_turn(db, user, conv, user_text, desktop_flag, title_task)
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
-        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text))
+        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text)) or run5.wants_downloadable_files(user_text)
+        if run5.project_has_files(user.id, conv.id) and (run5.requested_source_paths(user_text) or run5._REREAD_ASK.search(user_text or "")):
+            stem_mode = True
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
         active_model = coding_model_for_task(user_plan, model, complexity, stem_mode)
         max_out = get_max_tokens_for_task(user_plan, stem_mode, complexity)
@@ -15627,7 +15730,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         lowered_text = user_text.lower()
 
         fact_lookup = bool(needs_web_lookup(user_text))
-        if mcp_resume is None and not caps.get("deep_research_on") and turn_kind in ("easy", "search"):
+        reread_note = run5.reread_prompt(user.id, conv.id, user_text)
+        if reread_note:
+            messages.append({"role": "system", "content": reread_note})
+        if mcp_resume is None and not caps.get("deep_research_on") and turn_kind in ("easy", "search") and not stem_mode:
             fast_msgs = list(messages)
             if turn_kind == "search":
                 try:
@@ -15949,7 +16055,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                 stage_times["checklist"] = checklist_src
         cacheable = is_first_turn and not mcp_used and not live_telemetry and not sandbox_math and not allowed_urls and not any(
             m.get("role") == "system" and str(m.get("content", "")).startswith("LIVE WEB INDEX") for m in messages
-        ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip()
+        ) and not (user.memory or "").strip() and not (conv.chat_memory or "").strip() and not run5.project_has_files(user.id, conv.id)
         if version in ("sol", "astra") or _form_flag(regenerate) or str(edit_message_id or "").strip():
             cacheable = False
         cache_key = response_cache_key(user_plan, f"{active_model}|{version}", user_text) if cacheable else None
@@ -16284,6 +16390,10 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             log_user_facing_error("/chat", "empty_reply", normalize_model_slug(model) or version)
         final = box_missing_items(final) if (re.search(r"\bbox (?:all|each|every|both)\b", lowered_text) or (re.search(r"\bbox(?:ed)?\b", lowered_text) and len(requested_parts(user_text)) >= 2)) else final
         final = normalize_coordinate_hemispheres(strip_empty_links(final))
+        if take_reply_incomplete(conv.id):
+            if INCOMPLETE_OUTPUT_NOTE.strip() not in (final or ""):
+                final = (final or "").rstrip() + INCOMPLETE_OUTPUT_NOTE
+            trace_log.append("Incomplete output (length limit)")
         packed = run5.extract_named_code_files(final, user_text) or run5.extract_named_code_files(raw, user_text)
         if packed and (run5.wants_downloadable_files(user_text) or len(packed) >= 2):
             stored_files = run5.register_download_files(user.id, packed)
@@ -16458,49 +16568,150 @@ def describe_pdf_upload(filename: str, content_type: str, content: bytes, limit:
         return "server", PDF_UPLOAD_ERRORS["server"]
 
 
-def extract_text_from_uploaded_file(filename: str, content: bytes) -> Optional[str]:
+def _safe_zip_path(name: str) -> Optional[str]:
+    n = (name or "").replace("\\", "/").lstrip("/")
+    parts = [p for p in n.split("/") if p]
+    if not parts or any(p == ".." for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def unpack_uploaded_zip(content: bytes, archive_name: str = "upload.zip", hint: str = "") -> Optional[Dict[str, Any]]:
+    """Inventory scanned zip entries, then embed a bounded set of source files. A name list is not a full read."""
+    zip_text_names = {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}
+    skip_dirs = {"__macosx", "node_modules", ".git", "__pycache__", "dist", "build", ".venv", "venv", "vendor", "target"}
+    skip_base = {".ds_store", "thumbs.db"}
+    hint_l = (hint or "").lower()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(content))
+    except Exception:
+        return None
+    inventory: List[str] = []
+    skipped_counts: Dict[str, int] = {}
+    candidates: List[Tuple[int, str, str, str]] = []
+    stored: List[Tuple[str, str]] = []
+    uncompressed = 0
+    scanned = 0
+    try:
+        entries = zf.infolist()
+        truncated_scan = len(entries) > ZIP_SCAN_MAX_ENTRIES
+        for info in entries[:ZIP_SCAN_MAX_ENTRIES]:
+            scanned += 1
+            raw_name = info.filename.replace("\\", "/")
+            path = _safe_zip_path(raw_name)
+            if path is None:
+                skipped_counts["unsafe path"] = skipped_counts.get("unsafe path", 0) + 1
+                inventory.append(f"- `{raw_name}` (rejected: path traversal or absolute path)")
+                continue
+            if info.is_dir() or path.endswith("/"):
+                inventory.append(f"- `{path}/` (directory)")
+                continue
+            parts = [p.lower() for p in path.split("/")]
+            base = parts[-1] if parts else ""
+            sext = os.path.splitext(base)[1].lower()
+            if any(p in skip_dirs for p in parts):
+                skipped_counts["dependency/generated folder"] = skipped_counts.get("dependency/generated folder", 0) + 1
+                inventory.append(f"- `{path}` (skipped: dependency or generated folder)")
+                continue
+            if base in skip_base:
+                skipped_counts["junk"] = skipped_counts.get("junk", 0) + 1
+                continue
+            size = int(getattr(info, "file_size", 0) or 0)
+            if size > ZIP_FILE_MAX_BYTES:
+                skipped_counts["too large"] = skipped_counts.get("too large", 0) + 1
+                inventory.append(f"- `{path}` (skipped: {size} bytes over per-file limit)")
+                continue
+            if sext in IMAGE_EXTENSIONS or sext in VIDEO_EXTENSIONS:
+                kind = "image" if sext in IMAGE_EXTENSIONS else "video"
+                skipped_counts[kind] = skipped_counts.get(kind, 0) + 1
+                inventory.append(f"- `{path}` ({kind}, skipped)")
+                continue
+            if sext not in SUPPORTED_CODE_EXTENSIONS and base not in zip_text_names:
+                skipped_counts["unsupported type"] = skipped_counts.get("unsupported type", 0) + 1
+                inventory.append(f"- `{path}` (skipped: unsupported type)")
+                continue
+            if uncompressed + max(size, 1) > ZIP_SCAN_MAX_UNCOMPRESSED:
+                skipped_counts["archive budget"] = skipped_counts.get("archive budget", 0) + 1
+                inventory.append(f"- `{path}` (skipped: archive uncompressed budget)")
+                continue
+            try:
+                raw = zf.read(info.filename)
+            except Exception:
+                skipped_counts["unreadable"] = skipped_counts.get("unreadable", 0) + 1
+                inventory.append(f"- `{path}` (error: could not read)")
+                continue
+            uncompressed += len(raw)
+            if b"\x00" in raw[:2048]:
+                skipped_counts["binary"] = skipped_counts.get("binary", 0) + 1
+                inventory.append(f"- `{path}` (skipped: binary)")
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            stored.append((path, text[:400_000]))
+            score = 10
+            if path.lower() in hint_l or base in hint_l:
+                score += 100
+            if re.search(r"(?:^|/)(?:tests?|helpers?|config|main|init|app|src)(?:/|\.|$)", path, re.I) or base in zip_text_names:
+                score += 20
+            if sext in {".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".cs", ".java"}:
+                score += 8
+            candidates.append((score, path, sext, text))
+            inventory.append(f"- `{path}` (source, {len(text)} chars)")
+        if truncated_scan:
+            inventory.append(f"- … {len(entries) - ZIP_SCAN_MAX_ENTRIES} further zip entries were not scanned (entry cap).")
+    finally:
+        try:
+            zf.close()
+        except Exception:
+            pass
+    if not stored and not inventory:
+        return None
+    candidates.sort(key=lambda row: (-row[0], row[1]))
+    embedded: List[str] = []
+    used_paths: List[str] = []
+    total_chars = 0
+    for _score, path, sext, text in candidates:
+        if len(embedded) >= ZIP_EXTRACT_MAX_FILES or total_chars >= ZIP_EXTRACT_MAX_CHARS:
+            break
+        chunk = text[:ZIP_EXTRACT_PER_FILE_CHARS]
+        cut = "\n\n[This file continues past the prompt budget. Name this path to re-read the rest.]" if len(text) > ZIP_EXTRACT_PER_FILE_CHARS else ""
+        block = f"### File: `{path}`\n```{sext.lstrip('.') or 'text'}\n{chunk}{cut}\n```"
+        if total_chars + len(block) > ZIP_EXTRACT_MAX_CHARS + 800 and embedded:
+            break
+        embedded.append(block)
+        used_paths.append(path)
+        total_chars += len(chunk)
+    omitted = [p for _s, p, _e, _t in candidates if p not in used_paths]
+    skip_note = ", ".join(f"{n} {k}" for k, n in sorted(skipped_counts.items())) if skipped_counts else "none"
+    header = (
+        f"### Uploaded Archive: `{archive_name}`\n"
+        f"Inventory of {scanned} scanned entries ({len(candidates)} source files). "
+        f"Skipped: {skip_note}. Listing names is not the same as reading a file.\n\n"
+        + "\n".join(inventory[:220])
+        + ("\n- … additional inventory lines omitted from this prompt.\n" if len(inventory) > 220 else "\n")
+    )
+    if omitted:
+        header += (
+            f"\n{len(omitted)} source file(s) were not embedded in this prompt and remain available by path: "
+            + ", ".join(f"`{p}`" for p in omitted[:40])
+            + (f", plus {len(omitted) - 40} more" if len(omitted) > 40 else "")
+            + ". This turn is not a whole-project inspection.\n"
+        )
+    if not embedded:
+        body = "No source text was embedded from this zip (binary, encrypted, or unsupported types). The inventory above is the record of what was scanned."
+        text = header + "\n" + body
+        return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "inventory": header, "embedded": []}
+    text = header + "\n" + "\n\n".join(embedded)
+    return {"text": text[: ZIP_EXTRACT_MAX_CHARS + 4000], "files": stored, "inventory": header, "embedded": used_paths}
+
+
+def extract_text_from_uploaded_file(filename: str, content: bytes, hint: str = "") -> Optional[str]:
     ext = os.path.splitext(filename.lower())[1]
     base_lower = os.path.basename(filename.lower())
     if ext == ".zip":
-        try:
-            out = []
-            total_chars = 0
-            skipped_more = False
-            zip_text_names = {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}
-            skip_dirs = {"__macosx", "node_modules", ".git", "__pycache__"}
-            with zipfile.ZipFile(io.BytesIO(content)) as zf:
-                for info in zf.infolist():
-                    if info.is_dir() or info.file_size > 500_000:
-                        continue
-                    name = info.filename.replace("\\", "/")
-                    parts = [p.lower() for p in name.split("/")]
-                    base = parts[-1] if parts else ""
-                    if any(p in skip_dirs for p in parts) or base in {".ds_store", "thumbs.db"}:
-                        continue
-                    sext = os.path.splitext(base)[1]
-                    if sext not in SUPPORTED_CODE_EXTENSIONS and base not in zip_text_names:
-                        continue
-                    try:
-                        raw = zf.read(info.filename)
-                    except Exception:
-                        continue
-                    if b"\x00" in raw[:2048]:
-                        continue
-                    chunk = raw.decode("utf-8", errors="replace")[:ZIP_EXTRACT_PER_FILE_CHARS]
-                    out.append(f"### File: `{info.filename}`\n```{sext.lstrip('.') or 'text'}\n{chunk}\n```")
-                    total_chars += len(chunk)
-                    if len(out) >= ZIP_EXTRACT_MAX_FILES or total_chars > ZIP_EXTRACT_MAX_CHARS:
-                        skipped_more = True
-                        break
-            if not out:
-                return None
-            header = f"### Uploaded Archive: `{filename}`\nExtracted {len(out)} text file(s) from the zip.\n\n"
-            body = "\n\n".join(out)
-            if skipped_more:
-                body += "\n\n[Further files in the archive were omitted to stay within size limits.]"
-            return (header + body)[: ZIP_EXTRACT_MAX_CHARS + 800]
-        except Exception:
+        packed = unpack_uploaded_zip(content, filename, hint)
+        if not packed:
             return None
+        return packed.get("text") or None
 
     if ext in SUPPORTED_CODE_EXTENSIONS or base_lower in {"dockerfile", "makefile", "cargo.toml", "package.json", "requirements.txt", "cmakelists.txt"}:
         return f"### Uploaded File: `{filename}`\n```{ext.lstrip('.') or 'text'}\n{content.decode('utf-8', errors='replace')[:40000]}\n```"
@@ -16777,6 +16988,8 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         "thumb_line": "",
         "trace": [],
         "client_error": None,
+        "project_files": [],
+        "project_inventory": "",
     }
     pdf_payload = None
     if looks_like_pdf(fname, ctype, content[:8]):
@@ -16786,17 +16999,32 @@ async def ingest_uploaded_attachment(file: "UploadFile", content: bytes, user_pl
         pdf_payload = payload
     elif len(content) > MAX_FILE_SIZE:
         raise UploadReadError("too_large", "File too large (max 20 MB)")
-    code_payload = None if pdf_payload is not None else extract_text_from_uploaded_file(fname, content)
+    packed_zip = None
+    if ext == ".zip" and pdf_payload is None:
+        packed_zip = unpack_uploaded_zip(content, fname, cap)
+    code_payload = None if pdf_payload is not None or packed_zip is not None else extract_text_from_uploaded_file(fname, content, cap)
+    if packed_zip:
+        code_payload = packed_zip.get("text") or ""
 
     if pdf_payload is not None:
         result["trace"] = [f"Ingested PDF ({fname})"]
         result["ctx_body"] = f"### Uploaded PDF: `{fname}`\n{pdf_payload}"
         result["default_request"] = "Read this PDF and answer from it."
         return result
+    if packed_zip:
+        result["trace"] = [f"Ingested Archive ({fname})"]
+        result["code_payload"] = packed_zip.get("text") or ""
+        result["ctx_body"] = packed_zip.get("text") or ""
+        result["project_files"] = list(packed_zip.get("files") or [])
+        result["project_inventory"] = packed_zip.get("inventory") or ""
+        result["default_request"] = "Analyze, debug, and optimize this code."
+        result["upload_empty"] = not bool(packed_zip.get("files"))
+        return result
     if code_payload:
         result["trace"] = [f"Ingested Code ({fname})"]
         result["code_payload"] = code_payload
         result["ctx_body"] = code_payload
+        result["project_files"] = [(fname, content.decode("utf-8", errors="replace")[:400_000])]
         result["default_request"] = "Analyze, debug, and optimize this code."
         return result
     if ext == ".zip":
@@ -16970,6 +17198,21 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
                 return JSONResponse({"error": one["client_error"]}, status_code=400)
             ingested.append(one)
 
+        replaced_names = []
+        for item in ingested:
+            files = list(item.get("project_files") or [])
+            fname_one = item.get("fname") or "upload"
+            if files:
+                if run5.project_has_files(user.id, conv.id):
+                    replaced_names.append(fname_one)
+                run5.remember_project_files(user.id, conv.id, fname_one, files, item.get("project_inventory") or "")
+        if replaced_names:
+            supersede_replaced_upload_ctx(db, conv.id, replaced_names)
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+
         if len(ingested) == 1 and ingested[0].get("speech") and is_speech_slug(model):
             speech = ingested[0]["speech"]
             visible_bubble = _upload_visible_bubble(ingested[0], caption)
@@ -17028,6 +17271,9 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
 
         if upload_empty:
             messages.append({"role": "system", "content": run5.honest_failure("upload")})
+        reread_note = run5.reread_prompt(user.id, conv.id, caption or "")
+        if reread_note:
+            messages.append({"role": "system", "content": reread_note})
         if code_payload:
             messages.append({"role": "system", "content": STEM_DIRECTIVE})
         if any((item.get("ctx_body") or "").strip() for item in ingested):
@@ -17047,13 +17293,18 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
             )})
         messages.append({"role": "system", "content": HARD_TASK_CHECK})
 
-        active_model = route_model_for_task(user_plan, model, "hard")
+        stem_upload = bool(code_payload) or is_stem_or_coding_query(caption or fname or "")
+        active_model = coding_model_for_task(user_plan, model, "hard", stem_upload)
         served_models: List[str] = []
         SERVED_MODELS.set(served_models)
         HOLD_PRIMARY.set(version in ("1.1", "1.2"))
         STRICT_TIER.set(version if version in ("1.1", "1.2") else "")
         USE_OPENROUTER.set(version == "1.2")
         OR12_ROUTE_MODEL.set(OPENROUTER_MODEL_12_HEAVY if version == "1.2" else "")
+        if stem_upload and PAID_CODING_MODEL and active_model == PAID_CODING_MODEL:
+            STRICT_TIER.set("")
+            HOLD_PRIMARY.set(False)
+            USE_OPENROUTER.set("gpt-oss" not in PAID_CODING_MODEL.lower())
         if version in ("sol", "astra"):
             block = agent_tokens_block_reason(db, user)
             if block:
@@ -17111,6 +17362,14 @@ async def upload_file_or_image(file: List[UploadFile] = File(...), conversation_
             log_user_facing_error("/upload", "empty_reply", normalize_model_slug(model))
         final = box_missing_items(final) if re.search(r"\bbox (?:all|each|every|both)\b", caption_l) else final
         final = normalize_coordinate_hemispheres(final)
+        if take_reply_incomplete(conv.id):
+            if INCOMPLETE_OUTPUT_NOTE.strip() not in (final or ""):
+                final = (final or "").rstrip() + INCOMPLETE_OUTPUT_NOTE
+            trace_log.append("Incomplete output (length limit)")
+        packed = run5.extract_named_code_files(final, caption or "") or run5.extract_named_code_files(raw, caption or "")
+        if packed and (run5.wants_downloadable_files(caption or "") or len(packed) >= 2):
+            stored_files = run5.register_download_files(user.id, packed)
+            final = run5.attach_download_links(final, stored_files)
         used = count_rendered_sources(final, allowed_urls)
         trace_log = [(f"Synthesized {used} Live Sources" if used else "") if (x.startswith("Synthesized ") and x.endswith(" Live Sources")) else x for x in trace_log]
         trace_log = [x for x in trace_log if x]

@@ -172,8 +172,13 @@ need_assigns = {
     "ZIP_EXTRACT_MAX_FILES",
     "ZIP_EXTRACT_MAX_CHARS",
     "ZIP_EXTRACT_PER_FILE_CHARS",
+    "ZIP_SCAN_MAX_ENTRIES",
+    "ZIP_SCAN_MAX_UNCOMPRESSED",
+    "ZIP_FILE_MAX_BYTES",
+    "IMAGE_EXTENSIONS",
+    "VIDEO_EXTENSIONS",
 }
-ns.update({"os": os, "io": io, "zipfile": zipfile})
+ns.update({"os": os, "io": io, "zipfile": zipfile, "re": re})
 ns["_office_plain_text"] = lambda filename, content: None
 for node in tree.body:
     if isinstance(node, ast.Assign):
@@ -182,6 +187,8 @@ for node in tree.body:
                 exec(compile(ast.Module([node], []), "main.py", "exec"), ns)
     if isinstance(node, ast.FunctionDef) and node.name in (
         "_join_upload_ctxs",
+        "_safe_zip_path",
+        "unpack_uploaded_zip",
         "extract_text_from_uploaded_file",
         "_user_turn_has_file_ctx",
     ):
@@ -213,7 +220,8 @@ check("zip skips macosx junk", "resource-fork junk" not in text)
 check("zip does not dump png bytes", "\x89PNG" not in text)
 
 empty = extract("only-binaries.zip", make_zip([(f"img_{i}.png", b"\x89PNG" + b"\x00" * 10) for i in range(8)]))
-check("binary-only zip returns none", empty is None)
+check("binary-only zip inventories skipped images", empty is not None and "img_0.png" in empty and "skipped" in empty.lower())
+check("binary-only zip does not dump png bytes", empty is not None and "\x89PNG" not in empty)
 
 md = extract("Daedalus-Terminal-handoff.md", b"# Handoff\nRestyle the tablet UI to match Daedalus.\n")
 check("markdown extracts", md is not None and "Restyle the tablet UI to match Daedalus." in md)
