@@ -18,6 +18,7 @@
   <link rel="preload" as="image" href="/static/astrovect-logo-128.webp" type="image/webp" />
   <link rel="preload" as="font" type="font/woff2" href="/static/fonts/instrument-sans-400.woff2" crossorigin />
   <link rel="preload" as="font" type="font/woff2" href="/static/fonts/ibm-plex-mono-400.woff2" crossorigin />
+  <link rel="preload" as="font" type="font/woff2" href="/static/fonts/nova-square-400.woff2" crossorigin />
   <meta name="description" content="Daedalus by AstroVectAI. Orbit math from a sandbox, server-run Python tests, live prices and weather, and full-screen previews in the browser." />
   <style>
     @font-face {
@@ -50,6 +51,11 @@
       src: url("/static/fonts/ibm-plex-mono-500.woff2") format("woff2");
       unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
+    @font-face {
+      font-family: "Nova Square"; font-style: normal; font-weight: 400; font-display: swap;
+      src: url("/static/fonts/nova-square-400.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
     :root {
       --bg: #050507; --surface: #0c0c0f; --elevated: #16161b; --elevated-hover: #1f1f26;
       --border: rgba(255,255,255,0.08); --border-strong: rgba(255,255,255,0.16);
@@ -58,6 +64,7 @@
       --amber: #c8c8ce; --danger: #f4f4f6;
       --sans: "Instrument Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
       --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --tagline: "Nova Square", "Instrument Sans", "Segoe UI", system-ui, sans-serif;
       --fs-xs: 0.6875rem; --fs-sm: 0.8125rem; --fs-md: 0.9375rem; --fs-lg: 1.0625rem;
       --fs-xl: 1.375rem; --fs-2xl: 1.75rem; --tracking-tight: -0.028em; --tracking-caps: 0.12em;
     }
@@ -78,7 +85,8 @@
 
     #auth-screen {
       flex: 1; display: none; align-items: center; justify-content: center; padding: 24px;
-      background: radial-gradient(circle 500px at 50% -10%, rgba(255,255,255,0.07), transparent);
+      position: relative; z-index: 2;
+      background: radial-gradient(circle 500px at 50% -10%, rgba(255,255,255,0.04), transparent);
       overflow-y: auto;
     }
     .auth-card {
@@ -89,7 +97,8 @@
     .auth-logo { width: 56px; height: 56px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: center; }
     .auth-logo svg { width: 100%; height: 100%; filter: drop-shadow(0 0 12px rgba(255,255,255,0.25)); }
     .auth-card h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
-    .auth-card .sub { color: var(--muted); font-size: 0.9rem; margin: 6px 0 24px; }
+    .auth-card .site-tagline { margin: 10px auto 0; font-size: 0.84rem; line-height: 1.4; max-width: 22em; color: #d0d0d6; }
+    .auth-card .sub { color: var(--muted); font-size: 0.9rem; margin: 12px 0 24px; }
     #auth-form { text-align: left; }
     .auth-card label { display: block; font-size: 0.78rem; color: #a1a1aa; margin-bottom: 6px; font-weight: 500; }
     .auth-card input {
@@ -122,7 +131,7 @@
     .auth-card .agree-row label { display: inline; margin: 0; font-size: 0.82rem; color: #d4d4d8; line-height: 1.45; }
     .auth-card .agree-row a { color: #f4f4f6; }
 
-    #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; }
+    #chat-screen { display: none; flex-direction: column; height: 100%; position: relative; z-index: 1; background: var(--bg); }
     .chat-body { display: flex; flex: 1; min-height: 0; }
     #sidebar {
       width: 260px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
@@ -452,7 +461,15 @@
       #sidebar.open ~ .main-col #menu-btn { visibility: hidden; pointer-events: none; }
       #sidebar-overlay.open { display: block; }
     }
-    #landing { display: none; position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #000; color: #f4f4f6; -webkit-overflow-scrolling: touch; }
+    #space-bg {
+      position: fixed; inset: 0; z-index: 0; pointer-events: none; display: none;
+      background:
+        radial-gradient(ellipse 52% 22% at 72% 48%, rgba(255,255,255,0.12), transparent 68%),
+        radial-gradient(circle at 50% 42%, #121218 0%, #000 62%);
+    }
+    #space-bg.on { display: block; }
+    #space-bg canvas, #ld-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #landing { display: none; position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: transparent; color: #f4f4f6; -webkit-overflow-scrolling: touch; }
     #landing.open { display: block; }
     #landing a { color: inherit; text-decoration: none; }
     .ld-wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
@@ -469,11 +486,18 @@
     .ld-btn.solid { background: #fff; color: #000; border-color: #fff; }
     .ld-btn.solid:hover { background: #dcdce0; }
     .ld-hero { position: relative; min-height: 640px; display: flex; align-items: center; overflow: hidden; border-bottom: 1px solid rgba(255,255,255,0.08); }
-    #ld-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     .ld-hero .ld-wrap { position: relative; z-index: 1; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 40px; align-items: center; width: 100%; padding-top: 60px; padding-bottom: 60px; }
     .ld-eyebrow { font-size: 0.74rem; letter-spacing: 0.18em; text-transform: uppercase; color: #9a9aa4; margin-bottom: 16px; }
     .ld-hero h1 { font-size: clamp(2.3rem, 5.4vw, 4rem); line-height: 1.04; letter-spacing: -0.03em; font-weight: 800; }
-    .ld-hero p.lead { margin-top: 18px; font-size: 1.06rem; line-height: 1.6; color: #b8b8c0; max-width: 560px; }
+    .site-tagline {
+      font-family: var(--tagline); font-weight: 400; font-synthesis: none;
+      color: #e4e4e8;
+    }
+    .ld-hero .site-tagline {
+      margin-top: 14px; font-size: clamp(1rem, 2.2vw, 1.28rem); line-height: 1.35;
+      max-width: 22em; text-shadow: 0 1px 16px rgba(0,0,0,0.85);
+    }
+    .ld-hero p.lead { margin-top: 18px; font-size: 1.06rem; line-height: 1.6; color: #b8b8c0; max-width: 560px; text-shadow: 0 1px 12px rgba(0,0,0,0.8); }
     .ld-hero .ld-cta { display: flex; gap: 10px; margin-top: 28px; flex-wrap: wrap; }
     .ld-hero .ld-cta .ld-btn { padding: 13px 24px; font-size: 0.94rem; }
     .ld-hero picture { justify-self: center; display: block; width: min(380px, 80%); }
@@ -523,10 +547,18 @@
       .ld-actions .ld-btn:not(.solid) { display: none; }
       .ld-brand small { display: none; }
     }
-    @media (prefers-reduced-motion: reduce) { #ld-canvas { display: none; } }
-    #landing { font-family: var(--sans); -webkit-font-smoothing: antialiased; background: #050507; }
+    @media (prefers-reduced-motion: reduce) {
+      #space-bg { background:
+        radial-gradient(ellipse 46% 18% at 70% 48%, rgba(255,255,255,0.08), transparent 64%),
+        radial-gradient(circle at 50% 42%, #101014 0%, #000 62%);
+      }
+    }
+    #landing { font-family: var(--sans); -webkit-font-smoothing: antialiased; background: transparent; }
+    .ld-section, .ld-footer { background: rgba(5,5,7,0.82); }
     #landing > * { position: relative; z-index: 1; }
     #landing > nav.ld-nav { position: sticky; z-index: 5; }
+    .ld-hero > #ld-canvas { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+    .ld-hero > .ld-wrap { position: relative; z-index: 1; }
     .ld-nav { background: rgba(5,5,7,0.92); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255,255,255,0.08); }
     .ld-links a { color: #9a9aa4; }
     .ld-btn { gap: 8px; border-radius: 8px; transition: background .15s var(--ease, ease), border-color .15s, color .15s; }
@@ -953,6 +985,9 @@
 </head>
 <body>
   <div id="site-banner"></div>
+  <div id="space-bg" aria-hidden="true">
+    <canvas id="auth-space-canvas"></canvas>
+  </div>
   <div id="landing">
     <div class="ld-updates-bar" id="ld-updates-bar">
       <button type="button" class="ld-upd-open" id="ld-upd-open"><span class="ld-upd-dot" id="ld-upd-dot"></span>New Updates</button>
@@ -981,6 +1016,7 @@
         <div>
           <div class="ld-pill">AstroVectAI</div>
           <h1>Daedalus</h1>
+          <p class="site-tagline">Everyone has the freedom of thought, conscience, and knowledge of information</p>
           <p class="lead">Ask for an orbit, a proof, a BTC price, or a simulation. Arithmetic is run in a locked Python sandbox. Tests run on the server. Previews open full-screen in the browser.</p>
           <div class="ld-cta">
             <button type="button" class="ld-btn solid" data-auth="register" id="ld-hero-cta"><span>Create a free account</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
@@ -1085,6 +1121,7 @@
         <picture><source srcset="/static/astrovect-logo-128-clear.webp" type="image/webp" /><img src="/static/astrovect-logo-128-clear.png" alt="AstroVectAI" width="56" height="56" style="width:56px;height:56px;" /></picture>
       </div>
       <h1>Daedalus</h1>
+      <p class="site-tagline">Everyone has the freedom of thought, conscience, and knowledge of information</p>
       <p class="sub" id="auth-sub">Sign in to continue</p>
       <div class="auth-error" id="auth-error"></div>
       <div class="auth-note" id="auth-note"></div>
@@ -2423,7 +2460,7 @@ window.previewHtmlArtifact = function(btn) {
     const obNext2 = document.getElementById("ob-next-2");
     if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
     if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; userLabel.textContent = shown; setStatus("Ready"); maybeShowWelcome(); }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; userLabel.textContent = shown; setStatus("Ready"); maybeShowWelcome(); }
     const LIVE_STATUS = {"Thinking…": 1, "busy, retrying…": 1, "still working…": 1};
     function visibleLiveStatus(text) {
       const t = (text || "").trim();
@@ -4861,64 +4898,133 @@ window.previewHtmlArtifact = function(btn) {
     });
 
     const landingEl = document.getElementById("landing");
+    const spaceBg = document.getElementById("space-bg");
     let ldAnimId = null;
+    let spaceSeeded = false;
+    let spaceStars = [];
+    let spaceBodies = [];
+    let spaceDisk = 0;
+    let spaceLast = 0;
+    function spaceSceneOn() {
+      return !document.hidden && (landingEl.classList.contains("open") || authScreen.style.display === "flex");
+    }
+    function hideSpaceBg() {
+      if (spaceBg) spaceBg.classList.remove("on");
+      if (ldAnimId) { cancelAnimationFrame(ldAnimId); ldAnimId = null; }
+    }
+    function showSpaceBg() {
+      if (spaceBg) {
+        if (authScreen.style.display === "flex") spaceBg.classList.add("on");
+        else spaceBg.classList.remove("on");
+      }
+      startLandingCanvas();
+    }
+    function activeSpaceCanvas() {
+      if (landingEl.classList.contains("open")) return document.getElementById("ld-canvas");
+      if (authScreen.style.display === "flex") return document.getElementById("auth-space-canvas");
+      return null;
+    }
     function startLandingCanvas() {
-      const cv = document.getElementById("ld-canvas");
-      if (!cv || ldAnimId) return;
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const mobile = (window.innerWidth || 0) < 720;
-      const ctx = cv.getContext("2d");
-      if (!ctx) return;
-      const stars = Array.from({ length: mobile ? 28 : 72 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.1 + 0.2, p: Math.random() * 6.28 }));
-      const bodies = [0.16, 0.25, 0.35, 0.47].map((rad, i) => ({ rad, a: i * 1.7, w: 0.5 / Math.pow(rad * 10, 1.5) }));
-      let last = performance.now();
+      if (!spaceSeeded) {
+        spaceSeeded = true;
+        spaceStars = Array.from({ length: mobile ? 42 : 80 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.35 + 0.25, p: Math.random() * 6.28, tw: 0.55 + Math.random() * 1.15 }));
+        spaceBodies = [0.2, 0.32, 0.46, 0.62].map((rad, i) => ({ rad, a: i * 1.55, w: 0.32 / Math.pow(rad * 10, 1.25) }));
+      }
       function paint(dt) {
-        const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.25 : 2);
-        const w = cv.clientWidth, h = cv.clientHeight;
+        const cv = activeSpaceCanvas();
+        if (!cv) return;
+        const ctx = cv.getContext("2d", { alpha: true });
+        if (!ctx) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1 : 1.5);
+        const host = cv.parentElement;
+        const w = cv.clientWidth || (host && host.clientWidth) || window.innerWidth;
+        const h = cv.clientHeight || (host && host.clientHeight) || window.innerHeight;
         if (!w || !h) return;
         if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
-        for (const s of stars) {
-          s.p += dt * 1.1;
-          ctx.globalAlpha = 0.28 + 0.28 * Math.sin(s.p);
+        const authOn = authScreen.style.display === "flex";
+        const narrow = w < 900;
+        const cx = (authOn || narrow) ? w * 0.5 : w * 0.68;
+        const cy = authOn ? h * 0.46 : (narrow ? Math.min(h * 0.2, 150) : h * 0.46);
+        const scale = Math.min(w, h) * (authOn ? 0.78 : (narrow ? 0.52 : 1.05));
+        spaceDisk += dt * 0.14;
+        for (const s of spaceStars) {
+          s.p += dt * s.tw;
+          ctx.globalAlpha = 0.28 + 0.5 * (0.5 + 0.5 * Math.sin(s.p));
           ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, 6.2832); ctx.fill();
         }
         ctx.globalAlpha = 1;
-        const cx = w > 900 ? w * 0.72 : w * 0.5, cy = h * 0.5, scale = Math.min(w, h) * 0.95;
-        ctx.save(); ctx.translate(cx, cy); ctx.scale(1, 0.42);
-        ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 1;
-        for (const b of bodies) { ctx.beginPath(); ctx.arc(0, 0, b.rad * scale, 0, 6.2832); ctx.stroke(); }
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(spaceDisk * 0.22);
+        ctx.scale(1, 0.36);
+        const diskR = scale * 0.42;
+        const g = ctx.createRadialGradient(0, 0, diskR * 0.05, 0, 0, diskR);
+        g.addColorStop(0, "rgba(0,0,0,0.96)");
+        g.addColorStop(0.1, "rgba(32,32,36,0.88)");
+        g.addColorStop(0.18, "rgba(230,230,234,0.48)");
+        g.addColorStop(0.34, "rgba(110,110,116,0.2)");
+        g.addColorStop(0.62, "rgba(255,255,255,0.08)");
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, diskR, 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.22)"; ctx.lineWidth = 1.15;
+        for (const b of spaceBodies) { ctx.beginPath(); ctx.arc(0, 0, b.rad * scale, 0, 6.2832); ctx.stroke(); }
         ctx.restore();
-        const fade = ctx.createRadialGradient(cx, cy, scale * 0.06, cx, cy, scale * 0.34);
-        fade.addColorStop(0, "rgba(5,5,7,0.62)"); fade.addColorStop(0.55, "rgba(5,5,7,0.18)"); fade.addColorStop(1, "rgba(5,5,7,0)");
-        ctx.fillStyle = fade; ctx.beginPath(); ctx.arc(cx, cy, scale * 0.34, 0, 6.2832); ctx.fill();
-        for (const b of bodies) {
+        ctx.fillStyle = "#000"; ctx.beginPath(); ctx.arc(cx, cy, scale * 0.055, 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.72)"; ctx.lineWidth = 1.35;
+        ctx.beginPath(); ctx.ellipse(cx, cy, scale * 0.082, scale * 0.082 * 0.36, spaceDisk * 0.22, 0, 6.2832); ctx.stroke();
+        ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.48);
+        ctx.fillStyle = "rgba(255,255,255,0.92)";
+        ctx.beginPath();
+        const spike = scale * 0.042;
+        for (let i = 0; i < 4; i++) {
+          const a = i * 1.5708;
+          ctx.lineTo(Math.cos(a) * spike, Math.sin(a) * spike);
+          ctx.lineTo(Math.cos(a + 0.7854) * spike * 0.22, Math.sin(a + 0.7854) * spike * 0.22);
+        }
+        ctx.closePath(); ctx.fill(); ctx.restore();
+        for (const b of spaceBodies) {
           b.a += b.w * dt;
-          const x = cx + Math.cos(b.a) * b.rad * scale, y = cy + Math.sin(b.a) * b.rad * scale * 0.42;
-          ctx.fillStyle = "rgba(255,255,255,0.9)"; ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 6.2832); ctx.fill();
+          const ang = b.a + spaceDisk * 0.12;
+          const x = cx + Math.cos(ang) * b.rad * scale, y = cy + Math.sin(ang) * b.rad * scale * 0.36;
+          ctx.fillStyle = "rgba(255,255,255,0.88)"; ctx.beginPath(); ctx.arc(x, y, mobile ? 1.5 : 2.05, 0, 6.2832); ctx.fill();
         }
       }
-      if (reduce || mobile) { paint(0); return; }
+      if (reduce) { paint(0); if (ldAnimId) { cancelAnimationFrame(ldAnimId); ldAnimId = null; } return; }
+      if (ldAnimId) return;
       function frame(now) {
-        const dt = Math.min((now - last) / 1000, 0.05); last = now;
+        if (!spaceSceneOn()) { ldAnimId = null; return; }
+        const minMs = mobile ? 33 : 16;
+        if (spaceLast && now - spaceLast < minMs) { ldAnimId = requestAnimationFrame(frame); return; }
+        const dt = Math.min((now - (spaceLast || now)) / 1000, 0.05);
+        spaceLast = now;
         paint(dt);
-        ldAnimId = landingEl.classList.contains("open") ? requestAnimationFrame(frame) : null;
+        ldAnimId = requestAnimationFrame(frame);
       }
+      spaceLast = performance.now();
       ldAnimId = requestAnimationFrame(frame);
     }
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        if (ldAnimId) { cancelAnimationFrame(ldAnimId); ldAnimId = null; }
+      } else if (spaceSceneOn()) {
+        startLandingCanvas();
+      }
+    });
     function showLanding() {
       authScreen.style.display = "none"; chatScreen.style.display = "none";
       landingEl.classList.add("open");
-      const start = function () { startLandingCanvas(); };
-      if (window.requestIdleCallback) requestIdleCallback(start, { timeout: 450 });
-      else setTimeout(start, 0);
+      showSpaceBg();
     }
     function openAuthFromLanding(mode) {
       landingEl.classList.remove("open");
       setAuthMode(mode === "register" ? "register" : "login");
       mountTurnstile();
       authScreen.style.display = "flex"; chatScreen.style.display = "none";
+      showSpaceBg();
       (isRegister ? authName : authEmail).focus();
     }
     let ldSignedIn = false, ldSignedName = "";
@@ -5291,6 +5397,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     /* Premium type, chat list, and chrome. */
     html, body, #landing, button, input, textarea, select { font-family: var(--sans); }
+    .site-tagline, #landing .site-tagline, .auth-card .site-tagline { font-family: var(--tagline); }
     body { font-size: 16px; letter-spacing: -0.011em; }
     h1, h2, h3, .ld-hero h1, .empty-hero h1, .brand-header, .auth-card h1 {
       letter-spacing: var(--tracking-tight); font-weight: 600;
