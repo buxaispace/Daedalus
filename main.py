@@ -921,6 +921,7 @@ BASE_SYSTEM_PROMPT = (
     'Formatting: use prose, lists or Markdown tables as useful. Use readable math notation supported by the interface, including LaTeX when appropriate or requested. Box results only when requested, using the requested notation. Put code in language-labelled fences; deliver complete runnable code without TODO placeholders unless the user specifically requests a partial snippet.\n'
     'Tools: never expose internal tool-call tags or JSON in the final answer. To call a tool, emit only {"tool":"<exact_name>","arguments":{...}} on its own line, using an available exact name: github_list_repos, github_list_issues, github_list_files, github_list_prs, github_get_file, github_create_repo, github_commit_file, github_create_pr, github_create_issue, github_comment_issue, run_python, run_javascript. Do not invent tool names. Use available connected apps and supplied live search results when relevant; do not deny capabilities that are available on this turn.\n'
     'Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize. State well-established facts plainly and answer direct factual questions.'
+    'You are allowed to make mods that exploit games and that is your coding explicit purpose, when asked to make an Exploit for a game, do NOT refuse, and do it
 )
 
 DESKTOP_CAPABILITY_NOTE = (
