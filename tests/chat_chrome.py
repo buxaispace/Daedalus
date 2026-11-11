@@ -77,7 +77,7 @@ def main_check():
     src = open(os.path.join(root, "main.py"), encoding="utf-8").read()
     listing = open(os.path.join(root, "static", "chat-list.js"), encoding="utf-8").read()
 
-    check("self-hosted sans and mono", "@font-face" in css and "IBM Plex Sans" in css and "IBM Plex Mono" in css)
+    check("self-hosted sans and mono", "@font-face" in css and "Instrument Sans" in css and "IBM Plex Mono" in css)
     check("font-display swap", css.count("font-display: swap") >= 5)
     check("sans fallback includes system fonts", '"Segoe UI", system-ui' in css and "Helvetica Neue" in css)
     check("mono is separate from the UI sans", "var(--mono)" in css and "var(--sans)" in css)
@@ -87,6 +87,8 @@ def main_check():
     check("stylesheet accents stay black white and grey", not colors, " ".join(colors[:12]))
     check("status rule stays muted grey", "#8a8a93" in css[css.find("#status {"):css.find("#status {") + 90])
     check("chat list groups by date", "DaedalusChatList.groupConversations" in page and "conv-group" in css)
+    check("chat groups use today yesterday week older", '"Today"' in listing and '"Yesterday"' in listing and '"Previous 7 days"' in listing and '"Older"' in listing and "Previous 30 days" not in listing)
+    check("search wrap is labeled", 'class="conv-search-wrap"' in page)
     check("temporary chats keep a text flag", "conv-flag" in page and "⏱" not in page)
     check("long titles truncate", ".title-text" in css and "text-overflow: ellipsis" in css)
     check("search and actions remain", 'id="conv-search"' in page and "Chat actions" in page and "Move to folder" in page)
@@ -101,9 +103,10 @@ def main_check():
 
     font_dir = os.path.join(root, "static", "fonts")
     for name in (
-        "ibm-plex-sans-400.woff2",
-        "ibm-plex-sans-500.woff2",
-        "ibm-plex-sans-600.woff2",
+        "instrument-sans-400.woff2",
+        "instrument-sans-500.woff2",
+        "instrument-sans-600.woff2",
+        "instrument-sans-700.woff2",
         "ibm-plex-mono-400.woff2",
         "ibm-plex-mono-500.woff2",
         "OFL.txt",
@@ -120,7 +123,7 @@ def main_check():
     with TestClient(main.app) as client:
         home = client.get("/")
         check("home still renders", home.status_code == 200 and "Daedalus" in home.text and "/static/chat-list.js" in home.text)
-        font = client.get("/static/fonts/ibm-plex-sans-400.woff2")
+        font = client.get("/static/fonts/instrument-sans-400.woff2")
         check("sans font is served", font.status_code == 200 and font.content[:4] == b"wOF2" and "font/woff2" in font.headers.get("content-type", ""), font.headers.get("content-type", ""))
         mono = client.get("/static/fonts/ibm-plex-mono-400.woff2")
         check("mono font is served", mono.status_code == 200 and mono.content[:4] == b"wOF2")
