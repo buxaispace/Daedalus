@@ -16,23 +16,28 @@
   <link rel="shortcut icon" href="/favicon.ico?v=34" />
   <link rel="apple-touch-icon" href="/static/pwa-180.png" />
   <link rel="preload" as="image" href="/static/astrovect-logo-128.webp" type="image/webp" />
-  <link rel="preload" as="font" type="font/woff2" href="/static/fonts/ibm-plex-sans-400.woff2" crossorigin />
+  <link rel="preload" as="font" type="font/woff2" href="/static/fonts/instrument-sans-400.woff2" crossorigin />
   <link rel="preload" as="font" type="font/woff2" href="/static/fonts/ibm-plex-mono-400.woff2" crossorigin />
   <meta name="description" content="Daedalus by AstroVectAI. Orbit math from a sandbox, server-run Python tests, live prices and weather, and full-screen previews in the browser." />
   <style>
     @font-face {
-      font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap;
-      src: url("/static/fonts/ibm-plex-sans-400.woff2") format("woff2");
+      font-family: "Instrument Sans"; font-style: normal; font-weight: 400; font-display: swap;
+      src: url("/static/fonts/instrument-sans-400.woff2") format("woff2");
       unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     @font-face {
-      font-family: "IBM Plex Sans"; font-style: normal; font-weight: 500; font-display: swap;
-      src: url("/static/fonts/ibm-plex-sans-500.woff2") format("woff2");
+      font-family: "Instrument Sans"; font-style: normal; font-weight: 500; font-display: swap;
+      src: url("/static/fonts/instrument-sans-500.woff2") format("woff2");
       unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     @font-face {
-      font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap;
-      src: url("/static/fonts/ibm-plex-sans-600.woff2") format("woff2");
+      font-family: "Instrument Sans"; font-style: normal; font-weight: 600; font-display: swap;
+      src: url("/static/fonts/instrument-sans-600.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "Instrument Sans"; font-style: normal; font-weight: 700; font-display: swap;
+      src: url("/static/fonts/instrument-sans-700.woff2") format("woff2");
       unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     @font-face {
@@ -51,8 +56,10 @@
       --text: #f4f4f6; --muted: #9a9aa4; --user-bubble: #1e1e24; --accent: #ffffff;
       --accent-text: #050507; --indigo: #f4f4f6; --green: #e4e4e7; --cashapp: #f4f4f6;
       --amber: #c8c8ce; --danger: #f4f4f6;
-      --sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      --sans: "Instrument Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
       --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --fs-xs: 0.6875rem; --fs-sm: 0.8125rem; --fs-md: 0.9375rem; --fs-lg: 1.0625rem;
+      --fs-xl: 1.375rem; --fs-2xl: 1.75rem; --tracking-tight: -0.028em; --tracking-caps: 0.12em;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -1116,8 +1123,11 @@
     <div id="sidebar-overlay"></div>
     <div class="chat-body">
         <aside id="sidebar">
-        <div class="sidebar-top"><button type="button" id="new-chat-btn">+ New chat</button></div>
-        <input id="conv-search" type="search" placeholder="Search chats" autocomplete="off" aria-label="Search chats" />
+        <div class="sidebar-top"><button type="button" id="new-chat-btn">New chat</button></div>
+        <label class="conv-search-wrap">
+          <svg class="conv-search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 16.5 20 20.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input id="conv-search" type="search" placeholder="Search chats" autocomplete="off" aria-label="Search chats" />
+        </label>
         <div id="conv-folders"></div>
         <div id="conv-list"></div>
         <div class="sidebar-foot"><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
@@ -3857,22 +3867,60 @@ window.previewHtmlArtifact = function(btn) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
+    async function deleteConversation(c) {
+      if (!confirm("Delete this chat?")) return;
+      const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
+      const d = await r.json(); currentConvId = d.conversation_id; localStorage.setItem("nebula_conv", String(currentConvId));
+      refreshConversations(); loadHistory();
+    }
+    async function renameConversationPrompt(c, initial) {
+      const t = prompt("Rename chat:", initial || c.title || "New chat");
+      if (t && t.trim()) { await patchConversation(c.id, { title: t.trim() }); refreshConversations(); }
+    }
+    function startInlineRename(item, c) {
+      const open = item.querySelector(".conv-open");
+      const title = item.querySelector(".title-text");
+      if (!open || !title || item.querySelector(".conv-rename-input")) return;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "conv-rename-input";
+      input.value = c.title || (c.temporary ? "Temporary chat" : "New chat");
+      input.setAttribute("aria-label", "Rename chat");
+      input.maxLength = 120;
+      title.replaceWith(input);
+      input.focus();
+      input.select();
+      let done = false;
+      const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const next = (input.value || "").trim();
+        if (save && next && next !== (c.title || "")) {
+          await patchConversation(c.id, { title: next });
+          refreshConversations();
+          return;
+        }
+        refreshConversations();
+      };
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      });
+      input.addEventListener("blur", () => finish(true));
+      input.addEventListener("click", (e) => e.stopPropagation());
+    }
     function openConvMenu(btn, c, ev) {
       ev.stopPropagation(); closeConvMenu();
       const menu = document.createElement("div"); menu.className = "conv-more";
       const actions = [
-        ["Rename", async () => { const t = prompt("Rename chat:", c.title || "New chat"); if (t && t.trim()) { await patchConversation(c.id, { title: t.trim() }); refreshConversations(); } }],
+        ["Rename", async () => { await renameConversationPrompt(c); }],
         ["Move to folder", async () => { const f = prompt("Folder name (blank to remove):", c.folder || ""); if (f !== null) { await patchConversation(c.id, { folder: f.trim() }); refreshConversations(); } }],
         ["Copy share link", () => shareConversation(c.id)],
         ["Revoke share link", async () => { await fetch("/conversations/" + c.id + "/share", { method: "DELETE", headers: authHeaders() }); setStatus("Share link revoked", "var(--green)"); }],
         ["Export Markdown", () => exportConversation(c.id, "md")],
         ["Export PDF", () => exportConversation(c.id, "pdf")],
-        ["Delete", async () => {
-          if (!confirm("Delete this chat?")) return;
-          const r = await fetch("/conversations/" + c.id, { method: "DELETE", headers: authHeaders() });
-          const d = await r.json(); currentConvId = d.conversation_id; localStorage.setItem("nebula_conv", String(currentConvId));
-          refreshConversations(); loadHistory();
-        }],
+        ["Delete", async () => { await deleteConversation(c); }],
       ];
       actions.forEach(([label, fn]) => {
         const b = document.createElement("button"); b.type = "button"; b.textContent = label;
@@ -3905,7 +3953,7 @@ window.previewHtmlArtifact = function(btn) {
       const item = document.createElement("div");
       const full = c.title || (c.temporary ? "Temporary chat" : "New chat");
       item.className = "conv-item" + (c.id === currentConvId ? " active" : "") + (c.temporary ? " temp" : "");
-      item.innerHTML = '<button type="button" class="conv-open"><span class="title-text"></span></button><span class="conv-flag">Temporary</span><button type="button" class="more" title="Chat actions" aria-label="Chat actions">⋯</button>';
+      item.innerHTML = '<button type="button" class="conv-open"><span class="title-text"></span></button><span class="conv-flag">Temporary</span><div class="conv-tools"><button type="button" class="conv-rename" title="Rename" aria-label="Rename"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" class="conv-delete" title="Delete" aria-label="Delete"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M8 7l1 12h6l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" class="more" title="Chat actions" aria-label="Chat actions">⋯</button></div>';
       const open = item.querySelector(".conv-open");
       open.title = full;
       open.setAttribute("aria-label", full + (c.temporary ? ", temporary chat" : ""));
@@ -3914,11 +3962,17 @@ window.previewHtmlArtifact = function(btn) {
       open.addEventListener("click", () => {
         currentConvId = c.id; localStorage.setItem("nebula_conv", String(c.id)); closeSidebar(); refreshConversations(); loadHistory();
       });
-      open.addEventListener("dblclick", async () => {
-        const nextTitle = prompt("Rename chat:", c.title || "New chat");
-        if (!nextTitle || !nextTitle.trim()) return;
-        await patchConversation(c.id, { title: nextTitle.trim() });
-        refreshConversations();
+      open.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        startInlineRename(item, c);
+      });
+      item.querySelector(".conv-rename").addEventListener("click", (e) => {
+        e.stopPropagation();
+        startInlineRename(item, c);
+      });
+      item.querySelector(".conv-delete").addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteConversation(c);
       });
       item.querySelector(".more").addEventListener("click", (e) => openConvMenu(e.currentTarget, c, e));
       convList.appendChild(item);
@@ -5234,6 +5288,111 @@ window.previewHtmlArtifact = function(btn) {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
       }
+    }
+    /* Premium type, chat list, and chrome. */
+    html, body, #landing, button, input, textarea, select { font-family: var(--sans); }
+    body { font-size: 16px; letter-spacing: -0.011em; }
+    h1, h2, h3, .ld-hero h1, .empty-hero h1, .brand-header, .auth-card h1 {
+      letter-spacing: var(--tracking-tight); font-weight: 600;
+    }
+    .ld-hero h1 { font-weight: 700; font-size: clamp(2.35rem, 5.2vw, 3.85rem); line-height: 1.02; }
+    .ld-section h2 { font-weight: 600; }
+    .ld-kicker, .ld-eyebrow, .ld-pill, .conv-group, .badge, .ran-result-label {
+      letter-spacing: var(--tracking-caps); font-weight: 600;
+    }
+    #sidebar {
+      width: 292px; background: #08080b; border-right: 1px solid rgba(255,255,255,0.07);
+      box-shadow: 8px 0 28px rgba(0,0,0,0.22);
+    }
+    .sidebar-top { padding: 16px 14px 8px; }
+    #new-chat-btn {
+      background: #fff; color: #050507; border: 1px solid #fff; border-radius: 12px;
+      min-height: 42px; font-weight: 600; letter-spacing: -0.02em;
+      box-shadow: 0 1px 0 rgba(255,255,255,0.35) inset, 0 8px 20px rgba(0,0,0,0.18);
+      transition: background .16s var(--ease), transform .16s var(--ease), box-shadow .16s var(--ease);
+    }
+    #new-chat-btn:hover { background: #ececf1; }
+    #new-chat-btn:active { transform: translateY(1px); }
+    .conv-search-wrap {
+      display: flex; align-items: center; gap: 8px; margin: 0 14px 12px; padding: 0 12px;
+      min-height: 40px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.12);
+      background: #101014; color: #9a9aa4; transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+    }
+    .conv-search-wrap:focus-within {
+      border-color: rgba(255,255,255,0.42); color: #f4f4f6;
+      box-shadow: 0 0 0 3px rgba(255,255,255,0.06);
+    }
+    .conv-search-icon { flex: none; opacity: 0.72; }
+    #conv-search {
+      width: 100%; margin: 0; padding: 9px 0; border: 0; background: transparent;
+      color: #f4f4f6; font: inherit; font-size: 0.88rem; outline: none;
+      appearance: none; -webkit-appearance: none;
+    }
+    #conv-search::-moz-search-clear-button, #conv-search::-webkit-search-cancel-button { display: none; }
+    #conv-list { padding: 0 8px 18px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.14) transparent; }
+    .conv-group {
+      position: sticky; top: 0; z-index: 1; margin: 12px 6px 6px; padding: 8px 8px 7px;
+      color: #8e8e98; font-size: 0.66rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+      background: linear-gradient(#08080b 72%, rgba(8,8,11,0));
+    }
+    .conv-group:first-child { margin-top: 2px; }
+    .conv-empty { margin: 18px 12px; color: #9a9aa4; font-size: 0.84rem; line-height: 1.5; }
+    .conv-item {
+      display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 8px 8px 8px 10px;
+      margin-bottom: 2px; border-radius: 11px; border: 1px solid transparent; color: #c4c4cc;
+      transition: background .14s var(--ease), border-color .14s var(--ease), color .14s var(--ease), box-shadow .14s var(--ease);
+    }
+    .conv-item:hover {
+      background: rgba(255,255,255,0.045); color: #f4f4f6; border-color: rgba(255,255,255,0.06);
+    }
+    .conv-item.active {
+      background: rgba(255,255,255,0.08); color: #fff; border-color: rgba(255,255,255,0.12);
+      box-shadow: inset 2px 0 0 #fff, 0 6px 18px rgba(0,0,0,0.18);
+    }
+    .conv-tools { display: flex; align-items: center; gap: 1px; flex: none; }
+    .conv-rename, .conv-delete, .conv-item .more {
+      width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: none; color: #a1a1aa; border-radius: 7px; cursor: pointer;
+      opacity: 0; pointer-events: none; transition: opacity .14s var(--ease), background .14s var(--ease), color .14s var(--ease);
+    }
+    .conv-item:hover .conv-rename, .conv-item:hover .conv-delete, .conv-item:hover .more,
+    .conv-item:focus-within .conv-rename, .conv-item:focus-within .conv-delete, .conv-item:focus-within .more,
+    .conv-item.active .conv-rename, .conv-item.active .conv-delete, .conv-item.active .more {
+      opacity: 1; pointer-events: auto;
+    }
+    .conv-rename:hover, .conv-delete:hover, .conv-item .more:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .conv-rename-input {
+      width: 100%; min-width: 0; background: #0c0c10; color: #fff; border: 1px solid rgba(255,255,255,0.28);
+      border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 0.84rem; outline: none;
+    }
+    header {
+      padding: 12px 20px; min-height: 60px; background: rgba(5,5,7,0.88);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    .brand-header { font-size: 1.02rem; font-weight: 600; }
+    .auth-card, .sheet-card, .ld-upd-card, .apps-sheet-card, .welcome-card, .plans-card {
+      box-shadow: 0 24px 70px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.04);
+    }
+    .input-row {
+      border-radius: 20px; border: 1px solid rgba(255,255,255,0.12);
+      box-shadow: 0 10px 36px rgba(0,0,0,0.38), 0 1px 0 rgba(255,255,255,0.04) inset;
+    }
+    .empty-hero h1 { font-size: clamp(1.7rem, 3vw, 2.15rem); font-weight: 600; }
+    .empty-hero p { font-size: 0.95rem; color: #a8a8b0; }
+    .msg.ai .body { font-size: 16.5px; line-height: 1.7; }
+    .starter-card {
+      border-radius: 14px; transition: border-color .16s var(--ease), background .16s var(--ease), box-shadow .16s var(--ease);
+    }
+    .starter-card:hover { box-shadow: 0 10px 28px rgba(0,0,0,0.28); border-color: rgba(255,255,255,0.22); }
+    .conv-more { box-shadow: 0 16px 48px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.06); }
+    .sidebar-foot { border-top: 1px solid rgba(255,255,255,0.06); padding: 12px 16px 16px; font-size: 0.76rem; }
+    @media (hover: none) {
+      .conv-rename, .conv-delete, .conv-item .more { opacity: 1; pointer-events: auto; }
+    }
+    @media (max-width: 720px) {
+      #sidebar { width: min(292px, 86vw); box-shadow: 18px 0 50px rgba(0,0,0,0.55); }
+      .conv-item { min-height: 44px; }
     }
   </style>
   <script>

@@ -20,13 +20,8 @@
     var diff = Math.round((today - then) / 86400000);
     if (diff <= 0) return "Today";
     if (diff === 1) return "Yesterday";
-    if (diff < 7) return "Previous 7 days";
-    if (diff < 30) return "Previous 30 days";
-    try {
-      return when.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-    } catch (e) {
-      return "Earlier";
-    }
+    if (diff <= 7) return "Previous 7 days";
+    return "Older";
   }
 
   function groupConversations(list, now) {
