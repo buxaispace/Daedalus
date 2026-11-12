@@ -58,7 +58,23 @@ import dll_inspect
 import dll_compile
 import large_upload
 
-app = FastAPI(title="Daedalus")
+
+def _openapi_docs_enabled() -> bool:
+    """Swagger UI, ReDoc, and /openapi.json. Off on Render unless ENABLE_OPENAPI_DOCS=1."""
+    explicit = (os.getenv("ENABLE_OPENAPI_DOCS") or "").strip().lower()
+    if explicit:
+        return explicit not in ("0", "false", "off", "no")
+    # Render sets RENDER=true on every service. Local/dev typically does not.
+    return not bool((os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or "").strip())
+
+
+_docs_on = _openapi_docs_enabled()
+app = FastAPI(
+    title="Daedalus",
+    docs_url="/docs" if _docs_on else None,
+    redoc_url="/redoc" if _docs_on else None,
+    openapi_url="/openapi.json" if _docs_on else None,
+)
 
 
 def _git_head_commit() -> str:
