@@ -47,13 +47,14 @@ _GH_URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", re.I)
 
 GITHUB_READ_TOOLS = (
     "github_list_repos", "github_list_issues", "github_list_files", "github_list_prs", "github_get_file",
+    "github_list_commits", "github_get_issue", "github_search_code",
 )
 GITHUB_WRITE_TOOLS = (
     "github_create_repo", "github_commit_file", "github_create_pr", "github_create_issue", "github_comment_issue",
 )
-GMAIL_TOOLS = ("gmail_search", "gmail_save_draft")
-CALENDAR_TOOLS = ("calendar_list_events",)
-DRIVE_TOOLS = ("drive_search",)
+GMAIL_TOOLS = ("gmail_search", "gmail_list_labels", "gmail_get_message", "gmail_save_draft")
+CALENDAR_TOOLS = ("calendar_list_events", "calendar_list_calendars", "calendar_search_events")
+DRIVE_TOOLS = ("drive_search", "drive_list_recent", "drive_get_file")
 SANDBOX_TOOLS = ("run_python", "run_javascript")
 APP_TOOLS = {
     "github": GITHUB_READ_TOOLS + GITHUB_WRITE_TOOLS,
@@ -63,7 +64,7 @@ APP_TOOLS = {
 }
 APP_READ_TOOLS = {
     "github": GITHUB_READ_TOOLS,
-    "gmail": ("gmail_search",),
+    "gmail": ("gmail_search", "gmail_list_labels", "gmail_get_message"),
     "calendar": CALENDAR_TOOLS,
     "drive": DRIVE_TOOLS,
 }
@@ -106,6 +107,17 @@ TOOL_ALIASES = {
     "github_create_pr": "github_create_pr",
     "github_create_issue": "github_create_issue",
     "github_comment_issue": "github_comment_issue",
+    "github_list_commits": "github_list_commits",
+    "list_commits": "github_list_commits",
+    "github_get_issue": "github_get_issue",
+    "github_search_code": "github_search_code",
+    "search_code": "github_search_code",
+    "gmail_list_labels": "gmail_list_labels",
+    "gmail_get_message": "gmail_get_message",
+    "calendar_list_calendars": "calendar_list_calendars",
+    "calendar_search_events": "calendar_search_events",
+    "drive_list_recent": "drive_list_recent",
+    "drive_get_file": "drive_get_file",
     "run_python": "run_python",
     "execute_python": "run_python",
     "python_sandbox": "run_python",

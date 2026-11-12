@@ -1094,7 +1094,7 @@
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app and send the shown amount on Cash App with your payment code in the note. Your account upgrades for 30 days once the payment is confirmed. Premium’s first month is $4.50, then $8. Dev’s first month is $7.50, then $15. Those first-month prices are once per account and once per Cash App handle.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>The desktop app is not publicly released. Computer use is not included with Free, Plus, or Premium.</p></details>
-          <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Example:</p>
+          <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Full reference, limits, errors, and examples in many languages: <a href="/api-docs">API documentation</a>. Example:</p>
             <p style="font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#c9c9d3;background:#0c0c10;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 12px;overflow-x:auto;white-space:pre;margin:8px 0 0">curl https://astrovect.online/api/v1/chat \
   -H "Authorization: Bearer dk_your_key" \
   -H "Content-Type: application/json" \
@@ -1105,7 +1105,7 @@
     </section>
 
     <footer class="ld-footer">
-      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="/status">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
+      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/api-docs">API</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="/status">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
     <div id="pwa-install" role="region" aria-label="Install Daedalus">
       <p>Install Daedalus on this device. It opens as its own app, without the browser chrome.</p>

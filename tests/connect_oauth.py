@@ -72,18 +72,30 @@ async def fake_http(method, url, headers=None, data=None, json_body=None, params
         return 200, [{"number": 2, "title": "Add login", "html_url": "https://github.com/ada/demo/pull/2"}]
     if "api.github.com" in url and "/issues/" in url and url.rstrip("/").endswith("/comments") and method == "POST":
         return 201, {"html_url": "https://github.com/ada/demo/issues/3#issuecomment-1"}
+    if "api.github.com" in url and "/commits" in url:
+        return 200, [{"sha": "abc1234def", "commit": {"message": "Fix the door\n\nmore"}}]
+    if "api.github.com" in url and "/search/code" in url:
+        return 200, {"items": [{"path": "src/app.py"}]}
+    if "api.github.com" in url and "/issues/" in url and method == "GET" and not url.rstrip("/").endswith("/comments"):
+        return 200, {"number": 3, "title": "Fix the door", "state": "open", "body": "The latch sticks."}
     if "api.github.com" in url and url.rstrip("/").endswith("/issues"):
         if method == "POST":
             return 201, {"html_url": "https://github.com/ada/demo/issues/4", "number": 4}
         return 200, [{"number": 3, "title": "Fix the door"}]
     if url.endswith("/users/me/messages"):
         return 200, {"messages": [{"id": "m1"}]}
+    if "/users/me/labels" in url:
+        return 200, {"labels": [{"name": "INBOX"}, {"name": "SENT"}]}
     if "/users/me/messages/" in url:
         return 200, {"snippet": "hello there", "payload": {"headers": [{"name": "Subject", "value": "Hi"}, {"name": "From", "value": "a@b.c"}]}}
     if url.endswith("/users/me/drafts"):
         return 200, {"id": "d1"}
+    if "/calendar/v3/users/me/calendarList" in url:
+        return 200, {"items": [{"summary": "Primary"}]}
     if "/calendar/v3/" in url and url.endswith("/events"):
         return 200, {"items": [{"summary": "Standup", "start": {"dateTime": "2026-10-30T15:00:00Z"}}]}
+    if "/drive/v3/files/" in url:
+        return 200, {"id": "f1", "name": "Notes.txt", "mimeType": "text/plain", "modifiedTime": "2026-11-01T00:00:00Z"}
     if url.startswith("https://www.googleapis.com/drive/v3/files"):
         return 200, {"files": [{"id": "f1", "name": "Notes.txt", "mimeType": "text/plain"}]}
     return 500, {"error": "unexpected"}
@@ -154,7 +166,8 @@ def main_check():
         write_tools = {t["name"]: t for t in main.CONNECT_TOOLS["github"]}
         check("github write tools need confirmation", all(main.mcp_tool_is_destructive(write_tools[name]) for name in write_names))
         read_tools = {t["name"]: t for t in main.CONNECT_TOOLS["github"]}
-        check("github read tools are not destructive", not any(main.mcp_tool_is_destructive(read_tools[name]) for name in ("github_list_repos", "github_list_issues", "github_list_prs", "github_list_files")))
+        check("github read tools are not destructive", not any(main.mcp_tool_is_destructive(read_tools[name]) for name in ("github_list_repos", "github_list_issues", "github_list_prs", "github_list_files", "github_get_file", "github_list_commits", "github_get_issue", "github_search_code")))
+        check("github connection lists extra read tools", "github_list_commits" in (conn.tools_cache or "") and "github_search_code" in (conn.tools_cache or "") and "github_get_issue" in (conn.tools_cache or ""))
 
         async def boom(*_a, **_k):
             raise RuntimeError("mcp should not run")
@@ -215,6 +228,10 @@ def main_check():
         files = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_files", {"owner": "ada", "repo": "demo"}))
         license_txt = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_files", {"owner": "ada", "repo": "demo", "path": "LICENSE"}))
         check("prs and files reads use the github token", "Add login" in prs and "README.md" in files and "MIT" in license_txt and CALLS[-1]["headers"].get("Authorization") == "Bearer gho_test")
+        commits = asyncio.run(main.connect_call_tool(db, user, "github", "github_list_commits", {"owner": "ada", "repo": "demo"}))
+        issue_one = asyncio.run(main.connect_call_tool(db, user, "github", "github_get_issue", {"owner": "ada", "repo": "demo", "number": 3}))
+        code_hits = asyncio.run(main.connect_call_tool(db, user, "github", "github_search_code", {"owner": "ada", "repo": "demo", "q": "Hello"}))
+        check("new github reads", "Fix the door" in commits and "latch" in issue_one and "src/app.py" in code_hits)
         cap = main.live_capabilities_note([conn], web=True)
         check("prompt names github and forbids claiming no access", "GitHub" in cap and "github_list_repos" in cap and "never say you cannot access a connected app" in cap.lower())
         check("prompt says web search is available", "search the web" in cap.lower() and "duckduckgo" in cap.lower() and "never say you cannot browse the web" in cap.lower())
@@ -245,10 +262,16 @@ def main_check():
         check("expired google token is refreshed", bearer == "ya29_new" and refreshed.get("access_token") == "ya29_new" and refreshed.get("refresh_token") == "1//old" and refresh_call["data"].get("grant_type") == "refresh_token")
 
         mail = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_search", {"q": "newer_than:7d"}))
+        labels = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_list_labels", {}))
+        one_mail = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_get_message", {"id": "m1"}))
         draft = asyncio.run(main.connect_call_tool(db, user, "gmail", "gmail_save_draft", {"to": "a@b.c", "subject": "Hi", "body": "Draft body"}))
         events = asyncio.run(main.connect_call_tool(db, user, "calendar", "calendar_list_events", {}))
+        cals = asyncio.run(main.connect_call_tool(db, user, "calendar", "calendar_list_calendars", {}))
         files = asyncio.run(main.connect_call_tool(db, user, "drive", "drive_search", {"query": "Notes"}))
+        recent = asyncio.run(main.connect_call_tool(db, user, "drive", "drive_list_recent", {}))
+        meta = asyncio.run(main.connect_call_tool(db, user, "drive", "drive_get_file", {"id": "f1"}))
         check("gmail search calendar and drive use the refreshed token", "Hi" in mail and "hello there" in mail and draft == "Draft saved." and "Standup" in events and "Notes.txt" in files and CALLS[-1]["headers"].get("Authorization") == "Bearer ya29_new")
+        check("new gmail calendar drive reads", "INBOX" in labels and "Hi" in one_mail and "Primary" in cals and "Notes.txt" in recent and "f1" in meta)
         sent_before = len(CALLS)
         blocked = asyncio.run(main.connect_call_tool(db, user, "gmail", "send_email", {"action": "send"}))
         check("gmail send stays blocked with no request", blocked.startswith("Daedalus does not send email") and len(CALLS) == sent_before)

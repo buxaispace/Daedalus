@@ -113,6 +113,7 @@ You agree **not** to use the Service to:
 - Create malware, phish, commit fraud, impersonate others, or mislead people about who created AI-generated content in a harmful way
 - Infringe anyone's copyright, trademark, privacy, or other rights
 - Collect or share other people's personal information without permission
+- Use the GitHub compile feature to build game cheats, griefing mod menus, malware, credential or token stealers, RATs, or similar tools meant to harm other people
 - Use code execution, web features, Connect Apps, or computer use to attack, overload, or access systems you are not authorized to access
 - Interfere with, disrupt, reverse engineer, or try to gain unauthorized access to the Service or its systems, except where the law allows this
 - Resell or offer the Service to others without our written permission
