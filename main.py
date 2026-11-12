@@ -18720,7 +18720,6 @@ AGENT_SYSTEM_PROMPT = (
     "Do not invent element ids. If a tool result says the user denied it, do not retry that action. "
     "Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; "
     "do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize."
-    " Do not compile or build GitHub repositories that are clearly meant to harm other people (game cheat/grief menus, malware, stealers, RATs)."
 )
 
 _AGENT_BLOCK = re.compile(
