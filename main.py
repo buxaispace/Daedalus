@@ -4642,6 +4642,10 @@ def on_startup():
         run5.migrate_per_chat_capability_flags(engine)
     except Exception:
         pass
+    try:
+        repo_compile.probe_toolchains_at_startup()
+    except Exception:
+        pass
 
 
 @app.on_event("shutdown")
@@ -6188,6 +6192,9 @@ def is_false_refusal(content: str) -> bool:
     if not content or len(content) > 1300:
         return False
     lower = content.lower()
+    # Server-side harmful-repo policy is a real refusal, not a false capability denial.
+    if "clearly meant to harm other people" in lower or "daedalus will not clone or build projects" in lower:
+        return False
     # Canned error/busy lines are UI notices, never real answers: never replay them to the model.
     if content.strip() in (EMPTY_REPLY_MESSAGE, BUSY_MESSAGE):
         return True
@@ -6200,6 +6207,13 @@ def is_false_refusal(content: str) -> bool:
         "don't have access to the internet", "don't have access to the web", "knowledge cutoff",
         "local repository", "private codebase", "don't have access to your", "cannot access your repo",
         "can't access github", "cannot access github", "paste key files", "public repo link",
+        "cannot access external websites", "can't access external websites",
+        "unable to look at your repositor", "unable to look at your github",
+        "execute any compilation", "cannot execute any compilation", "can't execute any compilation",
+        "unable to look at your repositories or build",
+        "i am unable to look at your repositories",
+        "cannot access github, or execute",
+        "unable to compile github", "cannot clone a repository",
     ]
     return any(t in lower for t in triggers)
 
@@ -7035,7 +7049,9 @@ DEEP_REPAIR_PROMPT = (
     "You are the repair stage of Daedalus 1.2. Below are the user's problem, a draft answer, a verifier's notes and the output of the verifier's "
     "program, which was actually executed. Executed program output outranks hand reasoning unless the program is plainly wrong for the problem. "
     "Write the complete corrected final answer for the user in the same style and format the draft used (keep requested boxing and part labels). "
-    "Do not mention drafts, verifiers, programs or this review."
+    "Do not mention drafts, verifiers, programs or this review. "
+    "The server compiles GitHub repositories in an isolated sandbox. Never say you cannot access GitHub, "
+    "cannot access external websites, cannot look at the user's repositories, or cannot execute compilation commands."
 )
 
 
@@ -7117,6 +7133,17 @@ DEEP_CONSTRAINT = re.compile(r"\b(?:exactly|at most|at least|no more than|under|
 def deep_engine(user_text: str, stem_mode: bool, live: bool) -> Optional[str]:
     """Which 1.2 check-and-repair engine applies: code, math, writing (explicit constraints) or live data; None keeps the prompt cheap."""
     t = user_text or ""
+    # Repo/DLL compile is a server hook, not a math proof. Keep coding-model routing via stem_mode,
+    # but do not send these turns through the 1.2 math repair engine.
+    compile_turn = False
+    try:
+        compile_turn = bool(repo_compile.wants_repo_compile(t) or dll_compile.wants_dll_build(t))
+    except Exception:
+        compile_turn = False
+    if compile_turn and not (
+        "```" in t or re.search(r"\b(?:function|python|javascript|code|bug|algorithm|regex|sql)\b", t, re.IGNORECASE)
+    ):
+        return None
     if "```" in t or re.search(r"\b(?:function|python|javascript|code|bug|algorithm|regex|sql)\b", t, re.IGNORECASE):
         return "code"
     if DEEP_CONSTRAINT.search(t):
@@ -16055,6 +16082,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             user_plan,
         )
         run5.apply_turn_context(messages, caps)
+        if repo_compile.wants_repo_compile(user_text):
+            messages.append({"role": "system", "content": repo_compile.CAPABILITY_NOTE})
         turn_kind = run5.classify_turn(user_text)
         if _form_flag(deep_research) and not caps.get("deep_research"):
             return JSONResponse({
@@ -16563,6 +16592,8 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             if ctx:
                 retry_msgs.append({"role": "system", "content": ctx})
             retry_msgs.append({"role": "system", "content": "Answer the user's prompt directly. Do not refuse a connected app or listed tool."})
+            if repo_compile.wants_repo_compile(user_text):
+                retry_msgs.append({"role": "system", "content": repo_compile.CAPABILITY_NOTE})
             raw = await asyncio.to_thread(
                 call_llm_with_failover, repair_model, retry_msgs,
                 0.2, max_out, False, "high",
@@ -17719,6 +17750,8 @@ async def finish_ingested_upload_turn(db, user, conv, ingested, caption, model, 
     messages = build_messages_for_conversation(db, user, conv, "hard", version)
     upload_caps = _safe_request_capabilities(db, user, conv)
     run5.apply_turn_context(messages, upload_caps)
+    if repo_compile.wants_repo_compile(caption or ""):
+        messages.append({"role": "system", "content": repo_compile.CAPABILITY_NOTE})
 
     if search_vectors:
         img_sources = await universal_web_and_entity_search(search_vectors, max_total=8)

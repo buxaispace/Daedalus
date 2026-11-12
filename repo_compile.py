@@ -27,30 +27,32 @@ REPO_MAX_BYTES = max(1_000_000, int(os.getenv("DAEDALUS_REPO_MAX_BYTES", str(40 
 REPO_MAX_FILES = 400
 OUTPUT_MAX_BYTES = 4_000_000
 
-_REPO_ASK = re.compile(
-    r"(?:"
-    r"\b(?:compile|build|export)\b.{0,120}\b(?:github|repo|repositor)"
-    r"|"
-    r"\b(?:github\.com/|https://github\.com/).{0,80}\b(?:compile|build|export|dll|exe|jar|zip)\b"
-    r"|"
-    r"\b(?:compile|build|export)\b.{0,80}\b(?:dll|exe|jar|\.zip)\b.{0,80}\b(?:github|repo)"
-    r")",
-    re.I | re.S,
-)
+# Word-order independent: a compile/build/export verb (or build+artifact) plus a
+# GitHub signal (the words github/repo, a github.com URL, or owner/name). A slug
+# is NOT required — missing-repo turns ask which repository to compile.
+_COMPILE_VERB = re.compile(r"\b(?:compile|build|export|produce)\b", re.I)
+_ARTIFACT = re.compile(r"\b(?:dll|exe|jar|\.zip|zip\b|class[\s-]*librar)", re.I)
+_REPO_WORD = re.compile(r"\b(?:github|repos?|repositor(?:y|ies))\b|github\.com/", re.I)
+_SLUG_STOP = {
+    "http", "https", "www", "and", "or", "a", "an", "the", "to", "of", "in", "on",
+    "at", "for", "my", "your", "our", "this", "that", "with", "from", "into",
+}
 
 _FORMAT = re.compile(r"\.(dll|exe|jar|zip|so|a)\b", re.I)
 
 _WRAP_PY = dll_compile._WRAP_PY
 
+CAPABILITY_NOTE = (
+    "The server compiles GitHub repositories in an isolated sandbox on this turn. "
+    "It can clone a named owner/name or github.com URL and attempt a build. "
+    "Never say you cannot access GitHub, cannot access external websites, cannot look at "
+    "the user's repositories, or cannot execute compilation commands. Do not refuse GitHub "
+    "or compile access. If no repository was named, ask which owner/name or github.com URL "
+    "to compile, or use a connected GitHub repo list when it is supplied. "
+    "The server reports which compilers are actually installed; do not invent a successful binary."
+)
 
-def wants_repo_compile(text: str) -> bool:
-    t = text or ""
-    if not _REPO_ASK.search(t) and not (
-        re.search(r"github\.com/", t, re.I) and re.search(r"\b(?:compile|build|export)\b", t, re.I)
-    ):
-        return False
-    owner, repo = parse_github_repo(t)
-    return bool(owner and repo)
+_CACHED_TOOLCHAINS: Optional[Dict[str, Any]] = None
 
 
 def parse_github_repo(text: str) -> Tuple[str, str]:
@@ -64,9 +66,27 @@ def parse_github_repo(text: str) -> Tuple[str, str]:
         return "", ""
     owner = m.group(1)
     repo = m.group(2).removesuffix(".git")
-    if owner.lower() in {"http", "https", "www"}:
+    if owner.lower() in _SLUG_STOP or repo.lower() in _SLUG_STOP:
         return "", ""
     return owner, repo
+
+
+def wants_repo_compile(text: str) -> bool:
+    """True when the user asked to compile/build/export a GitHub repo, even without a slug."""
+    t = text or ""
+    if not _COMPILE_VERB.search(t):
+        return False
+    owner, repo = parse_github_repo(t)
+    has_github = bool(owner and repo) or bool(_REPO_WORD.search(t))
+    if not has_github:
+        return False
+    # "build the login page in my repo" is a coding task, not a compile.
+    # Require compile/export, a github.com URL, or build+artifact (dll/jar/…).
+    if re.search(r"github\.com/", t, re.I):
+        return True
+    if re.search(r"\b(?:compile|export|produce)\b", t, re.I):
+        return True
+    return bool(_ARTIFACT.search(t))
 
 
 def requested_format(text: str) -> str:
@@ -139,7 +159,55 @@ def detect_toolchains() -> Dict[str, Any]:
         "Toolchain list is from this process. Render production only has what the service image "
         "installs; missing compilers return an honest failure, not a fake binary."
     )
+    tools["core_present"] = [name for name, ok in (
+        ("git", bool(tools["git"])),
+        ("javac", bool(tools["javac"])),
+        ("gcc", bool(tools["gcc"])),
+        ("dotnet/csc", bool(csharp.get("ok"))),
+    ) if ok]
+    tools["core_missing"] = [name for name, ok in (
+        ("git", bool(tools["git"])),
+        ("javac", bool(tools["javac"])),
+        ("gcc", bool(tools["gcc"])),
+        ("dotnet/csc", bool(csharp.get("ok"))),
+    ) if not ok]
+    global _CACHED_TOOLCHAINS
+    _CACHED_TOOLCHAINS = tools
     return tools
+
+
+def probe_toolchains_at_startup() -> Dict[str, Any]:
+    """Harmless diagnostic probe. Prints installed vs missing compilers; never logs tokens."""
+    tools = detect_toolchains()
+    present = ",".join(tools.get("core_present") or []) or "none"
+    absent = ",".join(tools.get("core_missing") or []) or "none"
+    print(f"[repo-compile] core toolchains present={present} missing={absent}", flush=True)
+    return tools
+
+
+def toolchain_status_lines(tools: Optional[Dict[str, Any]] = None) -> List[str]:
+    tools = tools or _CACHED_TOOLCHAINS or detect_toolchains()
+    present = tools.get("core_present") or []
+    absent = tools.get("core_missing") or []
+    lines: List[str] = []
+    if present:
+        lines.append("Installed on this server: " + ", ".join(present) + ".")
+    if absent:
+        lines.append(
+            "Missing on this server: " + ", ".join(absent)
+            + ". A compile that needs them will fail honestly rather than invent a binary."
+        )
+    return lines
+
+
+def list_user_repos(token: str) -> List[str]:
+    if not token:
+        return []
+    st, body = _http_json("https://api.github.com/user/repos?per_page=20&sort=updated", token)
+    if st != 200 or not isinstance(body, list):
+        return []
+    names = [str(row.get("full_name")) for row in body if isinstance(row, dict) and row.get("full_name")]
+    return names[:20]
 
 
 def _http_json(url: str, token: str = "", accept: str = "application/vnd.github+json") -> Tuple[int, Any]:
@@ -503,6 +571,7 @@ def format_repo_markdown(owner: str, repo: str, policy: Dict[str, Any], result: 
         return policy.get("reason") or repo_policy.REFUSAL_MESSAGE
     lines = [f"### Compile `{owner}/{repo}`"]
     tools = result.get("tools") or detect_toolchains()
+    lines.extend(toolchain_status_lines(tools))
     if tools.get("available"):
         lines.append("Available on this server: " + "; ".join(tools["available"]) + ".")
     if tools.get("unsupported"):
@@ -559,6 +628,8 @@ def compile_github_repo(
             url = clone_url or f"https://github.com/{owner}/{repo}.git"
             cloned = _git_clone(url, dest, token=token, branch=str(meta.get("default_branch") or ""))
             if not cloned.get("ok"):
+                cloned = dict(cloned)
+                cloned["tools"] = detect_toolchains()
                 return {"ok": False, "policy": policy, "result": cloned, "meta": meta, "token_used": token_used}
         size = _dir_size(dest)
         if size > REPO_MAX_BYTES:
@@ -597,12 +668,34 @@ def github_token_from_user(user: Any, db: Any) -> str:
         return ""
 
 
+def _ask_which_repo(token: str = "") -> str:
+    tools_md = "\n".join(toolchain_status_lines())
+    names: List[str] = []
+    if token:
+        try:
+            names = list_user_repos(token)
+        except Exception:
+            names = []
+    if names:
+        listed = "\n".join(f"- `{n}`" for n in names)
+        return (
+            "Which repository should I compile? Your connected GitHub account has:\n"
+            + listed
+            + "\nReply with `owner/name` or a github.com URL.\n"
+            + (tools_md + "\n" if tools_md else "")
+        )
+    return (
+        "Pass a GitHub repository as `owner/name` or a github.com URL.\n"
+        + (tools_md + "\n" if tools_md else "")
+    )
+
+
 def attach_compiled_repo(user_id: int, conv_id: int, user_text: str, reply: str, token: str = "") -> str:
     if not wants_repo_compile(user_text):
         return reply or ""
     owner, repo = parse_github_repo(user_text)
     if not owner:
-        return (reply or "").rstrip() + "\n\nPass a GitHub repository as `owner/name` or a github.com URL.\n"
+        return (reply or "").rstrip() + "\n\n" + _ask_which_repo(token)
     packed = compile_github_repo(owner, repo, user_text, token=token)
     md = format_repo_markdown(owner, repo, packed.get("policy") or {}, packed.get("result") or {}, packed.get("meta"))
     text = (reply or "").rstrip() + "\n\n" + md + "\n"
