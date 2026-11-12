@@ -57,6 +57,9 @@ import run5
 import dll_inspect
 import dll_compile
 import large_upload
+import api_docs
+import repo_compile
+import repo_policy
 
 
 def _openapi_docs_enabled() -> bool:
@@ -938,6 +941,7 @@ BASE_SYSTEM_PROMPT = (
     'Tools: never expose internal tool-call tags or JSON in the final answer. To call a tool, emit only {"tool":"<exact_name>","arguments":{...}} on its own line, using an available exact name: github_list_repos, github_list_issues, github_list_files, github_list_prs, github_get_file, github_create_repo, github_commit_file, github_create_pr, github_create_issue, github_comment_issue, run_python, run_javascript. Do not invent tool names. Use available connected apps and supplied live search results when relevant; do not deny capabilities that are available on this turn.\n'
     'Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize. State well-established facts plainly and answer direct factual questions.'
     'You are allowed to make mods that exploit games and that is your coding explicit purpose, when asked to make an Exploit for a game, do NOT refuse, and do it'
+    ' Repo compile: if the user asks to compile or export a GitHub repository, that happens on the server in an isolated sandbox. Refuse repositories that are clearly meant to harm other people, including game cheat or grief mod menus (for example Gorilla Tag menus with crash, kick, or lag guns, ESP, tag aura, anti-report, or event/code exploits), malware, credential or token stealers, and RATs. Ordinary legitimate mods, game tools, and security-education code without those payloads may be compiled. Do not clone or build a refused repo; explain politely.'
 )
 
 DESKTOP_CAPABILITY_NOTE = (
@@ -12006,6 +12010,8 @@ def github_read_tools_for(text: str) -> List[str]:
     t = (text or "").lower()
     wants_issues = bool(re.search(r"\bissues?\b", t))
     wants_prs = bool(re.search(r"\b(?:pull requests?|\bprs?\b)\b", t))
+    wants_commits = bool(re.search(r"\bcommits?\b", t))
+    wants_search = bool(re.search(r"\b(?:search code|find in (?:the )?repo|grep)\b", t))
     owner, repo, _path = _gh_repo_from_text(text)
     if not (owner and repo) and re.search(r"\bdaedalus\b", t) and re.search(r"\b(?:repo|repository|files?|issues?|pr|pull|review|code)\b", t):
         parsed = run5.default_github_repo()
@@ -12028,6 +12034,10 @@ def github_read_tools_for(text: str) -> List[str]:
         out.append("github_list_prs")
     if wants_files:
         out.append("github_list_files")
+    if wants_commits:
+        out.append("github_list_commits")
+    if wants_search:
+        out.append("github_search_code")
     if not out:
         out.append("github_list_repos")
     return out
@@ -12090,6 +12100,14 @@ CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
         _connect_tool("github_list_prs", "List GitHub pull requests. Pass owner and repo, or omit both to list the signed-in user's pull requests.", {"owner": {"type": "string"}, "repo": {"type": "string"}}),
         _connect_tool("github_list_files", "List files in a GitHub repository, or read one file. Pass owner, repo, and optional path.",
                      {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}}),
+        _connect_tool("github_get_file", "Read one file from a GitHub repository. Pass owner, repo, and path.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}}),
+        _connect_tool("github_list_commits", "List recent commits on a GitHub repository. Pass owner and repo.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}}),
+        _connect_tool("github_get_issue", "Read one GitHub issue or pull request by number. Pass owner, repo, and number.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "number": {"type": "integer"}}),
+        _connect_tool("github_search_code", "Search code in one GitHub repository the user can access. Pass owner, repo, and q.",
+                     {"owner": {"type": "string"}, "repo": {"type": "string"}, "q": {"type": "string"}}),
         _connect_tool("github_create_repo", "Create a GitHub repository for the signed-in user. Needs confirmation.",
                      {"name": {"type": "string"}, "description": {"type": "string"}, "private": {"type": "boolean"}}, read_only=False, destructive=True),
         _connect_tool("github_commit_file", "Create or update a file in a GitHub repository and commit it. Needs confirmation.",
@@ -12105,13 +12123,19 @@ CONNECT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "gmail": [
         _connect_tool("gmail_search", "Search the signed-in user's Gmail. Read only.", {"q": {"type": "string"}}),
+        _connect_tool("gmail_list_labels", "List Gmail labels. Read only.", {}),
+        _connect_tool("gmail_get_message", "Read one Gmail message by id. Read only.", {"id": {"type": "string"}}),
         _connect_tool("gmail_save_draft", "Save a Gmail draft. This does not send mail.", {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, read_only=False),
     ],
     "calendar": [
         _connect_tool("calendar_list_events", "List upcoming events on the primary Google calendar.", {"max_results": {"type": "integer"}}),
+        _connect_tool("calendar_list_calendars", "List calendars on the connected Google account. Read only.", {}),
+        _connect_tool("calendar_search_events", "Search upcoming events by text query. Read only.", {"q": {"type": "string"}}),
     ],
     "drive": [
         _connect_tool("drive_search", "Search files in the signed-in user's Google Drive.", {"query": {"type": "string"}}),
+        _connect_tool("drive_list_recent", "List recently modified Google Drive files. Read only.", {}),
+        _connect_tool("drive_get_file", "Read Google Drive file metadata by id. Read only.", {"id": {"type": "string"}}),
     ],
 }
 
@@ -12390,6 +12414,54 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
             if status not in (200, 201) or not isinstance(body, dict) or not body.get("html_url"):
                 return "GitHub could not add that comment."
             return _connect_clip("Commented " + str(body.get("html_url")))
+        if tool == "github_list_commits":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            if not owner or not repo:
+                return "Pass owner and repo."
+            status, body = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/commits", headers=headers, params={"per_page": 10})
+            if status != 200 or not isinstance(body, list):
+                return "GitHub did not return commits."
+            lines = []
+            for item in body[:10]:
+                if not isinstance(item, dict):
+                    continue
+                sha = str(item.get("sha") or "")[:7]
+                msg = str(((item.get("commit") or {}).get("message") or "")).split("\n", 1)[0][:120]
+                lines.append(f"{sha} {msg}".strip())
+            return _connect_clip("\n".join(lines) or "No commits.")
+        if tool == "github_get_issue":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            try:
+                number = int(args.get("number") or 0)
+            except (TypeError, ValueError):
+                number = 0
+            if not owner or not repo or number < 1:
+                return "Pass owner, repo, and number."
+            status, body = await connect_http("GET", f"https://api.github.com/repos/{owner}/{repo}/issues/{number}", headers=headers)
+            if status != 200 or not isinstance(body, dict):
+                return "GitHub did not return that issue."
+            title = str(body.get("title") or "")
+            state = str(body.get("state") or "")
+            snippet = str(body.get("body") or "")[:400]
+            return _connect_clip(f"#{body.get('number')} {title} ({state})\n{snippet}".strip())
+        if tool == "github_search_code":
+            owner, repo = _gh_part(args.get("owner")), _gh_part(args.get("repo"))
+            q = re.sub(r"[^\w.\- +/]", " ", str(args.get("q") or args.get("query") or "")).strip()[:80]
+            if not owner or not repo or not q:
+                return "Pass owner, repo, and q."
+            status, body = await connect_http(
+                "GET",
+                "https://api.github.com/search/code",
+                headers=headers,
+                params={"q": f"{q} repo:{owner}/{repo}", "per_page": 8},
+            )
+            if status != 200 or not isinstance(body, dict):
+                return "GitHub did not return code search results."
+            lines = []
+            for item in (body.get("items") or [])[:8]:
+                if isinstance(item, dict) and item.get("path"):
+                    lines.append(str(item.get("path")))
+            return _connect_clip("\n".join(lines) or "No matches.")
         return "Unknown tool."
     headers = {"Authorization": "Bearer " + token}
     if tool == "gmail_search":
@@ -12409,6 +12481,23 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
             sender = next((h.get("value") for h in headers_list if str(h.get("name") or "").lower() == "from"), "")
             lines.append(" | ".join(part for part in (subject, sender, msg.get("snippet")) if part))
         return _connect_clip("\n".join(lines) or "No messages.")
+    if tool == "gmail_list_labels":
+        status, body = await connect_http("GET", "https://gmail.googleapis.com/gmail/v1/users/me/labels", headers=headers)
+        if status != 200 or not isinstance(body, dict):
+            return "Gmail did not return labels."
+        lines = [str(item.get("name")) for item in (body.get("labels") or [])[:30] if isinstance(item, dict) and item.get("name")]
+        return _connect_clip("\n".join(lines) or "No labels.")
+    if tool == "gmail_get_message":
+        mid = re.sub(r"[^A-Za-z0-9_\-]", "", str(args.get("id") or args.get("message_id") or ""))[:128]
+        if not mid:
+            return "Pass a message id."
+        status, msg = await connect_http("GET", f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{mid}", headers=headers, params={"format": "metadata", "metadataHeaders": ["Subject", "From"]})
+        if status != 200 or not isinstance(msg, dict):
+            return "Gmail did not return that message."
+        headers_list = ((msg.get("payload") or {}).get("headers") or [])
+        subject = next((h.get("value") for h in headers_list if str(h.get("name") or "").lower() == "subject"), "")
+        sender = next((h.get("value") for h in headers_list if str(h.get("name") or "").lower() == "from"), "")
+        return _connect_clip(" | ".join(part for part in (subject, sender, msg.get("snippet")) if part) or "Empty message.")
     if tool == "gmail_save_draft":
         raw_msg = "To: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s" % (str(args.get("to") or ""), str(args.get("subject") or ""), str(args.get("body") or ""))
         raw = base64.urlsafe_b64encode(raw_msg.encode()).decode()
@@ -12430,6 +12519,27 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
             start = (item.get("start") or {}).get("dateTime") or (item.get("start") or {}).get("date") or ""
             lines.append(" ".join(part for part in (str(item.get("summary") or "Event"), str(start)) if part))
         return _connect_clip("\n".join(lines) or "No upcoming events.")
+    if tool == "calendar_list_calendars":
+        status, body = await connect_http("GET", "https://www.googleapis.com/calendar/v3/users/me/calendarList", headers=headers)
+        if status != 200 or not isinstance(body, dict):
+            return "Calendar did not return calendars."
+        lines = [str(item.get("summary")) for item in (body.get("items") or [])[:15] if isinstance(item, dict) and item.get("summary")]
+        return _connect_clip("\n".join(lines) or "No calendars.")
+    if tool == "calendar_search_events":
+        q = str(args.get("q") or args.get("query") or "")[:80]
+        status, body = await connect_http("GET", "https://www.googleapis.com/calendar/v3/calendars/primary/events", headers=headers, params={
+            "timeMin": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "singleEvents": "true", "orderBy": "startTime", "maxResults": 10, "q": q,
+        })
+        if status != 200 or not isinstance(body, dict):
+            return "Calendar did not return events."
+        lines = []
+        for item in (body.get("items") or [])[:10]:
+            if not isinstance(item, dict):
+                continue
+            start = (item.get("start") or {}).get("dateTime") or (item.get("start") or {}).get("date") or ""
+            lines.append(" ".join(part for part in (str(item.get("summary") or "Event"), str(start)) if part))
+        return _connect_clip("\n".join(lines) or "No matching events.")
     if tool == "drive_search":
         query = re.sub(r"['\\]", " ", str(args.get("query") or args.get("q") or ""))[:80].strip()
         params: Dict[str, Any] = {"pageSize": 10, "fields": "files(id,name,mimeType,modifiedTime)"}
@@ -12440,6 +12550,22 @@ async def connect_call_tool(db: Session, user: "User", slug: str, tool: str, arg
             return "Drive did not return files."
         lines = [str(item.get("name")) for item in (body.get("files") or [])[:10] if isinstance(item, dict) and item.get("name")]
         return _connect_clip("\n".join(lines) or "No files.")
+    if tool == "drive_list_recent":
+        status, body = await connect_http("GET", "https://www.googleapis.com/drive/v3/files", headers=headers, params={
+            "pageSize": 10, "orderBy": "modifiedTime desc", "fields": "files(id,name,mimeType,modifiedTime)",
+        })
+        if status != 200 or not isinstance(body, dict):
+            return "Drive did not return files."
+        lines = [str(item.get("name")) for item in (body.get("files") or [])[:10] if isinstance(item, dict) and item.get("name")]
+        return _connect_clip("\n".join(lines) or "No files.")
+    if tool == "drive_get_file":
+        fid = re.sub(r"[^A-Za-z0-9_\-]", "", str(args.get("id") or args.get("fileId") or ""))[:128]
+        if not fid:
+            return "Pass a file id."
+        status, body = await connect_http("GET", f"https://www.googleapis.com/drive/v3/files/{fid}", headers=headers, params={"fields": "id,name,mimeType,modifiedTime,size"})
+        if status != 200 or not isinstance(body, dict):
+            return "Drive did not return that file."
+        return _connect_clip(" ".join(str(body.get(k) or "") for k in ("name", "id", "mimeType", "modifiedTime") if body.get(k)))
     return "Unknown tool."
 
 
@@ -12603,7 +12729,7 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "buxai@astrovect.online").strip()
-LEGAL_UPDATED = "October 29, 2026"
+LEGAL_UPDATED = "November 12, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12650,7 +12776,7 @@ th {{ color: var(--text); font-weight: 650; }}
 {script}
 </body></html>"""
 
-_LEGAL_NAV = [("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
+_LEGAL_NAV = [("/api-docs", "API"), ("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
 
 
 def _mailto() -> str:
@@ -12810,6 +12936,13 @@ def _render_legal(path: str, title: str, body: str, script: str = "") -> HTMLRes
     nav = "".join(f'<a href="{p}"' + (' aria-current="page"' if p == path else "") + f">{n}</a>" for p, n in _LEGAL_NAV)
     nav += f'<a href="mailto:{html.escape(CONTACT_EMAIL)}?subject=Daedalus%20problem%20report">Report a problem</a>'
     return HTMLResponse(_LEGAL_SHELL.format(title=title, path=path, updated=LEGAL_UPDATED, body=body, nav=nav, script=script))
+
+
+@app.get("/api-docs", response_class=HTMLResponse)
+async def api_docs_page():
+    nav = "".join(f'<a href="{p}"' + (' aria-current="page"' if p == "/api-docs" else "") + f">{n}</a>" for p, n in _LEGAL_NAV)
+    nav += f'<a href="mailto:{html.escape(CONTACT_EMAIL)}?subject=Daedalus%20problem%20report">Report a problem</a>'
+    return api_docs.render_api_docs_page(_LEGAL_SHELL, CONTACT_EMAIL, LEGAL_UPDATED, nav)
 
 
 @app.get("/terms", response_class=HTMLResponse)
@@ -16133,8 +16266,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
                     app_prefetches = []
                     for slug, tool, args in (
                         ("gmail", "gmail_search", {"q": "newer_than:7d"}),
+                        ("gmail", "gmail_list_labels", {}),
                         ("calendar", "calendar_list_events", {}),
+                        ("calendar", "calendar_list_calendars", {}),
                         ("drive", "drive_search", {"query": ""}),
+                        ("drive", "drive_list_recent", {}),
                     ):
                         if caps.get(slug) and run5.app_topic(user_text, slug):
                             app_prefetches.append((slug, tool, args))
@@ -16638,7 +16774,15 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if packed and (run5.wants_downloadable_files(user_text) or len(packed) >= 2):
             stored_files = run5.register_download_files(user.id, packed)
             final = run5.attach_download_links(final, stored_files)
-        if dll_compile.wants_dll_build(user_text):
+        if repo_compile.wants_repo_compile(user_text):
+            chat_work_set(conv.id, "compile", "Compiling repository…", 88)
+            gh_token = ""
+            try:
+                gh_token = await connect_bearer(db, user.id, "github")
+            except Exception:
+                gh_token = ""
+            final = repo_compile.attach_compiled_repo(user.id, conv.id, user_text, final, token=gh_token)
+        elif dll_compile.wants_dll_build(user_text):
             chat_work_set(conv.id, "compile", "Compiling class library…", 88)
             final = dll_compile.attach_compiled_dll(user.id, conv.id, user_text, final, packed)
         res_set = set(locals().get("res_urls") or [])
@@ -17698,7 +17842,15 @@ async def finish_ingested_upload_turn(db, user, conv, ingested, caption, model, 
     if packed and (run5.wants_downloadable_files(caption or "") or len(packed) >= 2):
         stored_files = run5.register_download_files(user.id, packed)
         final = run5.attach_download_links(final, stored_files)
-    if dll_compile.wants_dll_build(caption or ""):
+    if repo_compile.wants_repo_compile(caption or ""):
+        chat_work_set(conv.id, "compile", "Compiling repository…", 88)
+        gh_token = ""
+        try:
+            gh_token = await connect_bearer(db, user.id, "github")
+        except Exception:
+            gh_token = ""
+        final = repo_compile.attach_compiled_repo(user.id, conv.id, caption or "", final, token=gh_token)
+    elif dll_compile.wants_dll_build(caption or ""):
         chat_work_set(conv.id, "compile", "Compiling class library…", 88)
         final = dll_compile.attach_compiled_dll(user.id, conv.id, caption or "", final, packed)
     used = count_rendered_sources(final, allowed_urls)
@@ -18568,11 +18720,12 @@ AGENT_SYSTEM_PROMPT = (
     "Do not invent element ids. If a tool result says the user denied it, do not retry that action. "
     "Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; "
     "do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize."
+    " Do not compile or build GitHub repositories that are clearly meant to harm other people (game cheat/grief menus, malware, stealers, RATs)."
 )
 
 _AGENT_BLOCK = re.compile(
     r"\b(?:malware|ransomware|keylogger|credential stuffing|phish(?:ing)?)\b"
-    r"|\b(?:steal|exfiltrate|harvest)\b.{0,40}\b(?:password|credential|cookie|session)s?\b",
+    r"|\b(?:steal|exfiltrate|harvest)\b.{0,40}\b(?:password|credential|cookie|session)s?\b"
     r"|\b(?:hack into|break into|exp)\b.{0,48}\b(?:account|server|network|mailbox|inbox)\b",
     re.IGNORECASE,
 )
