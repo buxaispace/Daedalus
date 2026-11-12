@@ -16,6 +16,7 @@ os.environ.pop("GROQ_API_KEY", None)
 os.environ.pop("OPENROUTER_API_KEY", None)
 
 import repo_compile
+import repo_actions_build
 import repo_policy
 import main
 
@@ -144,8 +145,11 @@ def main_check():
         return {"ok": True, "kind": "cloned"}
 
     saved_meta, saved_clone = repo_compile.fetch_repo_meta, repo_compile._git_clone
+    saved_paths, saved_scan = repo_actions_build.fetch_tree_paths, repo_actions_build.fetch_scan_files
     repo_compile.fetch_repo_meta = fake_meta
     repo_compile._git_clone = fake_clone
+    repo_actions_build.fetch_tree_paths = lambda *a, **k: ["Hello.java"]
+    repo_actions_build.fetch_scan_files = lambda *a, **k: []
     try:
         refused_meta = dict(fake_meta("x", "hamburbur"))
         refused_meta["description"] = "Gorilla Tag hamburbur crash gun kick gun"
@@ -185,6 +189,8 @@ def main_check():
     finally:
         repo_compile.fetch_repo_meta = saved_meta
         repo_compile._git_clone = saved_clone
+        repo_actions_build.fetch_tree_paths = saved_paths
+        repo_actions_build.fetch_scan_files = saved_scan
 
     if shutil.which("gcc"):
         root = tempfile.mkdtemp(prefix="daed-c-")

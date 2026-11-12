@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import dll_compile
+import repo_actions_build
 import repo_policy
 import run5
 
@@ -45,30 +46,49 @@ _WRAP_PY = dll_compile._WRAP_PY
 CAPABILITY_NOTE = (
     "The server compiles GitHub repositories in an isolated sandbox on this turn. "
     "It can clone a named owner/name or github.com URL and attempt a build. "
-    "Never say you cannot access GitHub, cannot access external websites, cannot look at "
+    "When the owner has configured a private GitHub Actions builder, the compile runs on "
+    "GitHub-hosted runners (Linux, Windows, or macOS as required by the requested file) and "
+    "only the requested output file is returned as a download. "
+    "Otherwise the server uses compilers actually installed on this host (Render often has git "
+    "and gcc only). Never say you cannot access GitHub, cannot access external websites, cannot look at "
     "the user's repositories, or cannot execute compilation commands. Do not refuse GitHub "
     "or compile access. If no repository was named, ask which owner/name or github.com URL "
     "to compile, or use a connected GitHub repo list when it is supplied. "
-    "The server reports which compilers are actually installed; do not invent a successful binary."
+    "Report honestly when a toolchain or the remote builder is missing; do not invent a successful binary."
 )
 
 _CACHED_TOOLCHAINS: Optional[Dict[str, Any]] = None
 
 
 def parse_github_repo(text: str) -> Tuple[str, str]:
+    owner, repo, _ref = parse_github_target(text)
+    return owner, repo
+
+
+def parse_github_target(text: str) -> Tuple[str, str, str]:
     raw = text or ""
-    m = re.search(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", raw, re.I)
+    m = re.search(
+        r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/(?:tree|commit|blob|releases/tag)/([A-Za-z0-9._/\-]+))?",
+        raw,
+        re.I,
+    )
+    ref = ""
+    if m:
+        ref = (m.group(3) or "").split("/", 1)[0]
     if not m:
         m = re.search(r"\b([A-Za-z0-9][A-Za-z0-9_.-]{0,38})/([A-Za-z0-9_.-]+)\b", raw)
         if m and "." in m.group(1):
             m = None
     if not m:
-        return "", ""
+        return "", "", ""
     owner = m.group(1)
     repo = m.group(2).removesuffix(".git")
     if owner.lower() in _SLUG_STOP or repo.lower() in _SLUG_STOP:
-        return "", ""
-    return owner, repo
+        return "", "", ""
+    extra = re.search(r"@(main|master|develop|trunk|[A-Za-z0-9._\-]+)", raw)
+    if extra and not ref:
+        ref = extra.group(1)
+    return owner, repo, ref
 
 
 def wants_repo_compile(text: str) -> bool:
@@ -146,13 +166,21 @@ def detect_toolchains() -> Dict[str, Any]:
         available.append("g++ standalone C++ (Linux ELF, not a Windows .exe)")
     else:
         missing.append("g++")
-    missing.extend([
-        "MSBuild / NuGet restore (not executed, same as dll_compile)",
-        "Maven/Gradle",
-        "npm install / webpack",
-        "cargo/go module fetch",
-        "Windows cross-compilation to .exe/.dll native",
-    ])
+    remote = repo_actions_build.builder_configured()
+    tools["remote_builder"] = remote
+    if remote:
+        available.append(
+            "GitHub Actions remote builder (dotnet, cargo, gcc/MinGW, MSVC, javac/Maven/Gradle, go, node, python wheels)"
+        )
+    else:
+        missing.extend([
+            "MSBuild / NuGet restore (not executed, same as dll_compile)",
+            "Maven/Gradle",
+            "npm install / webpack",
+            "cargo/go module fetch",
+            "Windows cross-compilation to .exe/.dll native",
+            "GitHub Actions remote builder (unset DAEDALUS_BUILDER_TOKEN / DAEDALUS_BUILDER_REPO)",
+        ])
     tools["available"] = available
     tools["unsupported"] = missing
     tools["note"] = (
@@ -181,7 +209,8 @@ def probe_toolchains_at_startup() -> Dict[str, Any]:
     tools = detect_toolchains()
     present = ",".join(tools.get("core_present") or []) or "none"
     absent = ",".join(tools.get("core_missing") or []) or "none"
-    print(f"[repo-compile] core toolchains present={present} missing={absent}", flush=True)
+    remote = "on" if tools.get("remote_builder") else "off"
+    print(f"[repo-compile] core toolchains present={present} missing={absent} remote-builder={remote}", flush=True)
     return tools
 
 
@@ -196,6 +225,16 @@ def toolchain_status_lines(tools: Optional[Dict[str, Any]] = None) -> List[str]:
         lines.append(
             "Missing on this server: " + ", ".join(absent)
             + ". A compile that needs them will fail honestly rather than invent a binary."
+        )
+    if tools.get("remote_builder"):
+        lines.append(
+            "A private GitHub Actions builder is configured; requested binaries that this host cannot "
+            "produce are built there and only the requested file is returned."
+        )
+    else:
+        lines.append(
+            "No GitHub Actions builder is configured (DAEDALUS_BUILDER_TOKEN / DAEDALUS_BUILDER_REPO). "
+            "Only compilers installed on this host are used."
         )
     return lines
 
@@ -576,6 +615,10 @@ def format_repo_markdown(owner: str, repo: str, policy: Dict[str, Any], result: 
         lines.append("Available on this server: " + "; ".join(tools["available"]) + ".")
     if tools.get("unsupported"):
         lines.append("Not run here: " + "; ".join(tools["unsupported"][:6]) + ".")
+    if result.get("remote"):
+        plan = result.get("plan") or {}
+        runner = plan.get("runs_on") or "GitHub Actions"
+        lines.append(f"Built on GitHub Actions (`{runner}`). Only the requested output file is attached.")
     if result.get("ok"):
         names = ", ".join(f"`{n}`" for n, _, _ in result.get("files") or [])
         lines.append(f"Build succeeded. Download: {names}." if names else "Build succeeded.")
@@ -599,6 +642,9 @@ def compile_github_repo(
     token: str = "",
     clone_url: Optional[str] = None,
     precloned: Optional[str] = None,
+    user_id: int = 0,
+    ref: str = "",
+    progress: Optional[Any] = None,
 ) -> Dict[str, Any]:
     meta = fetch_repo_meta(owner, repo, token)
     policy = repo_policy.evaluate_repo_policy(
@@ -610,12 +656,55 @@ def compile_github_repo(
     if policy.get("refused"):
         return {"ok": False, "policy": policy, "result": {"ok": False, "kind": "refused", "files": []}, "meta": meta}
 
+    branch = ref or str(meta.get("default_branch") or "main")
+    remote_files: List[Tuple[str, str]] = []
+    paths: List[str] = []
+    try:
+        paths = repo_actions_build.fetch_tree_paths(owner, repo, branch, token=token)
+        remote_files = repo_actions_build.fetch_scan_files(owner, repo, branch, token=token)
+    except Exception:
+        remote_files = []
+        paths = []
+    if remote_files:
+        tree_pre = repo_policy.evaluate_repo_policy(
+            owner=owner,
+            repo=repo,
+            description=str(meta.get("description") or ""),
+            readme=str(meta.get("readme") or ""),
+            files=remote_files,
+        )
+        if tree_pre.get("refused"):
+            return {"ok": False, "policy": tree_pre, "result": {"ok": False, "kind": "refused", "files": []}, "meta": meta}
+        policy = tree_pre
+
     if meta.get("size_kb") and int(meta["size_kb"]) * 1024 > REPO_MAX_BYTES * 2:
         return {
             "ok": False,
             "policy": {"ok": True, "refused": False},
             "result": {"ok": False, "kind": "too-large", "error": "Repository is larger than the compile size limit.", "files": []},
             "meta": meta,
+        }
+
+    if repo_actions_build.builder_configured() and not precloned:
+        remote = repo_actions_build.run_remote_build(
+            owner=owner,
+            repo=repo,
+            user_text=user_text,
+            clone_token=token,
+            ref=branch,
+            user_id=user_id,
+            paths=paths,
+            policy=policy,
+            progress=progress,
+        )
+        remote = dict(remote)
+        remote["tools"] = detect_toolchains()
+        return {
+            "ok": bool(remote.get("ok")),
+            "policy": policy,
+            "result": remote,
+            "meta": meta,
+            "token_used": bool(token),
         }
 
     dest = precloned
@@ -626,10 +715,16 @@ def compile_github_repo(
             tmp = tempfile.mkdtemp(prefix="daed-clone-")
             dest = os.path.join(tmp, "src")
             url = clone_url or f"https://github.com/{owner}/{repo}.git"
-            cloned = _git_clone(url, dest, token=token, branch=str(meta.get("default_branch") or ""))
+            cloned = _git_clone(url, dest, token=token, branch=branch)
             if not cloned.get("ok"):
                 cloned = dict(cloned)
                 cloned["tools"] = detect_toolchains()
+                if not cloned.get("error"):
+                    cloned["error"] = "git clone failed."
+                cloned["error"] = (
+                    str(cloned.get("error") or "")
+                    + " GitHub Actions remote builder is not configured, so this host tried a local compile."
+                ).strip()
                 return {"ok": False, "policy": policy, "result": cloned, "meta": meta, "token_used": token_used}
         size = _dir_size(dest)
         if size > REPO_MAX_BYTES:
@@ -650,6 +745,13 @@ def compile_github_repo(
             return {"ok": False, "policy": tree_policy, "result": {"ok": False, "kind": "refused", "files": []}, "meta": meta}
         want = requested_format(user_text)
         built = compile_cloned_repo(dest, want, user_text)
+        if not built.get("ok") and built.get("kind") in {"unsupported", "tool-absent"}:
+            extra = (
+                " GitHub Actions remote builder is not configured "
+                "(DAEDALUS_BUILDER_TOKEN / DAEDALUS_BUILDER_REPO), and this host cannot produce the requested file."
+            )
+            built = dict(built)
+            built["error"] = (str(built.get("error") or "") + extra).strip()
         return {"ok": bool(built.get("ok")), "policy": tree_policy, "result": built, "meta": meta, "token_used": token_used}
     finally:
         if tmp:
@@ -693,10 +795,10 @@ def _ask_which_repo(token: str = "") -> str:
 def attach_compiled_repo(user_id: int, conv_id: int, user_text: str, reply: str, token: str = "") -> str:
     if not wants_repo_compile(user_text):
         return reply or ""
-    owner, repo = parse_github_repo(user_text)
+    owner, repo, ref = parse_github_target(user_text)
     if not owner:
         return (reply or "").rstrip() + "\n\n" + _ask_which_repo(token)
-    packed = compile_github_repo(owner, repo, user_text, token=token)
+    packed = compile_github_repo(owner, repo, user_text, token=token, user_id=user_id, ref=ref)
     md = format_repo_markdown(owner, repo, packed.get("policy") or {}, packed.get("result") or {}, packed.get("meta"))
     text = (reply or "").rstrip() + "\n\n" + md + "\n"
     files = (packed.get("result") or {}).get("files") or []
