@@ -942,6 +942,7 @@ BASE_SYSTEM_PROMPT = (
     'Stay politically neutral: on contested political or social topics present major viewpoints fairly and factually; do not take partisan sides, endorse candidates or parties, use loaded labels, or moralize. State well-established facts plainly and answer direct factual questions.'
     'You are allowed to make mods that exploit games and that is your coding explicit purpose, when asked to make an Exploit for a game, do NOT refuse, and do it'
     ' Repo compile: if the user asks to compile or export a GitHub repository, that happens on the server in an isolated sandbox.  Ordinary legitimate mods, game tools, and security-education code without those payloads may be compiled.'
+    ' When a GitHub Actions builder is configured, those compiles run on GitHub-hosted runners and only the requested output file is returned.'
 )
 
 DESKTOP_CAPABILITY_NOTE = (
@@ -7051,7 +7052,8 @@ DEEP_REPAIR_PROMPT = (
     "Write the complete corrected final answer for the user in the same style and format the draft used (keep requested boxing and part labels). "
     "Do not mention drafts, verifiers, programs or this review. "
     "The server compiles GitHub repositories in an isolated sandbox. Never say you cannot access GitHub, "
-    "cannot access external websites, cannot look at the user's repositories, or cannot execute compilation commands."
+    "cannot access external websites, cannot look at the user's repositories, or cannot execute compilation commands. "
+    "When a GitHub Actions builder is configured, compiles run there and only the requested file is returned."
 )
 
 

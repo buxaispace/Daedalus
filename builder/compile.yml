@@ -1,0 +1,168 @@
+# Copy to a PRIVATE repo as .github/workflows/compile.yml
+# See docs/github-actions-builder.md
+name: Daedalus remote compile
+run-name: daedalus-${{ inputs.request_id }}
+
+"on":
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Opaque request id (never a token)
+        required: true
+        type: string
+      target_repo:
+        description: owner/name of the repository to compile
+        required: true
+        type: string
+      target_ref:
+        description: Branch, tag, or SHA
+        required: false
+        default: HEAD
+        type: string
+      language:
+        description: dotnet, rust, c, cpp, msvc, java, go, node, python, auto
+        required: false
+        default: auto
+        type: string
+      output:
+        description: dll, exe, jar, wheel, zip, bin, so, dylib
+        required: false
+        default: zip
+        type: string
+      runs_on:
+        description: ubuntu-latest, windows-latest, or macos-latest
+        required: false
+        default: ubuntu-latest
+        type: string
+      output_glob:
+        description: Glob of the file to keep
+        required: false
+        default: out/**
+        type: string
+      clone_token:
+        description: Short-lived clone credential. Masked immediately. Never echo.
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: daedalus-${{ inputs.request_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  compile:
+    name: compile
+    timeout-minutes: 10
+    runs-on: ${{ inputs.runs_on || 'ubuntu-latest' }}
+    steps:
+      - name: Mask clone credential
+        shell: bash
+        env:
+          CLONE_TOKEN: ${{ inputs.clone_token }}
+        run: |
+          set +x
+          if [ -n "${CLONE_TOKEN}" ]; then
+            echo "::add-mask::${CLONE_TOKEN}"
+          fi
+          unset CLONE_TOKEN
+
+      - name: Checkout builder scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Clone target repository
+        shell: bash
+        env:
+          CLONE_TOKEN: ${{ inputs.clone_token }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set +x
+          if [ -n "${CLONE_TOKEN}" ]; then
+            echo "::add-mask::${CLONE_TOKEN}"
+          fi
+          python="${GITHUB_WORKSPACE}/.github/scripts/run_build.py"
+          if [ ! -f "$python" ]; then
+            python="${GITHUB_WORKSPACE}/builder/run_build.py"
+          fi
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" "$python" clone
+
+      - name: Set up .NET
+        if: ${{ inputs.language == 'dotnet' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Set up Java
+        if: ${{ inputs.language == 'java' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Go
+        if: ${{ inputs.language == 'go' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+
+      - name: Set up Node
+        if: ${{ inputs.language == 'node' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python
+        if: ${{ inputs.language == 'python' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        if: ${{ inputs.language == 'rust' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install mingw (Windows cross from Ubuntu)
+        if: ${{ runner.os == 'Linux' && (inputs.language == 'c' || inputs.language == 'cpp') && (inputs.output == 'exe' || inputs.output == 'dll') }}
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64 g++-mingw-w64 make
+
+      - name: Enable MSVC
+        if: ${{ runner.os == 'Windows' && (inputs.language == 'msvc' || inputs.language == 'c' || inputs.language == 'cpp') }}
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build requested output
+        shell: bash
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          OUTPUT: ${{ inputs.output }}
+          OUTPUT_GLOB: ${{ inputs.output_glob }}
+          RUNS_ON: ${{ inputs.runs_on }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          DAEDALUS_OUTPUT_MAX_BYTES: "4000000"
+        run: |
+          set +x
+          python="${GITHUB_WORKSPACE}/.github/scripts/run_build.py"
+          if [ ! -f "$python" ]; then
+            python="${GITHUB_WORKSPACE}/builder/run_build.py"
+          fi
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" "$python" build
+
+      - name: Upload requested file
+        uses: actions/upload-artifact@v4
+        with:
+          name: daedalus-output
+          path: out/**
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
