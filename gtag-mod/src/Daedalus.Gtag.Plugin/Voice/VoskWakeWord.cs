@@ -24,6 +24,9 @@ namespace Daedalus.Gtag.VoiceRuntime
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr LoadLibrary(string path);
 
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetDllDirectory(string path);
+
         [DllImport("libvosk", CallingConvention = CallingConvention.Cdecl)]
         public static extern void vosk_set_log_level(int level);
 
@@ -51,6 +54,21 @@ namespace Daedalus.Gtag.VoiceRuntime
         public static bool LoadNatives(string folder)
         {
             if (!Directory.Exists(folder)) return false;
+            try { SetDllDirectory(folder); } catch { }
+            try
+            {
+                var pluginDir = Paths.PluginPath;
+                if (!string.IsNullOrEmpty(pluginDir))
+                {
+                    Directory.CreateDirectory(pluginDir);
+                    foreach (var dll in Directory.GetFiles(folder, "*.dll"))
+                    {
+                        var dest = Path.Combine(pluginDir, Path.GetFileName(dll));
+                        if (!File.Exists(dest)) File.Copy(dll, dest, false);
+                    }
+                }
+            }
+            catch { }
             foreach (var dll in Directory.GetFiles(folder, "*.dll"))
             {
                 try { LoadLibrary(dll); } catch { }
