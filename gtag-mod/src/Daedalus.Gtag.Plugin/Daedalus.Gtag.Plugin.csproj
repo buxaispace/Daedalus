@@ -7,15 +7,14 @@
     <AssemblyName>Daedalus</AssemblyName>
     <Deterministic>true</Deterministic>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <RestoreAdditionalProjectSources>https://nuget.bepinex.dev/v3/index.json</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Daedalus.Gtag.Core\Daedalus.Gtag.Core.csproj" />
-    <ProjectReference Include="..\stubs\UnityEngine.CoreModule\UnityEngine.CoreModule.csproj" Private="false" />
-    <ProjectReference Include="..\stubs\UnityEngine.IMGUIModule\UnityEngine.IMGUIModule.csproj" Private="false" />
-    <ProjectReference Include="..\stubs\UnityEngine.AudioModule\UnityEngine.AudioModule.csproj" Private="false" />
-    <ProjectReference Include="..\stubs\UnityEngine.PhysicsModule\UnityEngine.PhysicsModule.csproj" Private="false" />
-    <ProjectReference Include="..\stubs\UnityEngine.TextRenderingModule\UnityEngine.TextRenderingModule.csproj" Private="false" />
-    <ProjectReference Include="..\stubs\BepInEx.Core\BepInEx.Core.csproj" Private="false" />
+    <PackageReference Include="BepInEx.BaseLib" Version="5.4.21" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="UnityEngine.Modules" Version="6000.2.9" IncludeAssets="compile" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\assets\logo.png" LogicalName="Daedalus.Gtag.logo.png" />

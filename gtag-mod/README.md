@@ -127,7 +127,7 @@ The turn JSON may include `heard` (what Muse transcribed) so the tablet can show
 gtag-mod/build.ps1           # Windows
 ```
 
-CI: `.github/workflows/gtag-mod.yml` produces the plugin DLLs as artifacts. Compile-time Unity/BepInEx references are **stubs** so the solution builds without game files. In-game, BepInEx 5 supplies `BepInEx.dll` (`BaseUnityPlugin`) and Unity modules (`UnityEngine.CoreModule`, `UnityEngine.PhysicsModule`, …). Game types are resolved with reflection so this repo never ships Gorilla Tag assemblies or event codes.
+CI: `.github/workflows/gtag-mod.yml` produces the plugin DLLs as artifacts. The plugin compiles against **BepInEx.BaseLib / BepInEx.Core 5.4.21** and **UnityEngine.Modules 6000.2.9** from `nuget.bepinex.dev` (compile-only; those DLLs are not shipped). In-game, BepInEx 5.4.x supplies `BepInEx.dll` (`BaseUnityPlugin`) and the game supplies Unity. Game types are resolved with reflection so this repo never ships Gorilla Tag assemblies or event codes. CI checks that `Daedalus.dll` references BepInEx **5.4.x**, not stub `1.0.0.0`.
 
 ## What this will not do
 
