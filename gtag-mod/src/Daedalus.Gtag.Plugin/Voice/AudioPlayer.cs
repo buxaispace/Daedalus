@@ -20,12 +20,17 @@ namespace Daedalus.Gtag.VoiceRuntime
             _source.rolloffMode = AudioRolloffMode.Linear;
         }
 
-        public void Stop() => _source.Stop();
+        public void Stop()
+        {
+            try { _source?.Stop(); } catch { }
+        }
 
         public AudioClip? PlayWav(byte[] wav)
         {
-            if (wav == null || wav.Length < 44) return null;
+            if (wav == null || wav.Length < 44 || _source == null) return null;
             if (Muted) return null;
+            try
+            {
             var rate = System.BitConverter.ToInt32(wav, 24);
             var channels = System.BitConverter.ToInt16(wav, 22);
             var dataSize = System.BitConverter.ToInt32(wav, 40);
@@ -44,6 +49,12 @@ namespace Daedalus.Gtag.VoiceRuntime
             LastClip = clip;
             _source.Play();
             return clip;
+            }
+            catch (System.Exception e)
+            {
+                Safe.Warn("tts play", e);
+                return null;
+            }
         }
 
         public AudioClip? PlayPcmAsWav(byte[] audio, string mime)

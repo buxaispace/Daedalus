@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Daedalus.Gtag.Game;
 using Daedalus.Gtag.Notices;
@@ -45,7 +46,10 @@ namespace Daedalus.Gtag.Ui
             if (_items.Count > 4) _items.RemoveAt(0);
         }
 
-        public void SetCaption(string text) => _caption.text = text ?? "";
+        public void SetCaption(string text)
+        {
+            if (_caption != null) _caption.text = text ?? "";
+        }
 
         public void Tick(float dt, HeadsetState state)
         {
@@ -55,7 +59,8 @@ namespace Daedalus.Gtag.Ui
                 if (_items[i].Life <= 0) _items.RemoveAt(i);
             }
             _spin += dt;
-            Follow(state);
+            try { Follow(state); }
+            catch (Exception e) { Safe.Warn("hud follow", e); }
         }
 
         void Follow(HeadsetState state)
@@ -67,8 +72,12 @@ namespace Daedalus.Gtag.Ui
             _ring.localPosition = new Vector3(-0.18f, 0.08f, 0.42f);
             _ring.localRotation = Quaternion.Euler(0, 0, state == HeadsetState.Thinking ? _spin * 220f : 0);
             var pulse = state == HeadsetState.Listening ? 0.45f + 0.55f * (0.5f + 0.5f * Mathf.Sin(_spin * 6f)) : state == HeadsetState.Idle ? 0.22f : 1f;
-            if (_ringRend != null) _ringRend.material.color = new Color(1, 1, 1, pulse);
-            _caption.transform.localPosition = new Vector3(0, -0.12f, 0.55f);
+            if (_ringRend != null)
+            {
+                try { ShaderKit.Tint(_ringRend.material, new Color(1, 1, 1, pulse)); }
+                catch { }
+            }
+            if (_caption != null) _caption.transform.localPosition = new Vector3(0, -0.12f, 0.55f);
             for (var i = 0; i < _cards.Length; i++)
             {
                 var show = i < _items.Count;

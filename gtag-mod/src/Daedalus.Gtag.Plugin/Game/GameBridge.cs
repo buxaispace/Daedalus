@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Daedalus.Gtag;
 using Daedalus.Gtag.Mods;
 using Daedalus.Gtag.Net;
 using Daedalus.Gtag.Outfits;
@@ -15,35 +16,45 @@ namespace Daedalus.Gtag.Game
         public static GameSnapshot Snapshot(SessionNumbers stats)
         {
             var snap = new GameSnapshot { Client = "daedalus-gtag", Stats = stats };
-            snap.LocalName = LocalName();
-            var room = CurrentRoom();
-            snap.InRoom = room != null;
-            snap.Map = CurrentMap();
-            snap.LobbyCode = RoomCode(room);
-            foreach (var player in Players())
+            try
             {
-                var name = PlayerName(player);
-                if (string.IsNullOrEmpty(name)) continue;
-                var props = PlayerProperties(player);
-                var tags = ModChecker.TagsFromProperties(props);
-                var gp = new GamePlayer { Name = name, Mods = tags, LikelyModded = tags.Count > 0 };
-                snap.Players.Add(gp);
-                if (tags.Count > 0) snap.Mods[name] = tags;
+                snap.LocalName = LocalName();
+                var room = CurrentRoom();
+                snap.InRoom = room != null;
+                snap.Map = CurrentMap();
+                snap.LobbyCode = RoomCode(room);
+                foreach (var player in Players())
+                {
+                    var name = PlayerName(player);
+                    if (string.IsNullOrEmpty(name)) continue;
+                    var props = PlayerProperties(player);
+                    var tags = ModChecker.TagsFromProperties(props);
+                    var gp = new GamePlayer { Name = name, Mods = tags, LikelyModded = tags.Count > 0 };
+                    snap.Players.Add(gp);
+                    if (tags.Count > 0) snap.Mods[name] = tags;
+                }
+                snap.PlayerCount = snap.Players.Count;
             }
-            snap.PlayerCount = snap.Players.Count;
+            catch (Exception e) { Safe.Warn("snapshot", e); }
             return snap;
         }
 
         public static UnityEngine.Transform? Head()
         {
-            var tagger = Reflect.GetStatic(Reflect.Find("GorillaTagger"), "Instance");
-            if (Reflect.Get(tagger, "headCollider") is UnityEngine.Component headCol)
-                return headCol.transform;
-            var rig = Reflect.Get(tagger, "offlineVRRig");
-            var head = Reflect.Get(rig, "head");
-            if (Reflect.Get(head, "rigTarget") is UnityEngine.Component target)
-                return target.transform;
-            return UnityEngine.Camera.main != null ? UnityEngine.Camera.main.transform : null;
+            try
+            {
+                var tagger = Reflect.GetStatic(Reflect.Find("GorillaTagger"), "Instance");
+                if (Reflect.Get(tagger, "headCollider") is UnityEngine.Component headCol)
+                    return headCol.transform;
+                var rig = Reflect.Get(tagger, "offlineVRRig");
+                var head = Reflect.Get(rig, "head");
+                if (Reflect.Get(head, "rigTarget") is UnityEngine.Component target)
+                    return target.transform;
+                var cam = UnityEngine.Camera.main;
+                if (cam != null) return cam.transform;
+            }
+            catch (Exception e) { Safe.Warn("head", e); }
+            return null;
         }
 
         public static string LocalName()

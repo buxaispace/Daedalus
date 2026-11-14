@@ -68,12 +68,14 @@ namespace Daedalus.Gtag.Ui
 
         public void Follow()
         {
-            if (!Open) return;
+            if (!Open || _root == null) return;
             var head = GameBridge.Head();
             if (head == null) return;
             var want = head.position + head.forward * 0.55f + head.right * 0.05f - head.up * 0.04f;
             _root.transform.position = Vector3.Lerp(_root.transform.position, want, 0.18f);
-            _root.transform.rotation = Quaternion.Slerp(_root.transform.rotation, Quaternion.LookRotation(_root.transform.position - head.position, head.up), 0.18f);
+            var look = _root.transform.position - head.position;
+            if (look.sqrMagnitude < 0.0001f) return;
+            _root.transform.rotation = Quaternion.Slerp(_root.transform.rotation, Quaternion.LookRotation(look, head.up), 0.18f);
         }
 
         readonly string[] _labels = new string[8];
@@ -101,7 +103,10 @@ namespace Daedalus.Gtag.Ui
 
         public void Refresh()
         {
-            var m = Model != null ? Model() : new TabletModel();
+            if (_body == null) return;
+            TabletModel m;
+            try { m = Model != null ? Model() : new TabletModel(); }
+            catch (Exception e) { Safe.Warn("tablet model", e); return; }
             for (var i = 0; i < _labels.Length; i++) { _labels[i] = ""; _payloads[i] = ""; }
             var sb = new StringBuilder();
             switch (Page)

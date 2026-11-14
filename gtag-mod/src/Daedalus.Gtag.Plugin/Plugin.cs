@@ -1,3 +1,4 @@
+using System;
 using BepInEx;
 using UnityEngine;
 
@@ -12,8 +13,27 @@ namespace Daedalus.Gtag
         void Awake()
         {
             Instance = this;
-            Host = gameObject.AddComponent<DaedalusHost>();
-            Logger.LogInfo("Daedalus headset loaded (BepInEx 5 Mono).");
+            try
+            {
+                Host = gameObject.AddComponent<DaedalusHost>();
+                Logger.LogInfo("Daedalus headset loaded (BepInEx 5 Mono).");
+            }
+            catch (Exception e)
+            {
+                Logger.LogError("Daedalus plugin Awake: " + e.Message);
+            }
+        }
+
+        public static void LogWarn(string msg)
+        {
+            if (Instance != null) Instance.Logger.LogWarning(msg);
+            else Debug.LogWarning("[Daedalus] " + msg);
+        }
+
+        public static void LogInfo(string msg)
+        {
+            if (Instance != null) Instance.Logger.LogInfo(msg);
+            else Debug.Log("[Daedalus] " + msg);
         }
     }
 

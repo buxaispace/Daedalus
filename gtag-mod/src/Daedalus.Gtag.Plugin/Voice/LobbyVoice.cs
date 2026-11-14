@@ -12,6 +12,8 @@ namespace Daedalus.Gtag.VoiceRuntime
     {
         public static string TryShare(AudioClip clip)
         {
+            try
+            {
             if (clip == null) return "skipped";
             if (LocalMuted()) return "muted";
             var recType = Reflect.Find("Photon.Voice.Unity.Recorder") ?? Reflect.Find("Recorder");
@@ -39,6 +41,12 @@ namespace Daedalus.Gtag.VoiceRuntime
             }
             catch
             {
+                return "failed";
+            }
+            }
+            catch (System.Exception e)
+            {
+                Safe.Warn("lobby voice", e);
                 return "failed";
             }
         }
