@@ -34,6 +34,18 @@ namespace Daedalus.Gtag.Game
             return snap;
         }
 
+        public static UnityEngine.Transform? Head()
+        {
+            var tagger = Reflect.GetStatic(Reflect.Find("GorillaTagger"), "Instance");
+            if (Reflect.Get(tagger, "headCollider") is UnityEngine.Component headCol)
+                return headCol.transform;
+            var rig = Reflect.Get(tagger, "offlineVRRig");
+            var head = Reflect.Get(rig, "head");
+            if (Reflect.Get(head, "rigTarget") is UnityEngine.Component target)
+                return target.transform;
+            return UnityEngine.Camera.main != null ? UnityEngine.Camera.main.transform : null;
+        }
+
         public static string LocalName()
         {
             var p = Reflect.GetStatic(Reflect.Find("PhotonNetwork"), "LocalPlayer")

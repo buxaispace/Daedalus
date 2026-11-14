@@ -40,4 +40,10 @@ namespace BepInEx
             public static ManualLogSource CreateLogSource(string name) => new ManualLogSource();
         }
     }
+
+    public class BaseUnityPlugin : UnityEngine.MonoBehaviour
+    {
+        public ManualLogSource Logger { get; } = new ManualLogSource();
+        public Configuration.ConfigFile Config { get; } = new Configuration.ConfigFile();
+    }
 }

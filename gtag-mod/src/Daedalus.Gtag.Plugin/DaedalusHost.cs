@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Http;
 using System.Threading.Tasks;
 using BepInEx.Configuration;
+using Daedalus.Gtag.Chat;
 using Daedalus.Gtag.Commands;
 using Daedalus.Gtag.Game;
 using Daedalus.Gtag.Mods;
@@ -13,6 +14,7 @@ using Daedalus.Gtag.Outfits;
 using Daedalus.Gtag.Speech;
 using Daedalus.Gtag.Stats;
 using Daedalus.Gtag.Ui;
+using Daedalus.Gtag.Voice;
 using Daedalus.Gtag.VoiceRuntime;
 using UnityEngine;
 
@@ -26,25 +28,34 @@ namespace Daedalus.Gtag
         ConfigEntry<string> _key = null!;
         ConfigEntry<string> _voice = null!;
         ConfigEntry<bool> _wake = null!;
+        ConfigEntry<bool> _pttOn = null!;
         ConfigEntry<KeyCode> _ptt = null!;
         ConfigEntry<KeyCode> _menuKey = null!;
+        ConfigEntry<bool> _followUpOn = null!;
+        ConfigEntry<float> _followSec = null!;
+        ConfigEntry<bool> _share = null!;
+        ConfigEntry<bool> _mirror = null!;
 
         readonly SessionStats _stats = new SessionStats();
-        readonly NoticeHud _hud = new NoticeHud();
+        readonly ChatLog _chat = new ChatLog();
+        readonly FollowUpListen _follow = new FollowUpListen();
         readonly MicRecorder _mic = new MicRecorder();
         OutfitStore _outfits = null!;
         DaedalusClient? _client;
         AudioPlayer? _player;
         WindowsWakeWord? _wakeWord;
+        VrHud _hud = null!;
+        VrTablet _tablet = null!;
         int? _conversation;
         HeadsetState _state = HeadsetState.Idle;
-        bool _menu;
         bool _pttHeld;
         float _ring;
         float _modCheckAt;
         string _lastRoom = "";
         readonly HashSet<string> _flagged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool _wasInfected;
+        bool _followPending;
+        string _shareNote = "";
 
         void Awake()
         {
@@ -53,22 +64,44 @@ namespace Daedalus.Gtag
             _server = cfg.Bind("Daedalus", "ServerUrl", "https://astrovect.online", "Daedalus HTTPS origin. No provider keys.");
             _key = cfg.Bind("Daedalus", "ApiKey", "", "Personal API key (dk_...). Plus or above.");
             _voice = cfg.Bind("Daedalus", "Voice", "nadine", "HeyGen voice name on the server.");
-            _wake = cfg.Bind("Daedalus", "WakeWord", true, "Local SAPI listener for Daedalus.");
-            _ptt = cfg.Bind("Daedalus", "PushToTalk", KeyCode.LeftControl, "Hold to talk.");
-            _menuKey = cfg.Bind("Daedalus", "MenuKey", KeyCode.Tab, "Toggle the panel.");
+            _wake = cfg.Bind("Daedalus", "WakeWord", true, "Hands-free local SAPI listener for Daedalus.");
+            _pttOn = cfg.Bind("Daedalus", "PushToTalkEnabled", false, "Optional keyboard PTT. Off by default; wake word is primary.");
+            _ptt = cfg.Bind("Daedalus", "PushToTalk", KeyCode.LeftControl, "Hold to talk when PushToTalkEnabled is true.");
+            _menuKey = cfg.Bind("Daedalus", "MenuKey", KeyCode.F1, "Keyboard fallback to toggle the VR tablet. In VR, left-controller Y toggles it.");
+            _followUpOn = cfg.Bind("Daedalus", "FollowUpListen", true, "After a reply, keep listening a few seconds with no wake word.");
+            _followSec = cfg.Bind("Daedalus", "FollowUpSeconds", 4.5f, "Follow-up listen window.");
+            _share = cfg.Bind("Daedalus", "ShareRepliesInLobby", false, "If true, try to play Daedalus replies through Photon Voice so nearby players can hear them. Off by default.");
+            _mirror = cfg.Bind("Daedalus", "DesktopMirror", true, "Optional OnGUI copy on the desktop window. Headset UI is world-space.");
             var dir = Path.Combine(Application.persistentDataPath, "Daedalus");
             Directory.CreateDirectory(dir);
             _outfits = new OutfitStore(Path.Combine(dir, "outfits.txt"));
-            Ui.Assets.WriteBundledFonts(Path.Combine(dir, "fonts"));
+            Assets.WriteBundledFonts(Path.Combine(dir, "fonts"));
+            Theme.Ensure();
             _player = new AudioPlayer(gameObject);
-            RebuildClient();
-            if (_wake.Value)
+            _hud = new VrHud();
+            _tablet = new VrTablet
             {
-                _wakeWord = new WindowsWakeWord();
-                _wakeWord.Woke += OnWake;
-                _wakeWord.Start();
-            }
+                Model = BuildModel,
+                OnMic = PushToTalkClick,
+                OnMute = ToggleMute,
+                OnStop = StopVoice,
+                OnCommand = RunPanelCommand,
+                OnReport = (name, reason) => ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "report", Value = name + "|" + reason } }, ""),
+                OnToggle = ApplyToggle
+            };
+            RebuildClient();
+            RestartWake();
             StartCoroutine(StartupCheck());
+        }
+
+        void RestartWake()
+        {
+            _wakeWord?.Dispose();
+            _wakeWord = null;
+            if (!_wake.Value) return;
+            _wakeWord = new WindowsWakeWord();
+            _wakeWord.Woke += OnWake;
+            _wakeWord.Start();
         }
 
         void RebuildClient()
@@ -94,7 +127,7 @@ namespace Daedalus.Gtag
             if (health != null && health.Ok && micOk)
             {
                 _hud.Push("Daedalus", "Online.", NoticeKind.Info, 5f);
-                SpeakLocal("Online.");
+                _hud.SetCaption("Online.");
             }
             else
             {
@@ -107,23 +140,45 @@ namespace Daedalus.Gtag
         void OnWake()
         {
             if (_state == HeadsetState.Thinking) return;
+            _follow.Clear();
             BeginListen();
         }
 
         void Update()
         {
-            _hud.Tick(Time.unscaledDeltaTime);
+            _hud.Tick(Time.unscaledDeltaTime, _state);
+            _tablet.Follow();
             _ring += Time.unscaledDeltaTime;
-            if (Input.GetKeyDown(_menuKey.Value)) _menu = !_menu;
-            if (Input.GetKeyDown(_ptt.Value) || (Input.GetKeyDown(KeyCode.V) && _state == HeadsetState.Idle))
+            if (GameInput.YPressedThisFrame() || Input.GetKeyDown(_menuKey.Value))
             {
-                _pttHeld = true;
+                _tablet.Toggle();
+            }
+            if (_pttOn.Value)
+            {
+                if (Input.GetKeyDown(_ptt.Value) || Input.GetKeyDown(KeyCode.V))
+                {
+                    _pttHeld = true;
+                    BeginListen();
+                }
+                if (_pttHeld && Input.GetKeyUp(_ptt.Value))
+                {
+                    _pttHeld = false;
+                    if (_state == HeadsetState.Listening) FinishListen();
+                }
+            }
+            if (_followPending && !(_player?.IsPlaying ?? false))
+            {
+                _followPending = false;
+                _follow.Seconds = _followSec.Value;
+                _follow.Arm(Time.unscaledTime);
                 BeginListen();
             }
-            if (_pttHeld && Input.GetKeyUp(_ptt.Value))
+            if (_state == HeadsetState.Listening && _follow.Armed && _follow.Expired(Time.unscaledTime) && !_mic.Heard)
             {
-                _pttHeld = false;
-                if (_state == HeadsetState.Listening) FinishListen();
+                _mic.Stop();
+                _state = HeadsetState.Idle;
+                _follow.Clear();
+                _tablet.Refresh();
             }
             if (_state == HeadsetState.Listening && _mic.Pump() && !_pttHeld)
                 FinishListen();
@@ -185,13 +240,25 @@ namespace Daedalus.Gtag
             _state = HeadsetState.Listening;
             _mic.Start();
             _hud.Push("Daedalus", "Listening.", NoticeKind.Listen, 2.2f);
+            _tablet.Refresh();
         }
 
         void FinishListen()
         {
+            if (_follow.Armed && !_mic.Heard)
+            {
+                _mic.Stop();
+                _state = HeadsetState.Idle;
+                _follow.Clear();
+                _tablet.Refresh();
+                return;
+            }
+            _follow.Clear();
             var wav = _mic.StopToWav();
             _state = HeadsetState.Thinking;
             _hud.Push("Daedalus", "Thinking.", NoticeKind.Think, 2.5f);
+            _chat.Add("user", "…");
+            _tablet.Refresh();
             SendTurn(wav, "");
         }
 
@@ -199,6 +266,56 @@ namespace Daedalus.Gtag
         {
             if (_state == HeadsetState.Listening) FinishListen();
             else BeginListen();
+        }
+
+        void ToggleMute()
+        {
+            if (_player == null) return;
+            _player.Muted = !_player.Muted;
+            if (_player.Muted) _player.Stop();
+            _tablet.Refresh();
+        }
+
+        void StopVoice()
+        {
+            _player?.Stop();
+            if (_state == HeadsetState.Listening) FinishListen();
+            else if (_state == HeadsetState.Thinking) { /* wait for result */ }
+            _follow.Clear();
+            _followPending = false;
+        }
+
+        void ApplyToggle(string name, bool on)
+        {
+            switch (name)
+            {
+                case "wake":
+                    _wake.Value = on;
+                    RestartWake();
+                    break;
+                case "follow":
+                    _followUpOn.Value = on;
+                    break;
+                case "ptt":
+                    _pttOn.Value = on;
+                    break;
+                case "share":
+                    _share.Value = on;
+                    break;
+                case "mirror":
+                    _mirror.Value = on;
+                    break;
+            }
+            _tablet.Refresh();
+        }
+
+        void RunPanelCommand(string payload)
+        {
+            if (payload.StartsWith("save:")) ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "outfit_save", Value = payload.Substring(5) } }, "");
+            else if (payload.StartsWith("wear:")) ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "outfit", Value = payload.Substring(5) } }, "");
+            else if (payload.StartsWith("time:")) ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "time", Value = payload.Substring(5) } }, "");
+            else if (payload.StartsWith("weather:")) ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "weather", Value = payload.Substring(8) } }, "");
+            else if (payload.StartsWith("room:")) ApplyActions(new List<SpeakAction> { new SpeakAction { Type = "room", Value = payload.Substring(5) } }, "");
         }
 
         void SendTurn(byte[] wav, string typed)
@@ -216,14 +333,8 @@ namespace Daedalus.Gtag
                 try { result = await _client.TurnAsync(wav.Length > 44 ? wav : null, typed, snap, _conversation, _voice.Value); }
                 catch { result = new TurnResult { Error = "Network error.", Status = 0 }; }
                 _conversation = result.ConversationId ?? _conversation;
-                UnityMain(result);
+                _pending = result;
             });
-        }
-
-        void UnityMain(TurnResult result)
-        {
-            // BepInEx IL2CPP: apply on next Update via queue.
-            _pending = result;
         }
 
         TurnResult? _pending;
@@ -237,16 +348,25 @@ namespace Daedalus.Gtag
             if (!result.Ok)
             {
                 _hud.Push("Daedalus", string.IsNullOrEmpty(result.Error) ? "That did not go through." : result.Error, NoticeKind.Warn);
+                _tablet.Refresh();
                 return;
             }
+            if (!string.IsNullOrEmpty(result.Heard))
+                _chat.ReplaceLastUser(result.Heard);
             var spoken = SpeakText.Strip(result.Reply);
             if (!string.IsNullOrEmpty(spoken))
             {
+                _chat.Add("assistant", spoken);
                 _hud.Push("Daedalus", spoken.Length > 90 ? spoken.Substring(0, 90) + "…" : spoken);
-                if (result.Audio.Length > 0) _player?.PlayPcmAsWav(result.Audio, result.AudioMime);
-                else SpeakLocal(spoken);
+                _hud.SetCaption(spoken.Length > 140 ? spoken.Substring(0, 140) + "…" : spoken);
+                AudioClip? clip = null;
+                if (result.Audio.Length > 0) clip = _player?.PlayPcmAsWav(result.Audio, result.AudioMime);
+                if (_share.Value && clip != null && !(_player?.Muted ?? true))
+                    _shareNote = LobbyVoice.TryShare(clip);
             }
             ApplyActions(result.Actions, spoken);
+            if (_followUpOn.Value) _followPending = true;
+            _tablet.Refresh();
         }
 
         void ApplyActions(List<SpeakAction> actions, string spoken)
@@ -314,18 +434,45 @@ namespace Daedalus.Gtag
             TimesTagged = _stats.TimesTagged
         };
 
-        void SpeakLocal(string text)
+        TabletModel BuildModel()
         {
-            // Server TTS is preferred. Local fallback is a HUD-only cue.
+            var snap = GameBridge.Snapshot(StatsNow());
+            var outfits = new List<KeyValuePair<int, int>>();
+            foreach (var kv in _outfits.Slots)
+                outfits.Add(new KeyValuePair<int, int>(kv.Key, kv.Value.Cosmetics.Count));
+            return new TabletModel
+            {
+                Chat = _chat.Render(),
+                Lobby = snap.LobbyCode,
+                Map = snap.Map,
+                Stats = _stats.Spoken() + (string.IsNullOrEmpty(_shareNote) ? "" : "\nLobby voice: " + _shareNote),
+                Listening = _state == HeadsetState.Listening,
+                Muted = _player?.Muted ?? false,
+                Wake = _wake.Value,
+                FollowUp = _followUpOn.Value,
+                Ptt = _pttOn.Value,
+                Share = _share.Value,
+                Mirror = _mirror.Value,
+                Players = snap.Players.ToArray(),
+                Outfits = outfits
+            };
         }
 
         void OnGUI()
         {
+            if (!_mirror.Value) return;
             Theme.Ensure();
             DrawRing();
-            _hud.Draw();
-            DrawPtt();
-            if (_menu) DrawMenu();
+            if (_tablet.Open)
+            {
+                var rect = new Rect(18, 56, 360, 460);
+                GUI.color = new Color(0.08f, 0.08f, 0.08f, 0.96f);
+                GUI.DrawTexture(rect, Theme.Round);
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(rect.x + 16, rect.y + 16, 48, 48), Theme.Logo, ScaleMode.ScaleToFit);
+                GUI.Label(new Rect(rect.x + 74, rect.y + 22, 250, 28), "Daedalus (desktop mirror)", Theme.Title);
+                GUI.Label(new Rect(rect.x + 18, rect.y + 78, rect.width - 36, rect.height - 96), BuildModel().Chat, Theme.Body);
+            }
         }
 
         void DrawRing()
@@ -351,37 +498,6 @@ namespace Daedalus.Gtag
             else GUI.color = new Color(1, 1, 1, 0.35f);
             GUI.DrawTexture(rect, Theme.Ring);
             GUI.color = prev;
-        }
-
-        void DrawPtt()
-        {
-            var r = new Rect(18, Screen.height - 58, 132, 36);
-            if (GUI.Button(r, _state == HeadsetState.Listening ? "Release" : "Push to talk", Theme.Button))
-                PushToTalkClick();
-        }
-
-        void DrawMenu()
-        {
-            var rect = new Rect(18, 56, 360, 420);
-            GUI.color = new Color(0.08f, 0.08f, 0.08f, 0.96f);
-            GUI.DrawTexture(rect, Theme.Round);
-            GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(rect.x + 16, rect.y + 16, 48, 48), Theme.Logo, ScaleMode.ScaleToFit);
-            GUI.Label(new Rect(rect.x + 74, rect.y + 22, 250, 28), "Daedalus", Theme.Title);
-            var snap = GameBridge.Snapshot(StatsNow());
-            var body = "Room " + (string.IsNullOrEmpty(snap.LobbyCode) ? "—" : snap.LobbyCode) + "\n"
-                       + "Map " + (string.IsNullOrEmpty(snap.Map) ? "—" : snap.Map) + "\n"
-                       + _stats.Spoken() + "\n\nPlayers\n";
-            foreach (var p in snap.Players)
-            {
-                body += "• " + p.Name;
-                if (p.LikelyModded) body += "  likely modded";
-                body += "\n";
-            }
-            body += "\nOutfits\n";
-            foreach (var kv in _outfits.Slots)
-                body += "Slot " + kv.Key + "  " + kv.Value.Cosmetics.Count + " items\n";
-            GUI.Label(new Rect(rect.x + 18, rect.y + 78, rect.width - 36, rect.height - 96), body, Theme.Body);
         }
 
         void OnDestroy()

@@ -40,6 +40,7 @@ namespace Daedalus.Gtag.Net
     {
         public bool Ok { get; set; }
         public string Reply { get; set; } = "";
+        public string Heard { get; set; } = "";
         public string Model { get; set; } = "";
         public int? ConversationId { get; set; }
         public List<SpeakAction> Actions { get; set; } = new List<SpeakAction>();

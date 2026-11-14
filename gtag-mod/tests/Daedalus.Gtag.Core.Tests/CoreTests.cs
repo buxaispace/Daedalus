@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using Daedalus.Gtag.Chat;
 using Daedalus.Gtag.Commands;
 using Daedalus.Gtag.Mods;
 using Daedalus.Gtag.Net;
@@ -96,6 +97,41 @@ namespace Daedalus.Gtag.Core.Tests
             Assert.Equal("outfit_save", turn.Actions[0].Type);
             Assert.Equal("1", turn.Actions[0].Value);
             Assert.True(turn.Audio.Length > 0);
+        }
+
+        [Fact]
+        public void Chat_log_scrolls_and_replaces_user()
+        {
+            var log = new ChatLog(3);
+            log.Add("user", "one");
+            log.Add("assistant", "ok");
+            log.Add("user", "…");
+            log.ReplaceLastUser("save outfit 1");
+            log.Add("assistant", "Saved.");
+            log.Add("user", "extra");
+            Assert.Equal(3, log.Lines.Count);
+            Assert.Contains("You: extra", log.Render());
+            Assert.DoesNotContain("one", log.Render());
+        }
+
+        [Fact]
+        public void Follow_up_listen_window()
+        {
+            var f = new FollowUpListen { Seconds = 4.5f };
+            f.Arm(10f);
+            Assert.True(f.Armed);
+            Assert.False(f.Expired(12f));
+            Assert.True(f.Expired(14.6f));
+            f.Clear();
+            Assert.False(f.Armed);
+        }
+
+        [Fact]
+        public void Json_reads_heard()
+        {
+            var json = "{\"reply\":\"Saved.\",\"heard\":\"save outfit 1\",\"model\":\"Daedalus 1.2\"}";
+            var turn = JsonLite.ParseTurn(json, 200);
+            Assert.Equal("save outfit 1", turn.Heard);
         }
 
         [Fact]

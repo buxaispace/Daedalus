@@ -15,6 +15,7 @@ namespace Daedalus.Gtag.VoiceRuntime
         bool _heard;
 
         public bool Recording { get; private set; }
+        public bool Heard => _heard;
 
         public void Start()
         {
