@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Daedalus.Gtag;
 using UnityEngine.XR;
 
 namespace Daedalus.Gtag.Game
 {
-    /// <summary>Left-controller Y: ControllerInputPoller, then XR secondaryButton.</summary>
+    /// <summary>Left-controller Y via ControllerInputPoller, then XR secondaryButton.</summary>
     internal static class GameInput
     {
         static bool _held;

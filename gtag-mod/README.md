@@ -42,14 +42,14 @@ Create the key in astrovect.online Settings. **Plus or above** is required (Talk
 | Input | Action |
 | --- | --- |
 | **Left controller Y** | Toggle the world-space tablet (primary) |
-| **MenuKey** (default F1) | Keyboard fallback for the same toggle |
-| Say **Daedalus** / **Hey Daedalus** | Hands-free listen (primary). No PTT required. |
+| **MenuKey** (default F1) | Keyboard fallback (Unity Input System, not legacy Input) |
+| Say **Daedalus** / **Hey Daedalus** | Hands-free listen (local Vosk). No PTT required. |
 | After a reply | Mic stays open ~4.5s for a follow-up **without** the wake word |
 | Tablet **Mic** | Start/stop listen from the Chat page |
 | Tablet **Mute** / **Stop TTS** | Local playback only |
 | Optional PTT | Only if `PushToTalkEnabled = true` (Left Control / V) |
 
-The tablet floats in front of the headset and follows you. Press buttons with a Gorilla Tag finger / hand trigger collider (`GorillaTriggerColliderHandIndicator`). Pages: **Chat**, **Commands**, **Room**, **Stats**, **Settings**.
+The tablet is **hidden until Y**. It is a 0.35m × 0.25m panel at the left hand or 0.45m in front of the head. Finger poke the buttons. Pages: **Assistant**, **Commands**, **Room**, **Stats**, **Settings**. Toasts are 0.42m × 0.14m at 0.60m. The listen ring is 1.8cm and only shows while listening/thinking.
 
 Chat shows a scrolling history of what you said and Daedalus’s replies. Room lists players, **likely modded** flags, and report buttons (default reason cheating; never self; ambiguous names ask instead of acting).
 
@@ -67,8 +67,8 @@ Mocks (not in-game captures):
 
 ## Voice
 
-1. A **tiny local** Windows Speech (SAPI) keyword grammar listens only for **Daedalus** / **Hey Daedalus**. CFG matcher on Steam PC — not Whisper, not Vosk, not an ONNX encoder.
-2. After wake, the plugin records until silence and sends one WAV to the server.
+1. **Local Vosk** keyword spotting (grammar `daedalus` / `[unk]`) on the Unity microphone at 16 kHz. The small English model and `libvosk` download **once** into `BepInEx/config/Daedalus/vosk/` (not in the GitHub artifact). Audio is not sent to the server until after the wake word. If Vosk cannot start, a headset toast says to use the tablet **Mic** button.
+2. After wake, the plugin records until silence and sends one WAV to `POST /api/v1/gtag/turn` (Muse transcribes).
 3. After Daedalus replies, follow-up listen starts when local TTS finishes (so the reply is less likely to be captured as the next utterance).
 4. Server pipeline, **one request** (`POST /api/v1/gtag/turn`): Muse transcribe → Daedalus 1.2 (Plus falls back) → HeyGen TTS.
 5. The plugin plays the returned audio on a positional `AudioSource` on the local player. Markdown is stripped before playback.

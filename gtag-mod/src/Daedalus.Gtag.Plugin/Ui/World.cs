@@ -6,6 +6,12 @@ namespace Daedalus.Gtag.Ui
 {
     internal static class World
     {
+        public const float FaceZ = -0.006f;
+        public const float TitleChar = 0.0032f;
+        public const float BodyChar = 0.0024f;
+        public const int TitlePx = 56;
+        public const int BodyPx = 48;
+
         public static GameObject Box(string name, Transform parent, Vector3 localPos, Vector3 scale, Color color)
         {
             var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -28,15 +34,17 @@ namespace Daedalus.Gtag.Ui
             return go;
         }
 
-        public static GameObject Quad(string name, Transform parent, Vector3 localPos, Vector3 scale, Texture tex)
+        public static GameObject? Logo(string name, Transform parent, Vector3 localPos, float size)
         {
-            var go = Box(name, parent, localPos, scale, Color.white);
+            Theme.Ensure();
+            if (!Assets.LogoReady) return null;
+            var go = Box(name, parent, localPos, new Vector3(size, size, 0.002f), Color.white);
             var rend = go.GetComponent<Renderer>() ?? go.AddComponent<MeshRenderer>();
-            ShaderKit.Apply(rend, Color.white, tex);
+            ShaderKit.Apply(rend, Color.white, Assets.Logo());
             return go;
         }
 
-        public static TextMesh Label(string name, Transform parent, Vector3 localPos, float charSize, int fontSize, TextAnchor anchor, bool title)
+        public static TextMesh Label(string name, Transform parent, Vector3 localPos, bool title, TextAnchor anchor = TextAnchor.MiddleLeft)
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
@@ -44,8 +52,8 @@ namespace Daedalus.Gtag.Ui
             go.transform.localRotation = Quaternion.identity;
             go.transform.localScale = Vector3.one;
             var tm = go.AddComponent<TextMesh>();
-            tm.characterSize = charSize;
-            tm.fontSize = fontSize;
+            tm.characterSize = title ? TitleChar : BodyChar;
+            tm.fontSize = title ? TitlePx : BodyPx;
             tm.anchor = anchor;
             tm.alignment = TextAlignment.Left;
             tm.color = Color.white;
@@ -60,9 +68,8 @@ namespace Daedalus.Gtag.Ui
                     var rend = go.GetComponent<MeshRenderer>() ?? go.AddComponent<MeshRenderer>();
                     if (font.material != null) rend.sharedMaterial = font.material;
                 }
-                catch (Exception e) { Safe.Warn("text material", e); }
+                catch { }
             }
-            else if (go.GetComponent<MeshRenderer>() == null) go.AddComponent<MeshRenderer>();
             return tm;
         }
 
@@ -73,14 +80,25 @@ namespace Daedalus.Gtag.Ui
             ShaderKit.Apply(rend, color);
         }
 
-        public static VrButton Button(string name, Transform parent, Vector3 localPos, Vector3 scale, string text, Action click)
+        public static VrButton Button(string name, Transform parent, Vector3 localPos, Vector3 size, string text, Action click)
         {
-            var go = Box(name, parent, localPos, scale, Theme.Gray);
-            var label = Label(name + "_t", go.transform, new Vector3(0, 0, -0.52f), 0.035f, 48, TextAnchor.MiddleCenter, false);
+            var root = new GameObject(name);
+            root.transform.SetParent(parent, false);
+            root.transform.localPosition = localPos;
+            root.transform.localRotation = Quaternion.identity;
+            root.transform.localScale = Vector3.one;
+            var face = Box(name + "_f", root.transform, new Vector3(0, 0, 0), size, Theme.Gray);
+            var label = Label(name + "_t", root.transform, new Vector3(0, 0, FaceZ), false, TextAnchor.MiddleCenter);
             label.text = text;
-            var btn = go.AddComponent<VrButton>();
+            var col = root.AddComponent<BoxCollider>();
+            col.isTrigger = true;
+            col.size = size;
+            var rb = root.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            rb.useGravity = false;
+            var btn = root.AddComponent<VrButton>();
             btn.OnPress = click;
-            btn.Face = go;
+            btn.Face = face;
             btn.Caption = label;
             return btn;
         }

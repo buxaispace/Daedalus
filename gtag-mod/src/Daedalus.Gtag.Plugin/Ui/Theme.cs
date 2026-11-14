@@ -29,8 +29,8 @@ namespace Daedalus.Gtag.Ui
                 Pill = Rounded(128, 32);
                 Ring = MakeRing(64, 6);
                 Logo = Assets.Logo();
-                Title = Label(20, true, TextAnchor.MiddleLeft);
-                Body = Label(14, false, TextAnchor.UpperLeft);
+                Title = Label(28, true, TextAnchor.MiddleLeft);
+                Body = Label(18, false, TextAnchor.UpperLeft);
                 Body.wordWrap = true;
                 Button = new GUIStyle(Title)
                 {

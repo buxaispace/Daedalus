@@ -3,21 +3,26 @@ using System.Text;
 using Daedalus.Gtag.Chat;
 using Daedalus.Gtag.Game;
 using Daedalus.Gtag.Net;
-using Daedalus.Gtag.Outfits;
 using UnityEngine;
 
 namespace Daedalus.Gtag.Ui
 {
-    public enum TabletPage { Chat, Commands, Room, Stats, Settings }
+    public enum TabletPage { Assistant, Commands, Room, Stats, Settings }
 
     internal sealed class VrTablet
     {
+        public const float Width = 0.35f;
+        public const float Height = 0.25f;
+        public const float Depth = 0.01f;
+        public const float HoldDistance = 0.45f;
+
         readonly GameObject _root;
         readonly TextMesh _title;
         readonly TextMesh _body;
         readonly VrButton[] _tabs;
         readonly VrButton[] _actions;
-        public TabletPage Page = TabletPage.Chat;
+        bool _snapped;
+        public TabletPage Page = TabletPage.Assistant;
         public int Scroll;
         public bool Open { get; private set; }
         public Action? OnMic;
@@ -33,27 +38,32 @@ namespace Daedalus.Gtag.Ui
             Theme.Ensure();
             _root = new GameObject("DaedalusTablet");
             UnityEngine.Object.DontDestroyOnLoad(_root);
-            World.Box("panel", _root.transform, Vector3.zero, new Vector3(0.42f, 0.28f, 0.012f), Theme.Black);
-            World.Quad("logo", _root.transform, new Vector3(-0.17f, 0.11f, -0.55f), new Vector3(0.08f, 0.12f, 0.08f), Theme.Logo);
-            _title = World.Label("title", _root.transform, new Vector3(-0.12f, 0.11f, -0.55f), 0.014f, 48, TextAnchor.MiddleLeft, true);
+            World.Box("panel", _root.transform, Vector3.zero, new Vector3(Width, Height, Depth), Theme.Black);
+            World.Logo("logo", _root.transform, new Vector3(-0.145f, 0.098f, World.FaceZ), 0.036f);
+            _title = World.Label("title", _root.transform, new Vector3(-0.118f, 0.098f, World.FaceZ), true);
             _title.text = "Daedalus";
-            _body = World.Label("body", _root.transform, new Vector3(-0.19f, 0.06f, -0.55f), 0.0085f, 36, TextAnchor.UpperLeft, false);
-            _body.alignment = TextAlignment.Left;
-            var names = new[] { "Chat", "Commands", "Room", "Stats", "Settings" };
+            _body = World.Label("body", _root.transform, new Vector3(-0.155f, 0.042f, World.FaceZ), false, TextAnchor.UpperLeft);
+            var names = new[] { "Assistant", "Commands", "Room", "Stats", "Settings" };
             _tabs = new VrButton[names.Length];
             for (var i = 0; i < names.Length; i++)
             {
                 var page = (TabletPage)i;
-                _tabs[i] = World.Button("tab" + i, _root.transform, new Vector3(-0.16f + i * 0.08f, 0.085f, -0.55f), new Vector3(0.072f, 0.028f, 0.01f), names[i], () => { Page = page; Scroll = 0; Refresh(); });
+                _tabs[i] = World.Button("tab" + i, _root.transform,
+                    new Vector3(-0.136f + i * 0.066f, 0.072f, World.FaceZ),
+                    new Vector3(0.062f, 0.024f, 0.006f), names[i],
+                    () => { Page = page; Scroll = 0; Refresh(); });
             }
             _actions = new VrButton[8];
             for (var i = 0; i < _actions.Length; i++)
             {
                 var idx = i;
-                _actions[i] = World.Button("act" + i, _root.transform, Vector3.zero, new Vector3(0.09f, 0.028f, 0.01f), "", () => ClickAction(idx));
+                _actions[i] = World.Button("act" + i, _root.transform, Vector3.zero,
+                    new Vector3(0.078f, 0.026f, 0.006f), "", () => ClickAction(idx));
             }
-            World.Button("up", _root.transform, new Vector3(0.18f, 0.02f, -0.55f), new Vector3(0.04f, 0.028f, 0.01f), "▲", () => { Scroll = Math.Max(0, Scroll - 1); Refresh(); });
-            World.Button("dn", _root.transform, new Vector3(0.18f, -0.02f, -0.55f), new Vector3(0.04f, 0.028f, 0.01f), "▼", () => { Scroll++; Refresh(); });
+            World.Button("up", _root.transform, new Vector3(0.152f, 0.02f, World.FaceZ),
+                new Vector3(0.028f, 0.024f, 0.006f), "▲", () => { Scroll = Math.Max(0, Scroll - 1); Refresh(); });
+            World.Button("dn", _root.transform, new Vector3(0.152f, -0.01f, World.FaceZ),
+                new Vector3(0.028f, 0.024f, 0.006f), "▼", () => { Scroll++; Refresh(); });
             SetOpen(false);
         }
 
@@ -61,21 +71,43 @@ namespace Daedalus.Gtag.Ui
         {
             Open = open;
             _root.SetActive(open);
-            if (open) Refresh();
+            _snapped = false;
+            if (open) { Place(true); Refresh(); }
         }
 
         public void Toggle() => SetOpen(!Open);
 
         public void Follow()
         {
-            if (!Open || _root == null) return;
+            if (!Open) return;
+            Place(false);
+        }
+
+        void Place(bool instant)
+        {
             var head = GameBridge.Head();
-            if (head == null) return;
-            var want = head.position + head.forward * 0.55f + head.right * 0.05f - head.up * 0.04f;
-            _root.transform.position = Vector3.Lerp(_root.transform.position, want, 0.18f);
+            if (head == null)
+            {
+                _root.SetActive(false);
+                return;
+            }
+            _root.SetActive(Open);
+            var hand = GameBridge.LeftHand();
+            Vector3 want;
+            if (hand != null)
+                want = hand.position + head.forward * 0.14f + head.up * 0.10f + head.right * 0.02f;
+            else
+                want = head.position + head.forward * HoldDistance - head.up * 0.04f;
+            if (instant || !_snapped)
+            {
+                _root.transform.position = want;
+                _snapped = true;
+            }
+            else
+                _root.transform.position = Vector3.Lerp(_root.transform.position, want, 0.22f);
             var look = _root.transform.position - head.position;
-            if (look.sqrMagnitude < 0.0001f) return;
-            _root.transform.rotation = Quaternion.Slerp(_root.transform.rotation, Quaternion.LookRotation(look, head.up), 0.18f);
+            if (look.sqrMagnitude > 0.0001f)
+                _root.transform.rotation = Quaternion.LookRotation(look, head.up);
         }
 
         readonly string[] _labels = new string[8];
@@ -111,9 +143,8 @@ namespace Daedalus.Gtag.Ui
             var sb = new StringBuilder();
             switch (Page)
             {
-                case TabletPage.Chat:
-                    sb.Append(m.Chat);
-                    if (string.IsNullOrEmpty(m.Chat)) sb.Append("Say Daedalus, tap Mic, or use the keyboard fallback.");
+                case TabletPage.Assistant:
+                    sb.Append(string.IsNullOrEmpty(m.Chat) ? "Say Daedalus, or tap Mic." : m.Chat);
                     Set(0, m.Listening ? "Stop" : "Mic", m.Listening ? "stop" : "mic");
                     Set(1, m.Muted ? "Unmute" : "Mute", "mute");
                     Set(2, "Stop TTS", "stop");
@@ -152,7 +183,7 @@ namespace Daedalus.Gtag.Ui
                     sb.Append(m.Stats);
                     break;
                 case TabletPage.Settings:
-                    sb.Append("Toggles. Y opens this tablet. Wake word is primary.");
+                    sb.Append("Y opens this tablet. Wake word is primary.");
                     Set(0, m.Wake ? "Wake on" : "Wake off", "tog|wake|" + (m.Wake ? "0" : "1"));
                     Set(1, m.FollowUp ? "Follow-up on" : "Follow-up off", "tog|follow|" + (m.FollowUp ? "0" : "1"));
                     Set(2, m.Ptt ? "PTT on" : "PTT off", "tog|ptt|" + (m.Ptt ? "0" : "1"));
@@ -169,7 +200,7 @@ namespace Daedalus.Gtag.Ui
                 if (!show) continue;
                 var col = i % 4;
                 var row = i / 4;
-                _actions[i].transform.localPosition = new Vector3(-0.14f + col * 0.095f, -0.09f - row * 0.035f, -0.55f);
+                _actions[i].transform.localPosition = new Vector3(-0.12f + col * 0.082f, -0.078f - row * 0.032f, World.FaceZ);
                 if (_actions[i].Caption != null)
                     _actions[i].Caption!.text = _labels[i];
             }
@@ -187,7 +218,7 @@ namespace Daedalus.Gtag.Ui
         {
             var lines = text.Split('\n');
             var start = Math.Min(scroll, Math.Max(0, lines.Length - 1));
-            var end = Math.Min(lines.Length, start + 12);
+            var end = Math.Min(lines.Length, start + 8);
             return string.Join("\n", lines, start, end - start);
         }
     }

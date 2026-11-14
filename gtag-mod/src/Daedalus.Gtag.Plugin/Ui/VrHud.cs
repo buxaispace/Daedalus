@@ -6,50 +6,55 @@ using UnityEngine;
 
 namespace Daedalus.Gtag.Ui
 {
-    /// <summary>World-space notices, captions, and listen/think ring in front of the headset.</summary>
     internal sealed class VrHud
     {
+        public const float ToastDistance = 0.60f;
+        public const float ToastW = 0.42f;
+        public const float ToastH = 0.14f;
+        public const float RingSize = 0.018f;
+
         readonly GameObject _root;
-        readonly Transform _ring;
+        readonly GameObject _ring;
         readonly Renderer _ringRend;
-        readonly TextMesh _caption;
         readonly List<Notice> _items = new List<Notice>();
         readonly TextMesh[] _titles;
         readonly TextMesh[] _bodies;
         readonly GameObject[] _cards;
         float _spin;
+        public IReadOnlyList<Notice> Items => _items;
 
         public VrHud()
         {
             Theme.Ensure();
             _root = new GameObject("DaedalusHud");
             UnityEngine.Object.DontDestroyOnLoad(_root);
-            _ring = World.Box("ring", _root.transform, Vector3.zero, new Vector3(0.04f, 0.04f, 0.004f), Color.white).transform;
-            _ringRend = _ring.GetComponent<Renderer>() ?? _ring.gameObject.AddComponent<MeshRenderer>();
-            World.Quad("ringtex", _ring, new Vector3(0, 0, -0.6f), new Vector3(1.2f, 1.2f, 0.2f), Theme.Ring);
-            _caption = World.Label("caption", _root.transform, Vector3.zero, 0.012f, 42, TextAnchor.UpperCenter, false);
-            _titles = new TextMesh[4];
-            _bodies = new TextMesh[4];
-            _cards = new GameObject[4];
-            for (var i = 0; i < 4; i++)
+            _root.SetActive(false);
+            _ring = World.Box("ring", _root.transform, Vector3.zero, new Vector3(RingSize, RingSize, 0.003f), Color.white);
+            _ringRend = _ring.GetComponent<Renderer>() ?? _ring.AddComponent<MeshRenderer>();
+            _ring.SetActive(false);
+            _titles = new TextMesh[3];
+            _bodies = new TextMesh[3];
+            _cards = new GameObject[3];
+            for (var i = 0; i < 3; i++)
             {
-                _cards[i] = World.Box("n" + i, _root.transform, Vector3.zero, new Vector3(0.28f, 0.07f, 0.008f), Theme.Black);
-                _titles[i] = World.Label("nt" + i, _cards[i].transform, new Vector3(-0.08f, 0.012f, -0.6f), 0.01f, 36, TextAnchor.MiddleLeft, true);
-                _bodies[i] = World.Label("nb" + i, _cards[i].transform, new Vector3(-0.08f, -0.012f, -0.6f), 0.008f, 32, TextAnchor.UpperLeft, false);
-                World.Quad("nl" + i, _cards[i].transform, new Vector3(-0.12f, 0, -0.6f), new Vector3(0.12f, 0.55f, 0.2f), Theme.Logo);
+                var card = new GameObject("toast" + i);
+                card.transform.SetParent(_root.transform, false);
+                World.Box("bg", card.transform, Vector3.zero, new Vector3(ToastW, ToastH, 0.008f), Theme.Black);
+                World.Logo("lg", card.transform, new Vector3(-0.175f, 0.01f, World.FaceZ), 0.05f);
+                _titles[i] = World.Label("t", card.transform, new Vector3(-0.14f, 0.038f, World.FaceZ), true);
+                _bodies[i] = World.Label("b", card.transform, new Vector3(-0.14f, 0.004f, World.FaceZ), false, TextAnchor.UpperLeft);
+                _cards[i] = card;
+                card.SetActive(false);
             }
         }
 
-        public void Push(string title, string body, NoticeKind kind = NoticeKind.Info, float life = 4.5f)
+        public void Push(string title, string body, NoticeKind kind = NoticeKind.Info, float life = 4f)
         {
             _items.Add(new Notice { Title = title, Body = body, Kind = kind, Life = life });
-            if (_items.Count > 4) _items.RemoveAt(0);
+            while (_items.Count > 3) _items.RemoveAt(0);
         }
 
-        public void SetCaption(string text)
-        {
-            if (_caption != null) _caption.text = text ?? "";
-        }
+        public void SetCaption(string text) { }
 
         public void Tick(float dt, HeadsetState state)
         {
@@ -66,27 +71,57 @@ namespace Daedalus.Gtag.Ui
         void Follow(HeadsetState state)
         {
             var head = GameBridge.Head();
-            if (head == null) return;
+            if (head == null)
+            {
+                _root.SetActive(false);
+                return;
+            }
+            var show = _items.Count > 0 || state != HeadsetState.Idle;
+            _root.SetActive(show);
+            if (!show) return;
             _root.transform.position = head.position;
             _root.transform.rotation = head.rotation;
-            _ring.localPosition = new Vector3(-0.18f, 0.08f, 0.42f);
-            _ring.localRotation = Quaternion.Euler(0, 0, state == HeadsetState.Thinking ? _spin * 220f : 0);
-            var pulse = state == HeadsetState.Listening ? 0.45f + 0.55f * (0.5f + 0.5f * Mathf.Sin(_spin * 6f)) : state == HeadsetState.Idle ? 0.22f : 1f;
-            if (_ringRend != null)
+            var busy = state == HeadsetState.Listening || state == HeadsetState.Thinking;
+            _ring.SetActive(busy);
+            if (busy)
             {
-                try { ShaderKit.Tint(_ringRend.material, new Color(1, 1, 1, pulse)); }
-                catch { }
+                _ring.transform.localPosition = new Vector3(-0.10f, -0.06f, 0.42f);
+                _ring.transform.localRotation = Quaternion.Euler(0, 0, state == HeadsetState.Thinking ? _spin * 220f : 0);
+                var pulse = state == HeadsetState.Listening ? 0.5f + 0.5f * (0.5f + 0.5f * Mathf.Sin(_spin * 6f)) : 1f;
+                try { ShaderKit.Tint(_ringRend.material, new Color(1, 1, 1, pulse)); } catch { }
             }
-            if (_caption != null) _caption.transform.localPosition = new Vector3(0, -0.12f, 0.55f);
             for (var i = 0; i < _cards.Length; i++)
             {
-                var show = i < _items.Count;
-                _cards[i].SetActive(show);
-                if (!show) continue;
+                var on = i < _items.Count;
+                _cards[i].SetActive(on);
+                if (!on) continue;
                 var n = _items[_items.Count - 1 - i];
-                _cards[i].transform.localPosition = new Vector3(0.22f, 0.12f - i * 0.08f, 0.5f);
+                _cards[i].transform.localPosition = new Vector3(0f, -0.08f - i * 0.16f, ToastDistance);
+                _cards[i].transform.localRotation = Quaternion.identity;
                 _titles[i].text = n.Title;
-                _bodies[i].text = n.Body.Length > 80 ? n.Body.Substring(0, 80) + "…" : n.Body;
+                _bodies[i].text = n.Body.Length > 90 ? n.Body.Substring(0, 90) + "…" : n.Body;
+            }
+        }
+
+        public void DrawDesktop()
+        {
+            Theme.Ensure();
+            var y = 24f;
+            for (var i = _items.Count - 1; i >= 0; i--)
+            {
+                var n = _items[i];
+                var fade = n.Life < 0.6f ? Mathf.Clamp01(n.Life / 0.6f) : 1f;
+                var rect = new Rect(Screen.width - 520, y, 490, 130);
+                var prev = GUI.color;
+                GUI.color = new Color(0.08f, 0.08f, 0.08f, 0.94f * fade);
+                GUI.DrawTexture(rect, Theme.Round);
+                GUI.color = new Color(1, 1, 1, fade);
+                if (Assets.LogoReady)
+                    GUI.DrawTexture(new Rect(rect.x + 16, rect.y + 30, 70, 70), Theme.Logo, ScaleMode.ScaleToFit);
+                GUI.Label(new Rect(rect.x + 100, rect.y + 16, 360, 36), n.Title, Theme.Title);
+                GUI.Label(new Rect(rect.x + 100, rect.y + 56, 360, 60), n.Body, Theme.Body);
+                GUI.color = prev;
+                y += 146;
             }
         }
     }

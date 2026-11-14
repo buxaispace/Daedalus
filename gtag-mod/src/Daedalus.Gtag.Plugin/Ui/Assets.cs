@@ -1,28 +1,68 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using BepInEx;
 using UnityEngine;
 
 namespace Daedalus.Gtag.Ui
 {
     internal static class Assets
     {
+        const int FrPrivate = 0x10;
         static Texture2D? _logo;
+        static bool _logoOk;
         static Font? _title;
         static Font? _body;
         static bool _fontLogged;
 
+        [DllImport("gdi32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern int AddFontResourceExW(string lpszFilename, uint fl, IntPtr pdv);
+
+        public static bool LogoReady => _logoOk && _logo != null && _logo.width > 8;
         public static Texture2D Logo()
         {
             if (_logo != null) return _logo;
-            _logo = new Texture2D(2, 2);
+            _logo = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             try
             {
-                var bytes = Resource("Daedalus.Gtag.logo.png");
-                if (bytes.Length > 0) _logo.LoadImage(bytes);
+                byte[] bytes = Array.Empty<byte>();
+                foreach (var path in LogoPaths())
+                {
+                    if (File.Exists(path))
+                    {
+                        bytes = File.ReadAllBytes(path);
+                        if (bytes.Length > 0) break;
+                    }
+                }
+                if (bytes.Length == 0) bytes = Resource("Daedalus.Gtag.logo.png");
+                if (bytes.Length > 0 && _logo.LoadImage(bytes) && _logo.width > 8)
+                    _logoOk = true;
             }
             catch (Exception e) { Safe.Warn("logo", e); }
             return _logo;
+        }
+
+        static string[] LogoPaths()
+        {
+            var dir = PluginDir();
+            return new[]
+            {
+                Path.Combine(dir, "logo.png"),
+                Path.Combine(Paths.PluginPath ?? dir, "Daedalus", "logo.png"),
+                Path.Combine(Paths.PluginPath ?? dir, "logo.png")
+            };
+        }
+
+        public static string PluginDir()
+        {
+            try
+            {
+                var loc = Assembly.GetExecutingAssembly().Location;
+                if (!string.IsNullOrEmpty(loc)) return Path.GetDirectoryName(loc) ?? ".";
+            }
+            catch { }
+            return Paths.PluginPath ?? ".";
         }
 
         public static Font? Font(bool title)
@@ -40,56 +80,62 @@ namespace Daedalus.Gtag.Ui
 
         static Font? LoadFont(bool title)
         {
-            Font? font = null;
-            var pick = title
-                ? new[] { "Orbitron", "Orbitron-Bold", "Arial", "Segoe UI", "Liberation Sans" }
-                : new[] { "IBM Plex Sans", "IBMPlexSans", "Segoe UI", "Arial", "Liberation Sans" };
-            foreach (var name in pick)
+            var file = title ? "Orbitron-Bold.ttf" : "IBMPlexSans-Regular.ttf";
+            var family = title ? "Orbitron" : "IBM Plex Sans";
+            foreach (var folder in FontFolders())
             {
-                font = OsFont(name);
-                if (font != null) { LogFont(name); return font; }
+                var path = Path.Combine(folder, file);
+                if (!File.Exists(path)) continue;
+                TryRegister(path);
+                var fromFile = TryPathFont(path) ?? OsFont(family);
+                if (fromFile != null) { LogFont(file); return fromFile; }
             }
-            try
-            {
-                var installed = UnityEngine.Font.GetOSInstalledFontNames();
-                if (installed != null)
-                {
-                    var needle = title ? "orbitron" : "plex";
-                    foreach (var n in installed)
-                    {
-                        if (n != null && n.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            font = OsFont(n);
-                            if (font != null) { LogFont(n); return font; }
-                        }
-                    }
-                    foreach (var n in installed)
-                    {
-                        if (n != null && n.IndexOf("Arial", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            font = OsFont(n);
-                            if (font != null) { LogFont(n); return font; }
-                        }
-                    }
-                }
-            }
-            catch (Exception e) { Safe.Warn("os fonts", e); }
-            foreach (var builtin in new[] { "LegacyRuntime.ttf", "Arial.ttf", "LegacyRuntime.otf" })
+            var os = OsFont(family) ?? OsFont(title ? "Orbitron-Bold" : "IBMPlexSans");
+            if (os != null) { LogFont(family + " (OS)"); return os; }
+            foreach (var builtin in new[] { "LegacyRuntime.ttf", "Arial.ttf" })
             {
                 try
                 {
-                    font = Resources.GetBuiltinResource<Font>(builtin);
-                    if (font != null) { LogFont(builtin); return font; }
+                    var f = Resources.GetBuiltinResource<Font>(builtin);
+                    if (f != null) { LogFont(builtin); return f; }
                 }
                 catch { }
             }
-            LogFont("(none)");
+            LogFont("none");
+            return null;
+        }
+
+        static string[] FontFolders()
+        {
+            var plugin = Path.Combine(PluginDir(), "fonts");
+            var cfg = Path.Combine(Application.persistentDataPath ?? ".", "Daedalus", "fonts");
+            return new[] { plugin, cfg };
+        }
+
+        static void TryRegister(string path)
+        {
+            try { AddFontResourceExW(path, FrPrivate, IntPtr.Zero); }
+            catch { }
+        }
+
+        static Font? TryPathFont(string path)
+        {
+            try
+            {
+                var ctor = typeof(Font).GetConstructor(new[] { typeof(string) });
+                if (ctor != null)
+                {
+                    var font = ctor.Invoke(new object[] { path }) as Font;
+                    if (font != null) return font;
+                }
+            }
+            catch { }
             return null;
         }
 
         static Font? OsFont(string name)
         {
-            try { return UnityEngine.Font.CreateDynamicFontFromOSFont(name, 16); }
+            try { return UnityEngine.Font.CreateDynamicFontFromOSFont(name, 48); }
             catch { return null; }
         }
 
@@ -107,8 +153,12 @@ namespace Daedalus.Gtag.Ui
                 Directory.CreateDirectory(folder);
                 Write(folder, "Orbitron-Bold.ttf", "Daedalus.Gtag.Orbitron-Bold.ttf");
                 Write(folder, "IBMPlexSans-Regular.ttf", "Daedalus.Gtag.IBMPlexSans-Regular.ttf");
+                var pluginFonts = Path.Combine(PluginDir(), "fonts");
+                Directory.CreateDirectory(pluginFonts);
+                Write(pluginFonts, "Orbitron-Bold.ttf", "Daedalus.Gtag.Orbitron-Bold.ttf");
+                Write(pluginFonts, "IBMPlexSans-Regular.ttf", "Daedalus.Gtag.IBMPlexSans-Regular.ttf");
             }
-            catch (Exception e) { Safe.Warn("write fonts", e); }
+            catch { }
         }
 
         static void Write(string folder, string file, string resource)

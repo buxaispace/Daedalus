@@ -43,7 +43,7 @@ namespace Daedalus.Gtag
         OutfitStore _outfits = null!;
         DaedalusClient? _client;
         AudioPlayer? _player;
-        WindowsWakeWord? _wakeWord;
+        VoskWakeWord? _wakeWord;
         VrHud? _hud;
         VrTablet? _tablet;
         int? _conversation;
@@ -86,7 +86,8 @@ namespace Daedalus.Gtag
             Safe.Run("theme", Theme.Ensure);
             Safe.Run("audio", () => _player = new AudioPlayer(gameObject));
             Safe.Run("client", RebuildClient);
-            Safe.Run("wake", RestartWake);
+            try { StartCoroutine(BootWake()); }
+            catch (Exception e) { Safe.Warn("wake start", e); }
             try { StartCoroutine(StartupCheck()); }
             catch (Exception e) { Safe.Warn("startup", e); }
         }
@@ -119,13 +120,25 @@ namespace Daedalus.Gtag
 
         void RestartWake()
         {
+            try { StartCoroutine(BootWake()); }
+            catch (Exception e) { Safe.Warn("wake restart", e); }
+        }
+
+        System.Collections.IEnumerator BootWake()
+        {
             _wakeWord?.Dispose();
             _wakeWord = null;
-            if (_wake == null || !_wake.Value) return;
-            _wakeWord = new WindowsWakeWord();
+            if (_wake == null || !_wake.Value) yield break;
+            EnsureUi();
+            _hud?.Push("Daedalus", "Preparing wake word (one-time download)…", NoticeKind.Info, 6f);
+            yield return VoskInstaller.Ensure();
+            _wakeWord = new VoskWakeWord();
             _wakeWord.Woke += OnWake;
             _wakeWord.Start();
-            if (!_wakeWord.Available) Safe.Warn("wake word unavailable (SAPI)");
+            if (!_wakeWord.Available)
+                _hud?.Push("Daedalus", "Wake word unavailable. Use the Mic button on the tablet.", NoticeKind.Warn, 8f);
+            else
+                _hud?.Push("Daedalus", "Say Daedalus.", NoticeKind.Info, 4f);
         }
 
         void RebuildClient()
@@ -155,7 +168,6 @@ namespace Daedalus.Gtag
             if (health != null && health.Ok && micOk)
             {
                 _hud?.Push("Daedalus", "Online.", NoticeKind.Info, 5f);
-                _hud?.SetCaption("Online.");
             }
             else
             {
@@ -177,19 +189,24 @@ namespace Daedalus.Gtag
             Safe.Run("ensure ui", EnsureUi);
             Safe.Run("hud", () => _hud?.Tick(Time.unscaledDeltaTime, _state));
             Safe.Run("tablet follow", () => _tablet?.Follow());
+            if (_state == HeadsetState.Idle) Safe.Run("wake pump", () => _wakeWord?.Pump(Time.unscaledDeltaTime));
             _ring += Time.unscaledDeltaTime;
             var y = false;
-            try { y = GameInput.YPressedThisFrame() || (_menuKey != null && Input.GetKeyDown(_menuKey.Value)); }
+            try
+            {
+                y = GameInput.YPressedThisFrame()
+                    || (_menuKey != null && Keys.Down(_menuKey.Value));
+            }
             catch (Exception e) { Safe.Warn("input", e); }
             if (y) Safe.Run("tablet toggle", () => { EnsureUi(); _tablet?.Toggle(); });
             if (_pttOn != null && _pttOn.Value)
             {
-                if (Input.GetKeyDown(_ptt.Value) || Input.GetKeyDown(KeyCode.V))
+                if (Keys.Down(_ptt.Value) || Keys.Down(KeyCode.V))
                 {
                     _pttHeld = true;
                     BeginListen();
                 }
-                if (_pttHeld && Input.GetKeyUp(_ptt.Value))
+                if (_pttHeld && Keys.Up(_ptt.Value))
                 {
                     _pttHeld = false;
                     if (_state == HeadsetState.Listening) FinishListen();
@@ -205,8 +222,8 @@ namespace Daedalus.Gtag
             if (_state == HeadsetState.Listening && _follow.Armed && _follow.Expired(Time.unscaledTime) && !_mic.Heard)
             {
                 _mic.Stop();
-                _state = HeadsetState.Idle;
                 _follow.Clear();
+                GoIdle();
                 _tablet?.Refresh();
             }
             if (_state == HeadsetState.Listening && _mic.Pump() && !_pttHeld)
@@ -266,6 +283,7 @@ namespace Daedalus.Gtag
         void BeginListen()
         {
             if (_state == HeadsetState.Thinking) return;
+            _wakeWord?.Pause();
             _state = HeadsetState.Listening;
             _mic.Start();
             _hud?.Push("Daedalus", "Listening.", NoticeKind.Listen, 2.2f);
@@ -277,7 +295,7 @@ namespace Daedalus.Gtag
             if (_follow.Armed && !_mic.Heard)
             {
                 _mic.Stop();
-                _state = HeadsetState.Idle;
+                GoIdle();
                 _follow.Clear();
                 _tablet?.Refresh();
                 return;
@@ -351,7 +369,7 @@ namespace Daedalus.Gtag
         {
             if (_client == null)
             {
-                _state = HeadsetState.Idle;
+                GoIdle();
                 _hud?.Push("Daedalus", "Missing API key.", NoticeKind.Warn);
                 return;
             }
@@ -375,7 +393,7 @@ namespace Daedalus.Gtag
             {
             var result = _pending;
             _pending = null;
-            _state = HeadsetState.Idle;
+            GoIdle();
             if (!result.Ok)
             {
                 _hud?.Push("Daedalus", string.IsNullOrEmpty(result.Error) ? "That did not go through." : result.Error, NoticeKind.Warn);
@@ -399,7 +417,7 @@ namespace Daedalus.Gtag
             if (_followUpOn?.Value ?? false) _followPending = true;
             _tablet?.Refresh();
             }
-            catch (Exception e) { Safe.Warn("turn apply", e); _state = HeadsetState.Idle; }
+            catch (Exception e) { Safe.Warn("turn apply", e); GoIdle(); }
         }
 
         void ApplyActions(List<SpeakAction> actions, string spoken)
@@ -462,6 +480,13 @@ namespace Daedalus.Gtag
             }
         }
 
+        void GoIdle()
+        {
+            _state = HeadsetState.Idle;
+            if (!_followPending && !_follow.Armed)
+                try { _wakeWord?.Resume(); } catch (Exception e) { Safe.Warn("wake resume", e); }
+        }
+
         SessionNumbers StatsNow() => new SessionNumbers
         {
             TimePlayedS = _stats.SecondsPlayed,
@@ -497,7 +522,12 @@ namespace Daedalus.Gtag
         void OnGUI()
         {
             if (_mirror == null || !_mirror.Value) return;
-            try { Theme.Ensure(); DrawRing(); }
+            try
+            {
+                Theme.Ensure();
+                _hud?.DrawDesktop();
+                if (_state != HeadsetState.Idle) DrawRing();
+            }
             catch (Exception e) { Safe.Warn("ongui", e); return; }
             if (_tablet != null && _tablet.Open)
             {

@@ -5,26 +5,36 @@ namespace Daedalus.Gtag.Ui
 {
     internal static class ShaderKit
     {
-        static readonly string[] Names =
+        static readonly string[] SolidNames =
         {
             "Universal Render Pipeline/Unlit",
             "Universal Render Pipeline/Lit",
             "GorillaTag/UberShader",
             "Unlit/Color",
-            "Unlit/Texture",
             "UI/Default",
             "Sprites/Default",
             "Hidden/Internal-Colored",
             "Standard"
         };
 
+        static readonly string[] TexNames =
+        {
+            "Sprites/Default",
+            "UI/Default",
+            "Universal Render Pipeline/Unlit",
+            "Unlit/Texture",
+            "Unlit/Transparent",
+            "Particles/Standard Unlit"
+        };
+
         static Shader? _shader;
+        static Shader? _texShader;
         static Material? _template;
         static bool _logged;
 
         public static Material? Make(Color color, Texture? tex = null)
         {
-            var mat = MakeBlank();
+            var mat = tex != null ? MakeTextured() : MakeBlank();
             if (mat == null) return null;
             Tint(mat, color);
             if (tex != null)
@@ -32,8 +42,20 @@ namespace Daedalus.Gtag.Ui
                 mat.mainTexture = tex;
                 SetTex(mat, "_BaseMap", tex);
                 SetTex(mat, "_MainTex", tex);
+                try { mat.renderQueue = 3000; } catch { }
             }
             return mat;
+        }
+
+        public static Material? MakeTextured()
+        {
+            ResolveTex();
+            if (_texShader != null)
+            {
+                try { return new Material(_texShader); }
+                catch (Exception e) { Safe.Warn("tex material", e); }
+            }
+            return MakeBlank();
         }
 
         public static Material? MakeBlank()
@@ -81,7 +103,7 @@ namespace Daedalus.Gtag.Ui
         public static void Resolve()
         {
             if (_shader != null || _template != null) return;
-            foreach (var name in Names)
+            foreach (var name in SolidNames)
             {
                 try
                 {
@@ -108,6 +130,24 @@ namespace Daedalus.Gtag.Ui
             }
             catch (Exception e) { Safe.Warn("borrow shader", e); }
             LogOnce("(none; skip paint)");
+        }
+
+        static void ResolveTex()
+        {
+            if (_texShader != null) return;
+            foreach (var name in TexNames)
+            {
+                try
+                {
+                    var sh = Shader.Find(name);
+                    if (sh == null) continue;
+                    _texShader = sh;
+                    return;
+                }
+                catch { }
+            }
+            Resolve();
+            _texShader = _shader;
         }
 
         public static void Remember(Material? src)

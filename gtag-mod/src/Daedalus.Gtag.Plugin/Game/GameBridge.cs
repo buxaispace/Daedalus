@@ -57,6 +57,22 @@ namespace Daedalus.Gtag.Game
             return null;
         }
 
+        public static UnityEngine.Transform? LeftHand()
+        {
+            try
+            {
+                var tagger = Reflect.GetStatic(Reflect.Find("GorillaTagger"), "Instance");
+                if (Reflect.Get(tagger, "leftHandTransform") is UnityEngine.Component left)
+                    return left.transform;
+                var rig = Reflect.Get(tagger, "offlineVRRig");
+                var hand = Reflect.Get(rig, "leftHand");
+                if (Reflect.Get(hand, "rigTarget") is UnityEngine.Component target)
+                    return target.transform;
+            }
+            catch { }
+            return null;
+        }
+
         public static string LocalName()
         {
             var p = Reflect.GetStatic(Reflect.Find("PhotonNetwork"), "LocalPlayer")
