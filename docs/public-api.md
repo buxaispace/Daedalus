@@ -316,6 +316,45 @@ If the audio is valid but no speech is detected, the handler returns HTTP **200*
 
 ---
 
+### `GET /api/v1/gtag/health`
+
+Startup check for the Gorilla Tag headset plugin.
+
+**Auth:** personal API key (`Authorization: Bearer dk_...`) **or** a signed-in session JWT. Email must be verified. Plan must include `daedalus-speech` (Plus and above).
+
+**Success (200):**
+
+```json
+{"ok": true, "speech": true, "model": "daedalus-1.2", "transcribe": true, "tts": true, "error": null}
+```
+
+`model` is `daedalus-1.2` when that slug is on the plan, otherwise `daedalus-speech`. `ok` is false when `OPENROUTER_API_KEY` is not configured on the server. The body never includes credentials.
+
+### `POST /api/v1/gtag/turn`
+
+One headset turn: Muse transcribes the clip, Daedalus 1.2 (or the speech writer on Plus) answers with optional `ACTIONS`, HeyGen voices the reply through the existing OpenRouter TTS helper. One HTTP request. Audio is returned after TTS completes as a `data:audio/...;base64,...` URL (same field as Daedalus Speech). Provider keys never go to the client. Transcripts and tokens are not logged.
+
+**Auth:** same as `/api/v1/transcribe` (Plus and above).
+
+**JSON body:**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `audio` | string | No | Base64 WAV (or a `data:audio/...;base64,...` URL). |
+| `format` | string | No | Default `wav`. Same allow-list as transcribe. |
+| `message` | string | No | Typed fallback when there is no clip. |
+| `conversation_id` | integer | No | Continue a headset conversation. |
+| `game` | object | No | Lobby snapshot (`client`: `daedalus-gtag`, `map`, `lobby_code`, `local_name`, `players`, `mods`, `stats`). Positions are ignored. |
+| `voice` | string | No | HeyGen voice name (`nadine` default). |
+
+Multipart `file`/`audio` is also accepted. Silent clips return `{"reply":"","actions":[],"ok":true}` without calling the writer.
+
+**Success (200):** `reply`, `conversation_id`, `model`, `actions` (type/value objects such as `time`, `weather`, `room`, `outfit`, `outfit_save`, `report`), optional `audio`.
+
+Report actions are never inferred unless the player asked to report someone. The plugin still refuses to report the local player.
+
+---
+
 ## Creating and managing keys
 
 The supported way to create a key is the Settings panel on [astrovect.online](https://astrovect.online).

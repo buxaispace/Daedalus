@@ -14801,7 +14801,24 @@ def format_speech_reply(text: str) -> str:
 
 SPEECH_GAME_CONTEXT: "contextvars.ContextVar[str]" = contextvars.ContextVar("speech_game_context", default="")
 SPEECH_HAMBURBUR_MENU: "contextvars.ContextVar[tuple]" = contextvars.ContextVar("speech_hamburbur_menu", default=())
+SPEECH_GTAG: "contextvars.ContextVar[bool]" = contextvars.ContextVar("speech_gtag", default=False)
+SPEECH_GTAG_LOCAL: "contextvars.ContextVar[str]" = contextvars.ContextVar("speech_gtag_local", default="")
 SPEECH_MAX_ACTIONS = 4
+GTAG_SPEECH_ADDENDUM = (
+    "You are speaking in Gorilla Tag through the Daedalus headset plugin. Keep the same spoken style. "
+    "Extra commands, only when the player's own words asked: save a numbered outfit slot with "
+    "ACTIONS:[{\"type\":\"outfit_save\",\"value\":\"1\"}]; wear a saved slot with type outfit and that number; "
+    "report another player with type report and value Name|reason where reason is cheating, toxicity, or hatespeech "
+    "(or another reason the game actually offers). Default reason is cheating. Never report the local player. "
+    "Never invent a report. Never change maps; a new lobby stays on the current map using type room and value public. "
+    "Time and weather stay local to this player's screen. Who's here, room summary, and session stats are spoken answers "
+    "from the lobby notes, not actions. Never add an ACTIONS line unless they clearly asked."
+)
+SPEECH_REPORT_REASONS = frozenset({
+    "cheating", "toxicity", "hatespeech", "hate speech", "hate_speech",
+    "harassment", "threatening", "inappropriatename", "inappropriate name", "inappropriate_name",
+    "verbal", "offensivename", "offensive name",
+})
 HAMBURBUR_MENU_MAX = 400
 HAMBURBUR_ID_MAX = 64
 HAMBURBUR_NAME_MAX = 48
@@ -14909,6 +14926,15 @@ _SPEECH_ASKS_OUTFIT = re.compile(
     r"^(?:outfits?)(?:\s+please)?\W*$",
     re.I,
 )
+_SPEECH_ASKS_OUTFIT_SAVE = re.compile(
+    r"\b(?:save|store|remember|pin)\s+(?:this\s+|my\s+|the\s+)?(?:outfit|look|fit|loadout)\b|"
+    r"\b(?:save|store)\s+(?:to\s+)?(?:slot|outfit)\s*\d{1,2}\b",
+    re.I,
+)
+_SPEECH_ASKS_REPORT = re.compile(
+    r"(?<!weather\s)\b(?:report|flag)\s+(?:player\s+|user\s+|gorilla\s+|named\s+)?(?!the\s+weather\b|back\b|this\s+lobby\b|looking\b)",
+    re.I,
+)
 _SPEECH_ASKS_COLOR = re.compile(
     r"\b(?:dye|paint me|paint my|colou?r me|recolou?r)\b|"
     r"\b(?:make me|turn me|paint me|dye me)\s+(?:a\s+|an\s+)?" + _SPEECH_COLOR_NAME_ALT + r"\b|"
@@ -14954,6 +14980,14 @@ def speech_asks_wear(text: str) -> bool:
 
 def speech_asks_outfit(text: str) -> bool:
     return _speech_search(_SPEECH_ASKS_OUTFIT, text) is not None
+
+
+def speech_asks_outfit_save(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_OUTFIT_SAVE, text) is not None
+
+
+def speech_asks_report(text: str) -> bool:
+    return _speech_search(_SPEECH_ASKS_REPORT, text) is not None
 
 
 def speech_asks_color(text: str) -> bool:
@@ -15117,6 +15151,72 @@ def _speech_infer_outfit(text: str) -> str:
     return ""
 
 
+def _speech_infer_outfit_save(text: str) -> str:
+    m = re.search(r"\b(?:slot|outfit|look|fit|loadout)\s*(?:slot\s+|number\s+|num\s+|#\s*)?(\d{1,2})\b", text or "", re.I)
+    if m:
+        return _speech_clean_outfit(m.group(1))
+    return "1"
+
+
+def _speech_normalize_report_reason(raw: str) -> str:
+    text = re.sub(r"[^a-z]+", "", (raw or "").lower())
+    aliases = {
+        "cheating": "cheating", "cheat": "cheating", "cheats": "cheating", "hacker": "cheating", "hacking": "cheating",
+        "toxicity": "toxicity", "toxic": "toxicity", "rude": "toxicity",
+        "hatespeech": "hatespeech", "hate": "hatespeech", "slur": "hatespeech", "racist": "hatespeech",
+        "harassment": "harassment", "harass": "harassment",
+        "threatening": "threatening", "threat": "threatening", "violence": "threatening",
+        "inappropriatename": "inappropriatename", "offensivename": "inappropriatename", "badname": "inappropriatename",
+        "verbal": "verbal",
+    }
+    return aliases.get(text, "") or "cheating"
+
+
+def _speech_infer_report(text: str) -> str:
+    t = text or ""
+    m = re.search(
+        r"\b(?:report|flag)\s+(?:player\s+|user\s+|gorilla\s+)?(?:named\s+)?"
+        r"((?:(?!for\b)[a-zA-Z0-9_.\-]+)(?:\s+(?!for\b)[a-zA-Z0-9_.\-]+){0,2})"
+        r"(?:\s+for\s+([a-zA-Z ]{3,24}))?",
+        t,
+        re.I,
+    )
+    if not m:
+        return ""
+    name = re.sub(r"[^a-zA-Z0-9 _.\-]+", "", m.group(1) or "")[:32].strip()
+    if not name or name.lower() in {"player", "them", "him", "her", "this", "that", "someone"}:
+        return ""
+    reason = _speech_normalize_report_reason(m.group(2) or "cheating")
+    return f"{name}|{reason}"
+
+
+def _speech_clean_report(val: str) -> str:
+    text = (val or "").strip()
+    if not text:
+        return ""
+    if "|" in text:
+        name, reason = text.split("|", 1)
+    elif ":" in text:
+        name, reason = text.split(":", 1)
+    else:
+        parts = text.split()
+        last_key = re.sub(r"[^a-z]+", "", parts[-1].lower()) if parts else ""
+        named_reason = last_key in {
+            "cheating", "cheat", "toxicity", "toxic", "hatespeech", "hate", "harassment", "threatening", "verbal",
+        }
+        if len(parts) >= 2 and named_reason:
+            name, reason = " ".join(parts[:-1]), parts[-1]
+        else:
+            name, reason = text, "cheating"
+    name = re.sub(r"[^a-zA-Z0-9 _.\-]+", "", name)[:32].strip()
+    if not name:
+        return ""
+    local = (SPEECH_GTAG_LOCAL.get() or "").strip().lower()
+    if local and name.lower() == local:
+        return ""
+    return f"{name}|{_speech_normalize_report_reason(reason)}"
+
+
 def _speech_infer_color(text: str) -> str:
     t = text or ""
     m = re.search(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", t)
@@ -15151,7 +15251,7 @@ def infer_speech_actions(user_text: str) -> List[dict]:
         val = _speech_infer_tryon(text)
         if val:
             out.append({"type": "tryon", "value": val})
-    if speech_asks_wear(text):
+    if speech_asks_wear(text) and not speech_asks_outfit_save(text) and not re.search(r"\b(?:outfit|look|fit)\s+(?:slot\s+)?\d", text, re.I):
         if re.search(r"\b(?:take off|remove|unequip)\b", text, re.I):
             slot = ""
             m = re.search(r"\b(?:take off|remove|unequip)\s+(?:my\s+|the\s+|this\s+)?(.+)$", text, re.I)
@@ -15162,10 +15262,18 @@ def infer_speech_actions(user_text: str) -> List[dict]:
             val = _speech_infer_wear(text)
             if val:
                 out.append({"type": "wear", "value": val})
-    if speech_asks_outfit(text):
+    if speech_asks_outfit_save(text):
+        val = _speech_infer_outfit_save(text)
+        if val:
+            out.append({"type": "outfit_save", "value": val})
+    elif speech_asks_outfit(text):
         val = _speech_infer_outfit(text)
         if val:
             out.append({"type": "outfit", "value": val})
+    if speech_asks_report(text):
+        val = _speech_infer_report(text)
+        if val:
+            out.append({"type": "report", "value": val})
     if speech_asks_color(text):
         val = _speech_infer_color(text)
         if val:
@@ -15222,8 +15330,18 @@ def sanitize_speech_actions(items, user_text: str = "") -> List[dict]:
                 slot = _speech_clean_slot(str(raw_val if raw_val is not None else ""))
                 rec = {"type": typ, "value": slot}
         elif typ == "outfit":
-            if speech_asks_outfit(user_text):
+            if speech_asks_outfit(user_text) and not speech_asks_outfit_save(user_text):
                 cleaned = _speech_clean_outfit(str(raw_val if raw_val is not None else ""))
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "outfit_save":
+            if speech_asks_outfit_save(user_text):
+                cleaned = _speech_clean_outfit(str(raw_val if raw_val is not None else "")) or _speech_infer_outfit_save(user_text)
+                if cleaned:
+                    rec = {"type": typ, "value": cleaned}
+        elif typ == "report":
+            if speech_asks_report(user_text):
+                cleaned = _speech_clean_report(str(raw_val if raw_val is not None else ""))
                 if cleaned:
                     rec = {"type": typ, "value": cleaned}
         elif typ == "color":
@@ -15251,7 +15369,7 @@ def _merge_speech_actions(model_items, user_text: str) -> List[dict]:
         by_type.pop("tryon", None)
     if "wear_clear" in by_type:
         by_type.pop("tryon_clear", None)
-    order = ["time", "weather", "tryon", "tryon_clear", "wear", "wear_clear", "outfit", "color", "travel", "room"]
+    order = ["time", "weather", "tryon", "tryon_clear", "wear", "wear_clear", "outfit_save", "outfit", "color", "travel", "room", "report"]
     out = [by_type[key] for key in order if key in by_type]
     return out[:SPEECH_MAX_ACTIONS]
 
@@ -15278,10 +15396,13 @@ def format_speech_game_context(game) -> str:
     parts: List[str] = []
     if "in_room" in game:
         parts.append("in a room" if game.get("in_room") else "not in a room")
-    for key, label in (("map", "map"), ("zone", "zone"), ("mode", "mode")):
+    for key, label in (("map", "map"), ("zone", "zone"), ("mode", "mode"), ("lobby_code", "lobby code"), ("room_code", "lobby code")):
         text = re.sub(r"[^a-zA-Z0-9 _-]+", "", str(game.get(key) or ""))[:40].strip()
         if text:
             parts.append(f"{label} {text}")
+    local_name = re.sub(r"[^a-zA-Z0-9 _*\-]+", "", str(game.get("local_name") or game.get("self") or ""))[:32].strip()
+    if local_name:
+        parts.append("local player " + local_name)
     if "player_count" in game:
         try:
             n = int(game.get("player_count"))
@@ -15360,6 +15481,22 @@ def format_speech_game_context(game) -> str:
                 parts.append(f"{n} lava")
         except (TypeError, ValueError):
             pass
+    stats = game.get("stats")
+    if isinstance(stats, dict):
+        bits = []
+        for key, label in (
+            ("time_played_s", "seconds played"),
+            ("lobbies_joined", "lobbies joined"),
+            ("times_tagged", "times tagged"),
+        ):
+            try:
+                n = int(stats.get(key))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= n <= 864000:
+                bits.append(f"{label} {n}")
+        if bits:
+            parts.append("session " + ", ".join(bits))
     return ", ".join(parts)
 
 
@@ -15667,6 +15804,39 @@ def inspect_media_for_speech(user_text: str, image_data_url: Optional[str], vide
     return ""
 
 
+def call_gtag_answer_model(messages: List[dict], user_plan: str) -> str:
+    """Gorilla Tag headset: Daedalus 1.2 writes the spoken line when the plan includes it, else the speech writer."""
+    if "daedalus-1.2" in allowed_models_for_plan(user_plan):
+        saved_stream = STREAM_CONV.set(0)
+        try:
+            for model_id in openrouter_12_chain():
+                try:
+                    raw = call_openrouter(
+                        messages, SPEECH_TEMPERATURE, SPEECH_MAX_TOKENS, None,
+                        model=model_id, exclude_reasoning=True,
+                    ) or ""
+                except Exception as e:
+                    print(f"[gtag] text {type(e).__name__}", flush=True)
+                    raw = ""
+                if (raw or "").strip():
+                    return raw
+        finally:
+            STREAM_CONV.reset(saved_stream)
+    return call_speech_text_model(messages)
+
+
+def gtag_local_name(game) -> str:
+    if not isinstance(game, dict):
+        return ""
+    return re.sub(r"[^a-zA-Z0-9 _.\-]+", "", str(game.get("local_name") or game.get("self") or ""))[:32].strip()
+
+
+def is_gtag_client(game) -> bool:
+    if not isinstance(game, dict):
+        return False
+    return str(game.get("client") or "").strip().lower() in {"daedalus-gtag", "gtag", "daedalus"}
+
+
 def call_speech_text_model(messages: List[dict]) -> str:
     """Free OpenRouter speaker with reasoning off. Groq 120B is only a last resort for availability."""
     saved_stream = STREAM_CONV.set(0)
@@ -15835,6 +16005,8 @@ def build_speech_messages(db: Session, user: User, conv: Conversation, vision_no
     menu = SPEECH_HAMBURBUR_MENU.get() or ()
     if menu:
         msgs.append({"role": "system", "content": format_hamburbur_menu_prompt(menu)})
+    if SPEECH_GTAG.get():
+        msgs.append({"role": "system", "content": GTAG_SPEECH_ADDENDUM})
     return msgs
 
 
@@ -18361,6 +18533,204 @@ async def api_v1_transcribe(request: Request,
         # Neither the recording, upstream response body, nor credential belongs in logs.
         print(f"[transcribe] failed: {type(error).__name__}", flush=True)
         return JSONResponse({"error": "I couldn't hear that clearly. Please try again."}, status_code=502)
+
+
+class GtagTurnBody(BaseModel):
+    message: str = ""
+    audio: Optional[str] = None
+    format: Optional[str] = "wav"
+    conversation_id: Optional[int] = None
+    game: Optional[Dict[str, Any]] = None
+    voice: Optional[str] = None
+
+
+def _gtag_decode_audio_b64(raw: str) -> bytes:
+    text = (raw or "").strip()
+    if not text:
+        return b""
+    if text.startswith("data:"):
+        _, _, rest = text.partition(",")
+        text = rest
+    try:
+        return base64.b64decode(text, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Send a recording as an audio file or base64 audio.")
+
+
+@app.get("/api/v1/gtag/health")
+async def api_v1_gtag_health(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
+    """Startup check for the Gorilla Tag plugin. Does not log credentials. Does not return secrets."""
+    user = transcription_user(credentials, db)
+    configured = bool(os.getenv("OPENROUTER_API_KEY", "").strip())
+    plan = access_plan(user)
+    return {
+        "ok": configured,
+        "speech": "daedalus-speech" in allowed_models_for_plan(plan),
+        "model": "daedalus-1.2" if "daedalus-1.2" in allowed_models_for_plan(plan) else "daedalus-speech",
+        "transcribe": configured,
+        "tts": configured,
+        "error": None if configured else "Voice is not configured on the server.",
+    }
+
+
+@app.post("/api/v1/gtag/turn")
+async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
+    """One headset turn: Muse transcribe -> Daedalus 1.2 (or speech writer) -> HeyGen TTS. No tokens or audio in logs."""
+    user = transcription_user(credentials, db)
+    if not is_owner(user) and not burst_allowed(f"gtag:{user.id}", API_KEY_PER_MINUTE):
+        return burst_response()
+    limit = (TRANSCRIBE_MAX_BYTES * 4 // 3) + 1024 * 1024
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(status_code=413, detail="That recording is too large.")
+        body.extend(chunk)
+    request._body = bytes(body)
+    message = ""
+    audio_data = b""
+    audio_format = "wav"
+    game = None
+    conversation_id = None
+    voice = None
+    ctype = request.headers.get("content-type", "")
+    try:
+        if ctype.startswith("multipart/form-data"):
+            async with request.form(max_files=1, max_fields=12) as form:
+                audio = form.get("file") or form.get("audio")
+                if audio and hasattr(audio, "read"):
+                    audio_format = str(form.get("format") or os.path.splitext(audio.filename or "")[1].lstrip(".") or "wav").lower()
+                    audio_data = await audio.read(TRANSCRIBE_MAX_BYTES + 1)
+                message = str(form.get("message") or "").strip()
+                voice = str(form.get("voice") or "") or None
+                raw_game = form.get("game")
+                if isinstance(raw_game, str) and raw_game.strip():
+                    try:
+                        parsed_game = json.loads(raw_game)
+                        game = parsed_game if isinstance(parsed_game, dict) else None
+                    except Exception:
+                        game = None
+                cid = str(form.get("conversation_id") or "").strip()
+                if cid.isdigit():
+                    conversation_id = int(cid)
+        else:
+            payload = await request.json()
+            message = str(payload.get("message") or "").strip()
+            audio_format = str(payload.get("format") or "wav").lower()
+            raw_audio = payload.get("audio") or payload.get("data") or ""
+            if isinstance(payload.get("input_audio"), dict):
+                encoded = payload["input_audio"]
+                audio_format = str(encoded.get("format") or audio_format).lower()
+                raw_audio = encoded.get("data") or encoded.get("audio") or raw_audio
+            if raw_audio:
+                audio_data = _gtag_decode_audio_b64(str(raw_audio))
+            game = payload.get("game") if isinstance(payload.get("game"), dict) else None
+            if payload.get("conversation_id") is not None:
+                try:
+                    conversation_id = int(payload.get("conversation_id"))
+                except (TypeError, ValueError):
+                    conversation_id = None
+            voice = payload.get("voice")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Send a recording as an audio file or base64 audio.")
+    heard = ""
+    if audio_data:
+        await asyncio.to_thread(validate_transcription_audio, audio_data, audio_format)
+        if await asyncio.to_thread(transcription_has_speech, audio_data, audio_format):
+            key = os.getenv("OPENROUTER_API_KEY", "").strip()
+            if not key:
+                return JSONResponse({"error": "Voice recognition is temporarily unavailable."}, status_code=503)
+            try:
+                async with httpx.AsyncClient(timeout=60.0) as client:
+                    response = await client.post(
+                        "https://openrouter.ai/api/v1/audio/transcriptions",
+                        headers={"Authorization": "Bearer " + key},
+                        json={"model": "meta/muse-voice-transcribe-1.0",
+                              "input_audio": {"data": base64.b64encode(audio_data).decode("ascii"), "format": audio_format}},
+                    )
+                    response.raise_for_status()
+                    text = response.json().get("text")
+                    if not isinstance(text, str):
+                        raise ValueError("missing transcript")
+                    heard = text.strip()
+            except Exception as error:
+                print(f"[gtag] transcribe {type(error).__name__}", flush=True)
+                return JSONResponse({"error": "I couldn't hear that clearly. Please try again."}, status_code=502)
+    user_text = (heard or message or "").strip()
+    if not user_text:
+        return {"reply": "", "actions": [], "conversation_id": conversation_id, "model": "", "ok": True}
+    ok, charged = usage_charge(db, user, 1)
+    if not ok:
+        return usage_limit_response(db, user)
+    if conversation_id:
+        conv = get_user_conversation(db, user, conversation_id)
+    else:
+        created = await create_conversation(temporary=None, folder=None, user=user, db=db)
+        conv_id = int(_response_json(created).get("id") or 0)
+        if not conv_id:
+            return JSONResponse({"error": "Could not start a chat."}, status_code=500)
+        conv = get_user_conversation(db, user, conv_id)
+    db.add(Message(conversation_id=conv.id, role="user", content=user_text[:8000]))
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    if not isinstance(game, dict):
+        game = {}
+    game = dict(game)
+    game.setdefault("client", "daedalus-gtag")
+    local_name = gtag_local_name(game)
+    gtag_token = SPEECH_GTAG.set(True)
+    local_token = SPEECH_GTAG_LOCAL.set(local_name)
+    game_token = SPEECH_GAME_CONTEXT.set(format_speech_game_context(game))
+    menu_token = SPEECH_HAMBURBUR_MENU.set(())
+    t_start = time.monotonic()
+    try:
+        messages = build_speech_messages(db, user, conv)
+        spoken_q = user_text
+        if spoken_q and not any(m.get("role") == "user" and (m.get("content") or "").strip() for m in messages):
+            messages.append({"role": "user", "content": spoken_q})
+        try:
+            raw = await asyncio.to_thread(call_gtag_answer_model, messages, access_plan(user))
+        except DaedalusBusy:
+            raw = ""
+        except Exception as e:
+            print(f"[gtag] {type(e).__name__}", flush=True)
+            raw = ""
+        spoken, actions = parse_speech_output(raw or "", user_text)
+        final = format_speech_reply(spoken) or SPEECH_BUSY_REPLY
+        uses_12 = "daedalus-1.2" in allowed_models_for_plan(access_plan(user))
+        label = "Daedalus 1.2" if uses_12 else "Daedalus Speech"
+        slug = "daedalus-1.2" if uses_12 else "daedalus-speech"
+        chat_route_set(conv.id, slug, label)
+        audio = ""
+        if final and final != SPEECH_BUSY_REPLY:
+            try:
+                audio = (await asyncio.to_thread(synthesize_speech_audio, final, voice, None) or "").strip()
+            except Exception as e:
+                print(f"[gtag] tts {type(e).__name__}", flush=True)
+                audio = ""
+        asst = Message(conversation_id=conv.id, role="assistant", content=final)
+        db.add(asst)
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(asst)
+        print(f"[gtag] conv={conv.id} model={slug} total={round(time.monotonic() - t_start, 2)}s", flush=True)
+        payload = {
+            "ok": True,
+            "reply": final,
+            "conversation_id": conv.id,
+            "model": label,
+            "model_requested": slug,
+            "actions": actions,
+        }
+        if audio:
+            payload["audio"] = audio
+        return JSONResponse(payload)
+    finally:
+        SPEECH_GTAG.reset(gtag_token)
+        SPEECH_GTAG_LOCAL.reset(local_token)
+        SPEECH_GAME_CONTEXT.reset(game_token)
+        SPEECH_HAMBURBUR_MENU.reset(menu_token)
 
 
 @app.post("/api/v1/chat")
