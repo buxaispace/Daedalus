@@ -1,3 +1,8 @@
 .daedalus_secret_key
 backups/
 *.daedalus-backup.json.gz
+gtag-mod/bin/
+gtag-mod/obj/
+gtag-mod/dist/
+gtag-mod/**/bin/
+gtag-mod/**/obj/
