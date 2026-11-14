@@ -100,6 +100,44 @@ namespace Daedalus.Gtag.Ui
             rend.material = mat;
         }
 
+        public static void ApplyTransparent(Renderer rend, Color color, Texture? tex)
+        {
+            if (rend == null) return;
+            Remember(rend.sharedMaterial);
+            var mat = Make(color, tex);
+            if (mat == null)
+            {
+                try { if (rend.material != null) { Tint(rend.material, color); MakeAlpha(rend.material); } } catch { }
+                return;
+            }
+            MakeAlpha(mat);
+            rend.material = mat;
+        }
+
+        public static void MakeAlpha(Material mat)
+        {
+            if (mat == null) return;
+            SetFloat(mat, "_Surface", 1f);
+            SetFloat(mat, "_Blend", 0f);
+            SetFloat(mat, "_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            SetFloat(mat, "_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            SetFloat(mat, "_ZWrite", 0f);
+            SetFloat(mat, "_Cull", 0f);
+            SetFloat(mat, "_Cutoff", 0f);
+            SetFloat(mat, "_AlphaClip", 0f);
+            try { mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT"); } catch { }
+            try { mat.EnableKeyword("_ALPHABLEND_ON"); } catch { }
+            try { mat.DisableKeyword("_ALPHATEST_ON"); } catch { }
+            try { mat.DisableKeyword("_ALPHAPREMULTIPLY_ON"); } catch { }
+            try { mat.SetOverrideTag("RenderType", "Transparent"); } catch { }
+            try { mat.renderQueue = 3100; } catch { }
+        }
+
+        static void SetFloat(Material mat, string prop, float v)
+        {
+            try { if (mat.HasProperty(prop)) mat.SetFloat(prop, v); } catch { }
+        }
+
         public static void Resolve()
         {
             if (_shader != null || _template != null) return;

@@ -34,39 +34,79 @@ namespace Daedalus.Gtag.Ui
             return go;
         }
 
-        public static GameObject? Logo(string name, Transform parent, Vector3 localPos, float size)
+        public static GameObject? Logo(string name, Transform parent, Vector3 localPos, float height)
         {
             Theme.Ensure();
             if (!Assets.LogoReady) return null;
-            var go = Box(name, parent, localPos, new Vector3(size, size, 0.002f), Color.white);
+            var tex = Assets.Logo();
+            if (tex == null || tex.width < 8) return null;
+            var aspect = tex.height > 0 ? (float)tex.width / tex.height : 1f;
+            var w = height * aspect;
+            GameObject go;
+            try { go = GameObject.CreatePrimitive(PrimitiveType.Quad); }
+            catch { return null; }
+            go.name = name;
+            try
+            {
+                var col = go.GetComponent<Collider>();
+                if (col != null) UnityEngine.Object.Destroy(col);
+            }
+            catch { }
+            Attach(go.transform, parent, localPos, Quaternion.Euler(0f, 180f, 0f), new Vector3(w, height, 1f));
             var rend = go.GetComponent<Renderer>() ?? go.AddComponent<MeshRenderer>();
-            ShaderKit.Apply(rend, Color.white, Assets.Logo());
+            ShaderKit.ApplyTransparent(rend, Color.white, tex);
             return go;
         }
 
-        public static void Attach(Transform t, Transform parent, Vector3 localPos)
+        public static void Attach(Transform t, Transform parent, Vector3 localPos, Quaternion? localRot = null, Vector3? localScale = null)
         {
             t.SetParent(parent, false);
             t.localPosition = localPos;
-            t.localRotation = Quaternion.identity;
-            t.localScale = Vector3.one;
+            t.localRotation = localRot ?? Quaternion.identity;
+            t.localScale = localScale ?? Vector3.one;
             var pin = t.GetComponent<UiPin>() ?? t.gameObject.AddComponent<UiPin>();
             pin.Anchor = parent;
             pin.Local = localPos;
+            pin.LocalRot = localRot ?? Quaternion.identity;
+            pin.LocalScale = localScale ?? Vector3.one;
         }
 
         public static void BindWorldFont(TextMesh tm)
         {
             if (tm == null) return;
             var rend = tm.GetComponent<MeshRenderer>() ?? tm.gameObject.AddComponent<MeshRenderer>();
+            var font = tm.font;
             Texture? tex = null;
+            Material? fontMat = null;
             try
             {
-                if (tm.font != null && tm.font.material != null)
-                    tex = tm.font.material.mainTexture;
+                fontMat = font != null ? font.material : null;
+                if (fontMat != null) tex = fontMat.mainTexture;
             }
             catch { }
-            ShaderKit.Apply(rend, tm.color, tex);
+            try
+            {
+                if (font != null)
+                    font.RequestCharactersInTexture(string.IsNullOrEmpty(tm.text) ? "Daedalus" : tm.text, tm.fontSize, tm.fontStyle);
+            }
+            catch { }
+            var sn = fontMat != null && fontMat.shader != null ? fontMat.shader.name : "";
+            var urpOk = sn.Length > 0
+                        && sn.IndexOf("GUI", StringComparison.OrdinalIgnoreCase) < 0
+                        && sn.IndexOf("Text Shader", StringComparison.OrdinalIgnoreCase) < 0;
+            if (urpOk && fontMat != null)
+            {
+                var copy = new Material(fontMat);
+                ShaderKit.MakeAlpha(copy);
+                if (tex != null)
+                {
+                    copy.mainTexture = tex;
+                    try { if (copy.HasProperty("_BaseMap")) copy.SetTexture("_BaseMap", tex); } catch { }
+                }
+                rend.sharedMaterial = copy;
+            }
+            else
+                ShaderKit.ApplyTransparent(rend, tm.color, tex);
             try
             {
                 rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -75,15 +115,26 @@ namespace Daedalus.Gtag.Ui
             catch { }
         }
 
-        public static TextMesh Label(string name, Transform parent, Vector3 localPos, bool title, TextAnchor anchor = TextAnchor.MiddleLeft)
+        static readonly Quaternion FaceViewer = Quaternion.Euler(0f, 180f, 0f);
+
+        public static WorldLabel Label(string name, Transform parent, Vector3 localPos, Vector2 rect, bool title, TextAnchor anchor = TextAnchor.MiddleLeft)
         {
             var go = new GameObject(name);
-            Attach(go.transform, parent, localPos);
+            Attach(go.transform, parent, localPos, FaceViewer);
+            if (TmpBorrow.Ready)
+            {
+                var tmp = TmpBorrow.Add(go, rect, title, anchor);
+                if (tmp != null)
+                {
+                    TmpBorrow.LogOnce(true);
+                    return new WorldLabel(go, tmp, null);
+                }
+            }
             var tm = go.AddComponent<TextMesh>();
             tm.characterSize = title ? TitleChar : BodyChar;
             tm.fontSize = title ? TitlePx : BodyPx;
             tm.anchor = anchor;
-            tm.alignment = TextAlignment.Left;
+            tm.alignment = anchor == TextAnchor.MiddleCenter ? TextAlignment.Center : TextAlignment.Left;
             tm.color = Color.white;
             tm.richText = false;
             tm.offsetZ = 0f;
@@ -91,7 +142,8 @@ namespace Daedalus.Gtag.Ui
             var font = Assets.Font(title);
             if (font != null) tm.font = font;
             BindWorldFont(tm);
-            return tm;
+            TmpBorrow.LogOnce(false);
+            return new WorldLabel(go, null, tm);
         }
 
         public static void Paint(GameObject go, Color color)
@@ -106,9 +158,9 @@ namespace Daedalus.Gtag.Ui
             var root = new GameObject(name);
             Attach(root.transform, parent, localPos);
             var face = Box(name + "_f", root.transform, Vector3.zero, size, Theme.Gray);
-            var front = new Vector3(0f, 0f, -Mathf.Abs(size.z) * 0.5f - 0.001f);
-            var label = Label(name + "_t", root.transform, front, false, TextAnchor.MiddleCenter);
-            label.text = text;
+            var front = new Vector3(0f, 0f, -Mathf.Abs(size.z) * 0.5f - 0.002f);
+            var label = Label(name + "_t", root.transform, front, new Vector2(size.x * 0.92f, size.y * 0.78f), false, TextAnchor.MiddleCenter);
+            label.Set(text);
             var col = root.AddComponent<BoxCollider>();
             col.isTrigger = true;
             col.size = size;
@@ -128,6 +180,8 @@ namespace Daedalus.Gtag.Ui
     {
         public Transform? Anchor;
         public Vector3 Local;
+        public Quaternion LocalRot = Quaternion.identity;
+        public Vector3 LocalScale = Vector3.one;
         Material? _worldMat;
 
         public void Snap()
@@ -137,8 +191,8 @@ namespace Daedalus.Gtag.Ui
             if (transform.parent != parent)
                 transform.SetParent(parent, false);
             transform.localPosition = Local;
-            transform.localRotation = Quaternion.identity;
-            transform.localScale = Vector3.one;
+            transform.localRotation = LocalRot;
+            transform.localScale = LocalScale;
         }
 
         void OnWillRenderObject() => LateUpdate();
@@ -250,7 +304,7 @@ namespace Daedalus.Gtag.Ui
     {
         public Action? OnPress;
         public GameObject? Face;
-        public TextMesh? Caption;
+        public WorldLabel? Caption;
         float _cool;
 
         void Update()

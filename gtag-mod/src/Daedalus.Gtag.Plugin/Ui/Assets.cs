@@ -37,10 +37,37 @@ namespace Daedalus.Gtag.Ui
                 }
                 if (bytes.Length == 0) bytes = Resource("Daedalus.Gtag.logo.png");
                 if (bytes.Length > 0 && _logo.LoadImage(bytes) && _logo.width > 8)
+                {
+                    _logo.wrapMode = TextureWrapMode.Clamp;
+                    _logo.filterMode = FilterMode.Bilinear;
+                    KeyBlackToAlpha(_logo);
                     _logoOk = true;
+                }
             }
             catch (Exception e) { Safe.Warn("logo", e); }
             return _logo;
+        }
+
+        static void KeyBlackToAlpha(Texture2D tex)
+        {
+            try
+            {
+                var p = tex.GetPixels();
+                var hasAlpha = false;
+                for (var i = 0; i < p.Length; i++)
+                {
+                    if (p[i].a < 0.97f) { hasAlpha = true; break; }
+                }
+                if (hasAlpha) return;
+                for (var i = 0; i < p.Length; i++)
+                {
+                    var m = Mathf.Max(p[i].r, Mathf.Max(p[i].g, p[i].b));
+                    p[i] = new Color(p[i].r, p[i].g, p[i].b, m);
+                }
+                tex.SetPixels(p);
+                tex.Apply(false, false);
+            }
+            catch { }
         }
 
         static string[] LogoPaths()

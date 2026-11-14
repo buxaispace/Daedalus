@@ -17,8 +17,8 @@ namespace Daedalus.Gtag.Ui
         readonly GameObject _ring;
         readonly Renderer _ringRend;
         readonly List<Notice> _items = new List<Notice>();
-        readonly TextMesh[] _titles;
-        readonly TextMesh[] _bodies;
+        readonly WorldLabel[] _titles;
+        readonly WorldLabel[] _bodies;
         readonly GameObject[] _cards;
         float _spin;
         public IReadOnlyList<Notice> Items => _items;
@@ -36,17 +36,17 @@ namespace Daedalus.Gtag.Ui
             _ring = World.Box("ring", _root.transform, Vector3.zero, new Vector3(RingSize, RingSize, 0.003f), Color.white);
             _ringRend = _ring.GetComponent<Renderer>() ?? _ring.AddComponent<MeshRenderer>();
             _ring.SetActive(false);
-            _titles = new TextMesh[3];
-            _bodies = new TextMesh[3];
+            _titles = new WorldLabel[3];
+            _bodies = new WorldLabel[3];
             _cards = new GameObject[3];
             for (var i = 0; i < 3; i++)
             {
                 var card = new GameObject("toast" + i);
                 card.transform.SetParent(_root.transform, false);
                 World.Box("bg", card.transform, Vector3.zero, new Vector3(ToastW, ToastH, 0.008f), Theme.Black);
-                World.Logo("lg", card.transform, new Vector3(-0.175f, 0.01f, World.FaceZ), 0.05f);
-                _titles[i] = World.Label("t", card.transform, new Vector3(-0.14f, 0.038f, World.FaceZ), true);
-                _bodies[i] = World.Label("b", card.transform, new Vector3(-0.14f, 0.004f, World.FaceZ), false, TextAnchor.UpperLeft);
+                World.Logo("lg", card.transform, new Vector3(-0.175f, 0.01f, World.FaceZ), 0.04f);
+                _titles[i] = World.Label("t", card.transform, new Vector3(0.02f, 0.038f, World.FaceZ), new Vector2(0.30f, 0.04f), true);
+                _bodies[i] = World.Label("b", card.transform, new Vector3(0.02f, -0.01f, World.FaceZ), new Vector2(0.30f, 0.08f), false, TextAnchor.UpperLeft);
                 _cards[i] = card;
                 card.SetActive(false);
             }
@@ -104,8 +104,8 @@ namespace Daedalus.Gtag.Ui
                 if (!on) continue;
                 var n = _items[_items.Count - 1 - i];
                 World.Attach(_cards[i].transform, _root.transform, new Vector3(0f, -i * 0.16f, 0f));
-                _titles[i].text = n.Title;
-                _bodies[i].text = n.Body.Length > 90 ? n.Body.Substring(0, 90) + "…" : n.Body;
+                _titles[i].Set(n.Title);
+                _bodies[i].Set(n.Body.Length > 90 ? n.Body.Substring(0, 90) + "…" : n.Body);
             }
         }
 

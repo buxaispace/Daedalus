@@ -17,8 +17,8 @@ namespace Daedalus.Gtag.Ui
         public const float HoldDistance = 0.45f;
 
         readonly GameObject _root;
-        readonly TextMesh _title;
-        readonly TextMesh _body;
+        readonly WorldLabel _title;
+        readonly WorldLabel _body;
         readonly VrButton[] _tabs;
         readonly VrButton[] _actions;
         bool _snapped;
@@ -43,10 +43,10 @@ namespace Daedalus.Gtag.Ui
             var guard = _root.AddComponent<UiCameraGuard>();
             guard.Panel = _root.transform;
             guard.PlaceDist = HoldDistance;
-            World.Logo("logo", _root.transform, new Vector3(-0.145f, 0.098f, World.FaceZ), 0.036f);
-            _title = World.Label("title", _root.transform, new Vector3(-0.118f, 0.098f, World.FaceZ), true);
-            _title.text = "Daedalus";
-            _body = World.Label("body", _root.transform, new Vector3(-0.155f, 0.042f, World.FaceZ), false, TextAnchor.UpperLeft);
+            World.Logo("logo", _root.transform, new Vector3(-0.148f, 0.098f, World.FaceZ), 0.04f);
+            _title = World.Label("title", _root.transform, new Vector3(-0.08f, 0.098f, World.FaceZ), new Vector2(0.20f, 0.036f), true);
+            _title.Set("Daedalus");
+            _body = World.Label("body", _root.transform, new Vector3(0f, 0.02f, World.FaceZ), new Vector2(0.30f, 0.10f), false, TextAnchor.UpperLeft);
             var names = new[] { "Assistant", "Commands", "Room", "Stats", "Settings" };
             _tabs = new VrButton[names.Length];
             for (var i = 0; i < names.Length; i++)
@@ -198,7 +198,7 @@ namespace Daedalus.Gtag.Ui
                     Set(5, m.Muted ? "TTS muted" : "TTS on", "mute");
                     break;
             }
-            _body.text = Clip(sb.ToString(), Scroll);
+            _body.Set(Clip(sb.ToString(), Scroll));
             for (var i = 0; i < _actions.Length; i++)
             {
                 var show = !string.IsNullOrEmpty(_labels[i]);
@@ -208,8 +208,7 @@ namespace Daedalus.Gtag.Ui
                 var row = i / 4;
                 var at = new Vector3(-0.12f + col * 0.082f, -0.078f - row * 0.032f, World.FaceZ);
                 World.Attach(_actions[i].transform, _root.transform, at);
-                if (_actions[i].Caption != null)
-                    _actions[i].Caption!.text = _labels[i];
+                _actions[i].Caption?.Set(_labels[i]);
             }
         }
 
