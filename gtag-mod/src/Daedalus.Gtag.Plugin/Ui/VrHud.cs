@@ -28,7 +28,11 @@ namespace Daedalus.Gtag.Ui
             Theme.Ensure();
             _root = new GameObject("DaedalusHud");
             UnityEngine.Object.DontDestroyOnLoad(_root);
+            _root.transform.position = new Vector3(0f, -80f, 0f);
             _root.SetActive(false);
+            var guard = _root.AddComponent<UiCameraGuard>();
+            guard.Panel = _root.transform;
+            guard.PlaceDist = ToastDistance;
             _ring = World.Box("ring", _root.transform, Vector3.zero, new Vector3(RingSize, RingSize, 0.003f), Color.white);
             _ringRend = _ring.GetComponent<Renderer>() ?? _ring.AddComponent<MeshRenderer>();
             _ring.SetActive(false);
@@ -79,13 +83,16 @@ namespace Daedalus.Gtag.Ui
             var show = _items.Count > 0 || state != HeadsetState.Idle;
             _root.SetActive(show);
             if (!show) return;
-            _root.transform.position = head.position;
-            _root.transform.rotation = head.rotation;
+            var plane = head.position + head.forward * ToastDistance - head.up * 0.08f;
+            _root.transform.position = plane;
+            var look = plane - head.position;
+            if (look.sqrMagnitude > 0.0001f)
+                _root.transform.rotation = Quaternion.LookRotation(look, head.up);
             var busy = state == HeadsetState.Listening || state == HeadsetState.Thinking;
             _ring.SetActive(busy);
             if (busy)
             {
-                _ring.transform.localPosition = new Vector3(-0.10f, -0.06f, 0.42f);
+                World.Attach(_ring.transform, _root.transform, new Vector3(-0.10f, 0.10f, 0f));
                 _ring.transform.localRotation = Quaternion.Euler(0, 0, state == HeadsetState.Thinking ? _spin * 220f : 0);
                 var pulse = state == HeadsetState.Listening ? 0.5f + 0.5f * (0.5f + 0.5f * Mathf.Sin(_spin * 6f)) : 1f;
                 try { ShaderKit.Tint(_ringRend.material, new Color(1, 1, 1, pulse)); } catch { }
@@ -96,8 +103,7 @@ namespace Daedalus.Gtag.Ui
                 _cards[i].SetActive(on);
                 if (!on) continue;
                 var n = _items[_items.Count - 1 - i];
-                _cards[i].transform.localPosition = new Vector3(0f, -0.08f - i * 0.16f, ToastDistance);
-                _cards[i].transform.localRotation = Quaternion.identity;
+                World.Attach(_cards[i].transform, _root.transform, new Vector3(0f, -i * 0.16f, 0f));
                 _titles[i].text = n.Title;
                 _bodies[i].text = n.Body.Length > 90 ? n.Body.Substring(0, 90) + "…" : n.Body;
             }

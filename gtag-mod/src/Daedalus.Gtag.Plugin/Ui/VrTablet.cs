@@ -38,7 +38,11 @@ namespace Daedalus.Gtag.Ui
             Theme.Ensure();
             _root = new GameObject("DaedalusTablet");
             UnityEngine.Object.DontDestroyOnLoad(_root);
+            _root.transform.position = new Vector3(0f, -80f, 0f);
             World.Box("panel", _root.transform, Vector3.zero, new Vector3(Width, Height, Depth), Theme.Black);
+            var guard = _root.AddComponent<UiCameraGuard>();
+            guard.Panel = _root.transform;
+            guard.PlaceDist = HoldDistance;
             World.Logo("logo", _root.transform, new Vector3(-0.145f, 0.098f, World.FaceZ), 0.036f);
             _title = World.Label("title", _root.transform, new Vector3(-0.118f, 0.098f, World.FaceZ), true);
             _title.text = "Daedalus";
@@ -95,9 +99,10 @@ namespace Daedalus.Gtag.Ui
             var hand = GameBridge.LeftHand();
             Vector3 want;
             if (hand != null)
-                want = hand.position + head.forward * 0.14f + head.up * 0.10f + head.right * 0.02f;
+                want = hand.position + head.forward * 0.18f + head.up * 0.12f + head.right * 0.04f;
             else
                 want = head.position + head.forward * HoldDistance - head.up * 0.04f;
+            want = AwayFromHead(head, want, HoldDistance);
             if (instant || !_snapped)
             {
                 _root.transform.position = want;
@@ -105,6 +110,7 @@ namespace Daedalus.Gtag.Ui
             }
             else
                 _root.transform.position = Vector3.Lerp(_root.transform.position, want, 0.22f);
+            _root.transform.position = AwayFromHead(head, _root.transform.position, HoldDistance);
             var look = _root.transform.position - head.position;
             if (look.sqrMagnitude > 0.0001f)
                 _root.transform.rotation = Quaternion.LookRotation(look, head.up);
@@ -200,7 +206,8 @@ namespace Daedalus.Gtag.Ui
                 if (!show) continue;
                 var col = i % 4;
                 var row = i / 4;
-                _actions[i].transform.localPosition = new Vector3(-0.12f + col * 0.082f, -0.078f - row * 0.032f, World.FaceZ);
+                var at = new Vector3(-0.12f + col * 0.082f, -0.078f - row * 0.032f, World.FaceZ);
+                World.Attach(_actions[i].transform, _root.transform, at);
                 if (_actions[i].Caption != null)
                     _actions[i].Caption!.text = _labels[i];
             }
@@ -211,6 +218,14 @@ namespace Daedalus.Gtag.Ui
             if (i < 0 || i >= _labels.Length) return;
             _labels[i] = label;
             _payloads[i] = payload;
+        }
+
+        static Vector3 AwayFromHead(Transform head, Vector3 want, float min)
+        {
+            var d = want - head.position;
+            if (d.sqrMagnitude >= min * min) return want;
+            var dir = d.sqrMagnitude < 1e-8f ? head.forward : d.normalized;
+            return head.position + dir * min;
         }
 
         static string Trim(string s, int n) => s.Length <= n ? s : s.Substring(0, n);
