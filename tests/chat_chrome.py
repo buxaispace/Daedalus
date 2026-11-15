@@ -84,7 +84,7 @@ def main_check():
     check("sans fallback includes system fonts", '"Segoe UI", system-ui' in css and "Helvetica Neue" in css)
     check("mono is separate from the UI sans", "var(--mono)" in css and "var(--sans)" in css)
     check("no remote font stylesheet", "fonts.googleapis.com" not in page and "fonts.gstatic.com" not in page)
-    tagline = "Everyone has the freedom of thought, conscience, and knowledge of information"
+    tagline = "Sandbox math, server-run tests, live prices, and full-screen previews"
     check("tagline is on landing and sign-in", page.count(tagline) >= 2 and 'class="site-tagline"' in page)
     check("space background is shared, not in chat", 'id="space-bg"' in page and 'id="ld-canvas"' in page and 'id="chat-screen"' in page and page.find('id="space-bg"') < page.find('id="chat-screen"') and "space-bg" not in page[page.find('id="chat-screen"'):page.find('id="chat-screen"') + 400])
     check("space animation pauses when hidden", "visibilitychange" in page and "document.hidden" in page and "prefers-reduced-motion" in page)

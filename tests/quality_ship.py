@@ -788,10 +788,10 @@ try {
   check("free hides sol and astra", hidden("tab-sol") && hidden("tab-astra"));
   window.__daedalusSetPlan("pilot", commanderModels);
   check("pilot badge is pilot", badge() === "pilot");
-  check("pilot shows sol only", !hidden("tab-sol") && hidden("tab-astra"));
+  check("pilot hides sol until sold", hidden("tab-sol") && hidden("tab-astra"));
   window.__daedalusSetPlan("commander", commanderModels);
   check("commander badge is commander", badge() === "commander");
-  check("commander shows sol and astra", !hidden("tab-sol") && !hidden("tab-astra"));
+  check("commander hides sol and astra until sold", hidden("tab-sol") && hidden("tab-astra"));
   document.body.insertAdjacentHTML("beforeend", "<pre id='badge-results'>" + out.join("\n") + "</pre>");
 } catch (err) {
   document.body.insertAdjacentHTML("beforeend", "<pre id='badge-results'>FAIL exception " + err.message + "</pre>");

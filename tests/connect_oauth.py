@@ -123,7 +123,9 @@ def main_check():
     hidden_on = {row["slug"] for row in shown["unavailable"]}
     check("tiles offer connect when env is set", by_slug["github"]["oauth_start"] == "/connect/github/start" and by_slug["gmail"]["oauth_start"] == "/connect/google/start" and by_slug["calendar"]["oauth_start"] == "/connect/google/start" and by_slug["drive"]["oauth_start"] == "/connect/google/start")
     check("google tiles note testing mode", "testing mode" in by_slug["gmail"]["note"] and "test users" in by_slug["gmail"]["note"])
-    check("promoted tiles leave coming soon", "github" not in hidden_on and "gmail" not in hidden_on and "notion" in hidden_on)
+    listed_on = {row["slug"] for row in shown["catalog"]}
+    check("promoted tiles leave coming soon", "github" not in hidden_on and "gmail" not in hidden_on)
+    check("apps with no connect path stay off the catalog", "notion" not in listed_on and "linear" not in listed_on and "sentry" not in listed_on and "stripe" not in listed_on)
 
     main.connect_http = fake_http
     with TestClient(main.app) as client:

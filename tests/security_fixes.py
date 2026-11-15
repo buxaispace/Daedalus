@@ -66,11 +66,12 @@ def test_admin_xss():
         data = client.get("/admin/users/data?q=x2", headers=oh).json()
         row = next(r for r in data["users"] if r["email"] == "x2@gmail.com")
         check("legacy malicious name is in the admin data", row["display_name"] == XSS)
+        owner_cookie = {"daedalus_session": owner.json()["token"]}
         for path in ("/admin/users", "/admin/payments", "/admin/usage", "/admin/abuse"):
-            page = client.get(path).text
+            page = client.get(path, cookies=owner_cookie).text
             raw = re.findall(r'\+ (?:u\.(?!id\b)\w+|row\.\w+|plan|res\.d\.by_plan\[plan\]) \+', page)
             check(path + " has no unescaped concatenation", not raw, str(raw))
-        page = client.get("/admin/users").text
+        page = client.get("/admin/users", cookies=owner_cookie).text
         esc_fn = re.search(r"function esc\(v\) \{.*?\}\n", page).group(0)
         row_js = re.search(r'tr\.innerHTML = ("<td>" \+ esc\(u\.email\).*?);\n', page).group(1)
         js = esc_fn + "var u = " + json.dumps(row) + ";\nprocess.stdout.write(" + row_js + ");"

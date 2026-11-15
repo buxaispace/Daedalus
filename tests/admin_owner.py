@@ -58,9 +58,12 @@ def main_check():
         client.post("/admin/users/%d/plan" % owner_id, data={"plan": "dev"}, headers=owner_headers)
         hidden = client.get("/admin/users/data", headers=sam_headers)
         check("non-owners cannot read admin data", hidden.status_code == 404)
+        owner_cookie = {"daedalus_session": owner.json()["token"]}
         for path in ("/admin/users", "/admin/payments", "/admin/errors", "/admin/usage", "/admin/announcements", "/admin/abuse"):
-            html_page = client.get(path)
+            html_page = client.get(path, cookies=owner_cookie)
             check(path + " renders", html_page.status_code == 200 and "Users" in html_page.text and "Abuse watch" in html_page.text)
+        blocked_html = client.get("/admin/users", cookies={"daedalus_session": stranger.json()["token"]})
+        check("non-owner admin html is 404", blocked_html.status_code == 404 and "This page is not here" in blocked_html.text)
 
         listed = client.get("/admin/users/data?q=sam", headers=owner_headers)
         rows = listed.json().get("users") or []

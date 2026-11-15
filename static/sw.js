@@ -1,6 +1,7 @@
 /* Daedalus app-shell service worker. Static assets are cached; HTML and API stay network-first. */
-const CACHE = "daedalus-shell-v2";
+const CACHE = "daedalus-shell-v3";
 const PRECACHE = [
+  "/",
   "/static/astrovect-logo-128.png",
   "/static/astrovect-logo-128.webp",
   "/static/favicon-32.png",

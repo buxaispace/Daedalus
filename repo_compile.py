@@ -234,7 +234,8 @@ def toolchain_status_lines(tools: Optional[Dict[str, Any]] = None) -> List[str]:
     else:
         lines.append(
             "No GitHub Actions builder is configured (DAEDALUS_BUILDER_TOKEN / DAEDALUS_BUILDER_REPO). "
-            "Only compilers installed on this host are used."
+            "This host currently compiles with the Python sandbox and gcc when those are installed. "
+            "DLL, Java, and Windows .zip/.exe builds are not available until that builder is set."
         )
     return lines
 

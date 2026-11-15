@@ -1,7 +1,7 @@
 # Daedalus Terms of Service
 
 **Effective date:** October 28, 2026
-**Last updated:** October 28, 2026
+**Last updated:** November 15, 2026
 
 Welcome to Daedalus. These Terms of Service ("Terms") are an agreement between you and the operator of Daedalus. They cover your use of the Daedalus website at https://astrovect.online, the Daedalus chat service, the Daedalus Desktop app for Windows, and any related features (together, the "Service").
 
@@ -76,11 +76,11 @@ Daedalus offers these plans:
 | Plan | Price |
 |---|---|
 | Free | $0 |
-| Plus | $4 per month |
-| Premium | $8 per month ($4.50 the first month) |
-| Dev | $15 per month ($7.50 the first month) |
+| Plus | $4 for 30 days |
+| Premium | $8 for 30 days ($4.50 the first 30 days) |
+| Dev | $15 for 30 days ($7.50 the first 30 days) |
 
-- First-month Premium and Dev prices are limited to one per account and one per Cash App handle.
+- First-period Premium and Dev prices are limited to one per account and one per Cash App handle.
 - Plan features and usage limits are described on the Service and may change. If we raise the price of a paid plan, we will tell you before the new price applies to you.
 - **Payments.** Paid plans are Cash App only. Follow the payment instructions shown in the app. Your paid plan is activated after the Cash App payment is confirmed.
 - Each Cash App payment buys a 30-day pass that does not renew by itself. You can stop using a paid plan at any time. Access continues through the end of the 30 days you already paid for. To keep the plan after that, you pay again. If you do not, your account returns to the Free plan.

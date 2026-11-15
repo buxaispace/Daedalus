@@ -2,7 +2,7 @@
 
 Public HTTP API for [Daedalus](https://astrovect.online) by AstroVectAI. Paying-tier and free-tier users can call Daedalus from their own projects using a personal API key.
 
-This document describes the programmatic `/api/v1` interface and how to create keys. It is based on the `main` branch of `buxaispace/Daedalus` (`main.py` and the in-product FAQ in `templates/index.html`) at live build `a5595f9399f5` (commit `a5595f9399f5efd045905f5b6797e680d2aedd24`), and on read-only probes of `https://astrovect.online` on November 11, 2026 (America/New_York). Fields, status codes, and error strings below are taken from that source and, where noted, from the live service. Illustrative values in examples are labeled as such.
+This document describes the programmatic `/api/v1` interface and how to create keys. It is based on the current `main.py` and the in-product FAQ in `templates/index.html`. The public `/api-docs` page shows the running build id. Fields, status codes, and error strings below are taken from that source. Illustrative values in examples are labeled as such.
 
 ---
 
@@ -143,7 +143,7 @@ The `model` field in a **successful** chat response is a public display label fr
 The 403 body for uploads is:
 
 ```json
-{"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}
+{"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}
 ```
 
 (Pilot and Commander are also allowed by the plan-tier check, even though that message names Plus, Premium, or Dev.)
@@ -219,7 +219,7 @@ Illustrative success body (placeholder values, not a live model transcript):
 | 403 | `{"detail": "Please verify your email first"}` | Email not verified |
 | 403 | `{"detail": "This account is closed."}` | Account banned |
 | 403 | `{"error": "...", "locked_model": "...", "allowed_models": [...], "upgrade": "..."}` | Requested model is not on the account’s plan. `error` is an upgrade hint such as `Daedalus 1.2 is a Premium model. Upgrade to Premium to use it.` |
-| 403 | `{"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}` | `image` or `video` sent on a plan that cannot upload |
+| 403 | `{"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}` | `image` or `video` sent on a plan that cannot upload |
 | 400 | `{"error": "Empty message"}` | No message, image, or video |
 | 400 | `{"error": "<decode error>"}` | Invalid `image` or `video` data URL (messages listed above) |
 | 404 | `{"detail": "Chat not found"}` | `conversation_id` is not a conversation owned by this account |

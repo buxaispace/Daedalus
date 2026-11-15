@@ -40,6 +40,7 @@ import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -119,6 +120,70 @@ def _compute_build_id() -> str:
 
 
 BUILD_ID = _compute_build_id()
+SESSION_COOKIE = "daedalus_session"
+PUBLIC_ORIGIN = "https://astrovect.online"
+OG_IMAGE_URL = PUBLIC_ORIGIN + "/static/og-card.png"
+CSP_REPORT_ONLY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' https: wss: blob:; "
+    "media-src 'self' data: blob:; "
+    "frame-src 'self' blob: https://challenges.cloudflare.com; "
+    "worker-src 'self' blob:; "
+    "child-src blob: 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _wants_html(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    return "text/html" in accept
+
+
+def branded_404_html() -> HTMLResponse:
+    page = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Page not found | Daedalus</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<style>
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400;font-display:swap;src:url("/static/fonts/instrument-sans-400.woff2") format("woff2")}
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:600;font-display:swap;src:url("/static/fonts/instrument-sans-600.woff2") format("woff2")}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",system-ui,-apple-system,sans-serif}
+.card{max-width:440px;padding:40px 28px;text-align:center}
+img{width:56px;height:56px;margin-bottom:16px}
+h1{font-size:1.5rem;margin:0 0 10px}
+p{color:#9a9aa4;line-height:1.5}
+a{color:#f4f4f6}
+</style></head>
+<body><div class="card">
+<img src="/static/astrovect-logo-128-clear.webp" alt="AstroVectAI" width="56" height="56">
+<h1>This page is not here</h1>
+<p>Daedalus does not have that address. Head back to the app, or open Terms, Privacy, or Status from the footer.</p>
+<p><a href="/">Back to Daedalus</a></p>
+</div></body></html>"""
+    return HTMLResponse(page, status_code=404, headers={"Cache-Control": "no-store"})
+
+
+def _in_production() -> bool:
+    return bool((os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or "").strip())
+
+
+def _dev_auto_verify_enabled() -> bool:
+    flag = (os.getenv("DAEDALUS_DEV_AUTO_VERIFY") or "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return not _in_production()
+
+
+def _email_delivery_ready() -> bool:
+    return bool(RESEND_API_KEY and APP_URL)
 
 
 @app.exception_handler(RequestValidationError)
@@ -126,6 +191,18 @@ async def _friendly_validation_error(request: Request, exc: RequestValidationErr
     print(f"[user-error] validation {request.url.path} {exc.errors()}", flush=True)
     log_user_facing_error(request.url.path, "validation")
     return JSONResponse({"error": "That request wasn't quite right. Please check it and try again."}, status_code=422)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 404:
+        if _wants_html(request):
+            return branded_404_html()
+        detail = exc.detail if isinstance(exc.detail, str) else "Not found"
+        return JSONResponse({"error": detail or "Not found"}, status_code=404)
+    if isinstance(exc.detail, (dict, list)):
+        return JSONResponse(exc.detail, status_code=exc.status_code)
+    return JSONResponse({"error": str(exc.detail or "Request failed")}, status_code=exc.status_code)
 
 
 @app.exception_handler(Exception)
@@ -136,6 +213,18 @@ async def _unhandled_error(request: Request, exc: Exception):
     traceback.print_exc()
     log_user_facing_error(request.url.path, type(exc).__name__)
     return JSONResponse({"error": "Something went wrong. Please try again."}, status_code=500)
+
+
+@app.middleware("http")
+async def _security_headers(request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Content-Security-Policy-Report-Only", CSP_REPORT_ONLY)
+    if request.url.scheme == "https" or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip() == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
 
 
 @app.middleware("http")
@@ -204,6 +293,48 @@ async def service_worker():
             media_type="application/javascript",
             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
         )
+
+
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+async def robots_txt():
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        f"Sitemap: {PUBLIC_ORIGIN}/sitemap.xml\n"
+    )
+    return Response(body, media_type="text/plain; charset=utf-8", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+async def sitemap_xml():
+    paths = ("/", "/terms", "/privacy", "/refund", "/contact", "/status", "/api-docs")
+    urls = "".join(
+        f"<url><loc>{PUBLIC_ORIGIN}{p}</loc><changefreq>weekly</changefreq></url>"
+        for p in paths
+    )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + urls
+        + "</urlset>"
+    )
+    return Response(body, media_type="application/xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.api_route("/login", methods=["GET", "HEAD"], include_in_schema=False)
+async def login_get():
+    return RedirectResponse("/?auth=login", status_code=302)
+
+
+@app.api_route("/signup", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/register", methods=["GET", "HEAD"], include_in_schema=False)
+async def signup_get():
+    return RedirectResponse("/?auth=register", status_code=302)
+
+
+@app.api_route("/pricing", methods=["GET", "HEAD"], include_in_schema=False)
+async def pricing_get():
+    return RedirectResponse("/#ld-pricing", status_code=302)
 
 API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
@@ -4713,23 +4844,70 @@ def get_days_left_on_plan(user: User) -> Optional[int]:
     return max(1, math.ceil(delta.total_seconds() / 86400.0)) if delta.total_seconds() > 0 else 0
 
 
+def decode_access_token(token: str) -> Optional[Tuple[int, int]]:
+    raw = (token or "").strip()
+    if not raw:
+        return None
+    try:
+        payload = jwt.decode(raw, SECRET_KEY, algorithms=[ALGORITHM])
+        uid = int(payload.get("sub", 0))
+        token_sv = int(payload.get("sv", 0) or 0)
+    except Exception:
+        return None
+    if uid <= 0:
+        return None
+    return uid, token_sv
+
+
+def user_from_access_token(db: Session, token: str) -> Optional[User]:
+    parsed = decode_access_token(token)
+    if not parsed:
+        return None
+    uid, token_sv = parsed
+    user = db.query(User).filter(User.id == uid).first()
+    if not user or getattr(user, "banned", False):
+        return None
+    if token_sv != user_session_epoch(user):
+        return None
+    check_and_enforce_plan_expiration(db, user)
+    return user
+
+
+def session_user_from_request(request: Request, db: Session) -> Optional[User]:
+    token = ""
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        token = auth.split(" ", 1)[1].strip()
+    if not token:
+        token = (request.cookies.get(SESSION_COOKIE) or "").strip()
+    return user_from_access_token(db, token)
+
+
+def attach_session_cookie(resp: Response, token: str) -> Response:
+    secure = _in_production() or (APP_URL or "").startswith("https://")
+    resp.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=ACCESS_TOKEN_EXPIRE_DAYS * 24 * 3600,
+        httponly=False,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+    return resp
+
+
+def clear_session_cookie(resp: Response) -> Response:
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
 def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
     if not credentials:
         raise HTTPException(status_code=401, detail="Not logged in")
-    try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-        uid = int(payload.get("sub", 0))
-        token_sv = payload.get("sv", 0)
-    except Exception:
-        raise HTTPException(status_code=401, detail="Invalid token")
-    user = db.query(User).filter(User.id == uid).first()
+    user = user_from_access_token(db, credentials.credentials)
     if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    if getattr(user, "banned", False):
-        raise HTTPException(status_code=403, detail="This account is closed.")
-    if int(token_sv or 0) != user_session_epoch(user):
         raise HTTPException(status_code=401, detail="Invalid token")
-    check_and_enforce_plan_expiration(db, user)
     return user
 
 
@@ -10912,26 +11090,6 @@ MCP_CATALOG: List[Dict[str, Any]] = [
      "token_help": "GitHub answers only with an access token in the Authorization header, or with OAuth. This is not an API key signup.",
      "coming_soon": True,
      "hidden_reason": "GitHub is coming soon. Connecting needs a personal access token or sign-in, which is not available here yet."},
-    {"slug": "notion", "name": "Notion", "url": "https://mcp.notion.com/mcp", "auth": "oauth", "color": "#111111",
-     "desc": "Pages and databases.",
-     "coming_soon": True,
-     "hidden_reason": "Notion is coming soon. Sign-in is not available in this app yet."},
-    {"slug": "linear", "name": "Linear", "url": "https://mcp.linear.app/mcp", "auth": "oauth", "color": "#5e6ad2",
-     "desc": "Issues and projects.",
-     "coming_soon": True,
-     "hidden_reason": "Linear is coming soon. Sign-in is not available in this app yet."},
-    {"slug": "sentry", "name": "Sentry", "url": "https://mcp.sentry.dev/mcp", "auth": "oauth", "color": "#362d59",
-     "desc": "Errors and releases.",
-     "coming_soon": True,
-     "hidden_reason": "Sentry is coming soon. Sign-in is not available in this app yet."},
-    {"slug": "atlassian", "name": "Atlassian", "url": "https://mcp.atlassian.com/v1/mcp", "auth": "oauth", "color": "#0052cc",
-     "desc": "Jira and Confluence.",
-     "coming_soon": True,
-     "hidden_reason": "Atlassian is coming soon. Sign-in is not available in this app yet."},
-    {"slug": "stripe", "name": "Stripe", "url": "https://mcp.stripe.com", "auth": "oauth", "color": "#635bff",
-     "desc": "Customers and payments.",
-     "coming_soon": True,
-     "hidden_reason": "Stripe is coming soon. Sign-in is not available in this app yet."},
     {"slug": "gmail", "name": "Gmail", "url": "https://gmail.googleapis.com/mcp", "auth": "oauth", "color": "#ea4335",
      "desc": "Read, search, and draft mail. Daedalus never sends.",
      "coming_soon": True,
@@ -12651,7 +12809,7 @@ def _connect_page(ok: bool, msg: str) -> HTMLResponse:
     return HTMLResponse(
         "<!doctype html><meta charset='utf-8'><title>Daedalus</title>"
         "<body style='font-family:system-ui;background:#0b0b0f;color:#eee;padding:24px'>"
-        f"<p>{safe}</p><p><a href='/' style='color:#c7c7ff'>Back to Daedalus</a></p>"
+        f"<p>{safe}</p><p><a href='/' style='color:#e4e4e7'>Back to Daedalus</a></p>"
         "<script>try{if(window.opener){window.opener.postMessage({type:'daedalus-mcp',ok:"
         + flag + ",message:" + json.dumps(msg) + "}, window.location.origin);}}catch(e){}</script>"
     )
@@ -12758,17 +12916,22 @@ async def mcp_disconnect(conn_id: int, user: User = Depends(get_current_user), d
 # Legal and contact pages: /terms, /privacy, /refund, /contact. Rendered server-side in the app's dark theme.
 # ---------------------------------------------------------------------------
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "buxai@astrovect.online").strip()
-LEGAL_UPDATED = "November 12, 2026"
+LEGAL_UPDATED = "November 15, 2026"
 
 _LEGAL_SHELL = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{title} | Daedalus by AstroVectAI</title><meta name="description" content="{title} for Daedalus by AstroVectAI.">
+<meta name="robots" content="index,follow">
 <link rel="canonical" href="https://astrovect.online{path}">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
 <style>
+@font-face {{ font-family: "Instrument Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("/static/fonts/instrument-sans-400.woff2") format("woff2"); }}
+@font-face {{ font-family: "Instrument Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("/static/fonts/instrument-sans-600.woff2") format("woff2"); }}
+@font-face {{ font-family: "Instrument Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("/static/fonts/instrument-sans-700.woff2") format("woff2"); }}
 :root {{ --bg:#0a0a0c; --panel:#111116; --border:rgba(255,255,255,0.08); --text:#ececf1; --muted:#9a9aa6; --accent:#ffffff; }}
 * {{ box-sizing:border-box; margin:0; padding:0; }}
-body {{ background:var(--bg); color:var(--text); font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; }}
-a {{ color:#c7c7ff; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
+body {{ background:var(--bg); color:var(--text); font-family:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }}
+a {{ color:#e4e4e7; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
 .top {{ border-bottom:1px solid var(--border); position:sticky; top:0; background:rgba(10,10,12,0.85); backdrop-filter:blur(10px); z-index:2; }}
 .wrap {{ max-width:780px; margin:0 auto; padding:0 22px; }}
 .top .wrap {{ display:flex; align-items:center; justify-content:space-between; height:58px; }}
@@ -12783,7 +12946,7 @@ p, li {{ color:#c9c9d3; font-size:0.95rem; }} p + p {{ margin-top:10px; }}
 ul {{ padding-left:20px; margin:8px 0; }} li {{ margin:5px 0; }}
 .card {{ background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:22px; margin-top:18px; }}
 label {{ display:block; font-size:0.82rem; color:var(--muted); margin:14px 0 6px; }}
-input, select, textarea {{ width:100%; background:#0c0c10; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:11px 12px; font:inherit; font-size:0.93rem; outline:none; transition:border-color .15s; }}
+input, select, textarea {{ width:100%; background:#0c0c10; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:11px 12px; font:inherit; font-size:16px; outline:none; transition:border-color .15s; }}
 input:focus, select:focus, textarea:focus {{ border-color:rgba(255,255,255,0.35); }}
 textarea {{ min-height:140px; resize:vertical; }}
 .btn {{ margin-top:16px; background:var(--accent); color:#0a0a0c; border:none; border-radius:999px; padding:11px 22px; font-weight:600; cursor:pointer; font:inherit; font-weight:600; }}
@@ -12794,7 +12957,7 @@ footer {{ border-top:1px solid var(--border); margin-top:40px; padding:24px 0 40
 footer .wrap {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
 footer nav a {{ color:var(--muted); margin-left:16px; }} footer nav a:first-child {{ margin-left:0; }}
 footer nav a[aria-current] {{ color:var(--text); }}
-.ph {{ background: rgba(250, 204, 21, 0.18); color: #fde68a; border-radius: 4px; padding: 0 4px; font-weight: 650; }}
+.ph {{ background: rgba(255, 255, 255, 0.08); color: #f4f4f6; border-radius: 4px; padding: 0 4px; font-weight: 650; }}
 table {{ width: 100%; border-collapse: collapse; margin: 12px 0 16px; }}
 th, td {{ border: 1px solid var(--border); padding: 8px 10px; text-align: left; color: #c9c9d3; font-size: 0.92rem; }}
 th {{ color: var(--text); font-weight: 650; }}
@@ -12947,14 +13110,14 @@ _CONTACT_SCRIPT = """<script>
   f.addEventListener("submit", async function (ev) {
     ev.preventDefault();
     var em = f.email.value.trim(), body = f.body.value.trim();
-    if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(em)) { st.style.color = "#fca5a5"; st.textContent = "Please enter a valid email address."; return; }
-    if (body.length < 5) { st.style.color = "#fca5a5"; st.textContent = "Please write a short message."; return; }
+    if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(em)) { st.style.color = "#d4d4d8"; st.textContent = "Please enter a valid email address."; return; }
+    if (body.length < 5) { st.style.color = "#d4d4d8"; st.textContent = "Please write a short message."; return; }
     b.disabled = true; st.style.color = "#9a9aa6"; st.textContent = "Sending...";
     try {
       var r = await fetch("/contact", { method: "POST", body: new FormData(f) }); var d = await r.json();
-      if (r.ok && d.ok) { f.reset(); st.style.color = "#86efac"; st.textContent = "Thanks, your message was received. We will reply by email."; }
-      else { st.style.color = "#fca5a5"; st.textContent = d.error || "Could not send your message. Please try again."; }
-    } catch (e) { st.style.color = "#fca5a5"; st.textContent = "Network error. Please try again."; }
+      if (r.ok && d.ok) { f.reset(); st.style.color = "#f4f4f6"; st.textContent = "Thanks, your message was received. We will reply by email."; }
+      else { st.style.color = "#d4d4d8"; st.textContent = d.error || "Could not send your message. Please try again."; }
+    } catch (e) { st.style.color = "#d4d4d8"; st.textContent = "Network error. Please try again."; }
     b.disabled = false;
   });
 })();
@@ -13030,7 +13193,7 @@ async def public_status_page():
         info = {"status": "down", "version": DAEDALUS_VERSION, "build": BUILD_ID, "database": "error"}
     ok = info.get("status") == "ok"
     label = "All systems operational" if ok else "Degraded"
-    color = "#34d399" if ok else "#f87171"
+    color = "#f4f4f6" if ok else "#c8c8ce"
     body = (
         f'<p class="lead"><span style="color:{color};font-weight:700">{label}</span></p>'
         '<div class="card"><table><tr><th>Component</th><th>Status</th></tr>'
@@ -13142,7 +13305,7 @@ def analytics_snapshot(db: Session) -> Dict[str, Any]:
 _ADMIN_ANALYTICS_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Daedalus counts</title>
 <style>
-body{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}
+body{margin:0;background:#0a0a0c;color:#ececf1;font-family:"Instrument Sans",ui-sans-serif,system-ui,sans-serif}
 main{max-width:720px;margin:0 auto;padding:40px 20px}
 h1{font-size:1.4rem;font-weight:650;letter-spacing:-0.02em}
 p{color:#9a9aa6;line-height:1.5}
@@ -13154,12 +13317,12 @@ th{color:#9a9aa6;font-weight:600}
 .card b{display:block;font-size:1.4rem;margin-top:4px}
 </style></head><body>
 <nav style="display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116">
-<a href="/admin/users" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Users</a>
-<a href="/admin/payments" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Payments</a>
-<a href="/admin/errors" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Errors & health</a>
-<a href="/admin/usage" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Usage & cost</a>
-<a href="/admin/announcements" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Announcements</a>
-<a href="/admin/abuse" style="color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Abuse watch</a>
+<a href="/admin/users" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Users</a>
+<a href="/admin/payments" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Payments</a>
+<a href="/admin/errors" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Errors & health</a>
+<a href="/admin/usage" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Usage & cost</a>
+<a href="/admin/announcements" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Announcements</a>
+<a href="/admin/abuse" style="color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px">Abuse watch</a>
 </nav>
 <main>
 <h1>Daedalus counts</h1>
@@ -13218,7 +13381,10 @@ async def health():
 
 
 @app.get("/admin/analytics", response_class=HTMLResponse)
-async def admin_analytics_page():
+async def admin_analytics_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     return HTMLResponse(_ADMIN_ANALYTICS_PAGE, headers={"Cache-Control": "no-store"})
 
 
@@ -13250,6 +13416,13 @@ _ADMIN_PLAN_PRICE = {"plus": 4, "premium": 8, "dev": 15, "pilot": 29, "commander
 def _require_owner(user: User) -> None:
     if not is_owner(user):
         raise HTTPException(status_code=404, detail="Not found")
+
+
+def _admin_html_guard(request: Request, db: Session) -> Optional[HTMLResponse]:
+    user = session_user_from_request(request, db)
+    if not user or not is_owner(user):
+        return branded_404_html()
+    return None
 
 
 def _admin_user_row(user: User) -> Dict[str, Any]:
@@ -13285,9 +13458,9 @@ def _admin_shell(title: str, markup: str, script: str) -> HTMLResponse:
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>
-body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:Inter,ui-sans-serif,system-ui,sans-serif}}
+body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:"Instrument Sans",ui-sans-serif,system-ui,sans-serif}}
 nav{{display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116}}
-nav a{{color:#c7c7ff;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px}}
+nav a{{color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px}}
 main{{max-width:980px;margin:0 auto;padding:28px 20px 48px}}
 h1{{font-size:1.35rem;font-weight:650}} p,label{{color:#9a9aa6;line-height:1.5}}
 table{{width:100%;border-collapse:collapse;margin-top:16px}} th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.88rem;vertical-align:top}}
@@ -13316,7 +13489,10 @@ pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;borde
 
 
 @app.get("/admin/users", response_class=HTMLResponse)
-async def admin_users_page():
+async def admin_users_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<div class="search"><input id="q" placeholder="Search email or name"><button type="button" id="go">Search</button></div><table hidden id="table"><thead><tr><th>User</th><th>Plan</th><th>Status</th><th>Actions</th></tr></thead><tbody></tbody></table>'
     script = r"""
   function load(q) {
@@ -13406,7 +13582,10 @@ async def admin_users_ban(user_id: int, banned: str = Form("1"), user: User = De
 
 
 @app.get("/admin/payments", response_class=HTMLResponse)
-async def admin_payments_page():
+async def admin_payments_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Email</th><th>Code</th><th>Plan</th><th></th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/payments/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13463,7 +13642,10 @@ async def admin_payments_approve(user_id: int, user: User = Depends(get_current_
 
 
 @app.get("/admin/errors", response_class=HTMLResponse)
-async def admin_errors_page():
+async def admin_errors_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Time</th><th>Route</th><th>Error</th><th>Model</th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/errors/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13514,7 +13696,10 @@ async def admin_errors_data(user: User = Depends(get_current_user), db: Session 
 
 
 @app.get("/admin/usage", response_class=HTMLResponse)
-async def admin_usage_page():
+async def admin_usage_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<div class="cards" id="cards"></div><table hidden id="table"><thead><tr><th>Plan</th><th>Accounts</th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/usage/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13548,7 +13733,10 @@ async def admin_usage_data(user: User = Depends(get_current_user), db: Session =
 
 
 @app.get("/admin/announcements", response_class=HTMLResponse)
-async def admin_announcements_page():
+async def admin_announcements_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<p>This banner shows at the top of the site for every visitor while it is enabled.</p><div class="search"><textarea id="message" rows="4" style="width:100%" placeholder="Site-wide banner"></textarea></div><label><input type="checkbox" id="enabled"> Show banner</label> <button type="button" id="save">Save</button>'
     script = r"""
   fetch("/admin/announcements/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13588,7 +13776,10 @@ async def admin_announcements_save(message: str = Form(""), enabled: str = Form(
 
 
 @app.get("/admin/abuse", response_class=HTMLResponse)
-async def admin_abuse_page():
+async def admin_abuse_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<div class="cards" id="cards"></div><h2 style="margin-top:22px;font-size:1.05rem">Banned</h2><table id="banned"><thead><tr><th>Email</th><th>Plan</th></tr></thead><tbody></tbody></table><h2 style="margin-top:22px;font-size:1.05rem">Hot rate buckets</h2><table id="buckets"><thead><tr><th>Bucket</th><th>Hits</th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/abuse/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13630,7 +13821,10 @@ async def admin_abuse_data(user: User = Depends(get_current_user), db: Session =
 
 
 @app.get("/admin/feedback", response_class=HTMLResponse)
-async def admin_feedback_page():
+async def admin_feedback_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<table hidden id="table"><thead><tr><th>When</th><th>User</th><th>Vote</th><th>Reply</th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/feedback/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13672,7 +13866,10 @@ async def admin_feedback_data(user: User = Depends(get_current_user), db: Sessio
 
 
 @app.get("/admin/improve", response_class=HTMLResponse)
-async def admin_improve_page():
+async def admin_improve_page(request: Request, db: Session = Depends(get_db)):
+    blocked = _admin_html_guard(request, db)
+    if blocked:
+        return blocked
     markup = '<p>Suggested fixes from thumbs-down replies and recent errors. Confirming launches a Cursor cloud agent on the Daedalus repo. It opens a pull request and never merges.</p><table hidden id="table"><thead><tr><th>Kind</th><th>When</th><th>Note</th><th></th></tr></thead><tbody></tbody></table>'
     script = r"""
   fetch("/admin/improve/data", { headers: hdr() }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
@@ -13753,6 +13950,11 @@ async def home(request: Request):
         "max_file_bytes": MAX_FILE_SIZE,
         "upload_chunk_bytes": large_upload.CHUNK_MAX_BYTES,
         "max_upload_files": MAX_UPLOAD_FILES,
+        "zip_file_max_bytes": ZIP_FILE_MAX_BYTES,
+        "zip_scan_max_uncompressed": ZIP_SCAN_MAX_UNCOMPRESSED,
+        "dll_inspect_max_bytes": dll_inspect.DLL_INSPECT_MAX_BYTES,
+        "compile_max_source_bytes": dll_compile.COMPILE_MAX_SOURCE_BYTES,
+        "media_process_max_bytes": IMAGE_PROCESS_MAX_BYTES,
     })
 
 
@@ -13811,7 +14013,7 @@ def _verify_html(ok: bool, message: str) -> HTMLResponse:
     color = "#86efac" if ok else "#fca5a5"
     title = "Email verified" if ok else "Link not valid"
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
 .card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
 <body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p><p><a href="/">Back to Daedalus</a></p></div></body></html>"""
     return HTMLResponse(page, status_code=200 if ok else 400)
@@ -13861,7 +14063,10 @@ async def register(request: Request, email: str = Form(...), password: str = For
             return JSONResponse({"error": signup_guard.TURNSTILE_MESSAGE}, status_code=400)
         if db.query(User).filter(User.email == email_n).first():
             return JSONResponse({"error": "Email already registered"}, status_code=400)
-        auto_v = not (RESEND_API_KEY and APP_URL)
+        if not _email_delivery_ready() and not _dev_auto_verify_enabled():
+            log_user_facing_error("/register", "email_delivery_unconfigured")
+            print("[signup] email delivery is not configured in production (RESEND_API_KEY or APP_URL missing)", flush=True)
+        auto_v = (not _email_delivery_ready()) and _dev_auto_verify_enabled()
         tok = None if auto_v else secrets.token_urlsafe(32)
         user = User(email=email_n, password_hash=hash_password(password), display_name=name[:100], birthday=bday, plan="free", email_verified=auto_v, verify_token=tok, signup_ip_hash=ip_hash or None, signup_device_hash=device_hash or None)
         db.add(user)
@@ -13878,7 +14083,11 @@ async def register(request: Request, email: str = Form(...), password: str = For
         apply_referral(db, user, referral_code)
         db.refresh(user)
         email_sent = await send_verify_email(email_n, tok) if not auto_v and tok else False
-        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
+        if not auto_v and tok and not email_sent:
+            log_user_facing_error("/register", "verify_email_send_failed")
+        token = create_access_token(user.id, user_session_epoch(user))
+        resp = JSONResponse({"token": token, **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified, "email_sent": email_sent})
+        return attach_session_cookie(resp, token)
     except Exception as e:
         db.rollback()
         if "unique" in str(e).lower() or "duplicate" in str(e).lower():
@@ -13912,7 +14121,9 @@ async def login(request: Request, email: str = Form(...), password: str = Form(.
         if not conv:
             conv = Conversation(user_id=user.id, title="New chat", chat_memory=None)
             db.add(conv); db.commit(); db.refresh(conv)
-        return JSONResponse({"token": create_access_token(user.id, user_session_epoch(user)), **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
+        token = create_access_token(user.id, user_session_epoch(user))
+        resp = JSONResponse({"token": token, **user_public(user), "conversation_id": conv.id, "needs_verification": not user.email_verified})
+        return attach_session_cookie(resp, token)
     except Exception as e:
         print(f"Login error: {type(e).__name__}", flush=True)
         return JSONResponse({"error": "Could not sign in. Please try again."}, status_code=500)
@@ -13983,17 +14194,22 @@ async def verify_email(token: str = "", done: str = "", db: Session = Depends(ge
 async def resend_verification(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.email_verified:
         return JSONResponse({"status": "already_verified"})
-    if not RESEND_API_KEY or not APP_URL:
-        user.email_verified = True; user.verify_token = None; db.commit()
-        maybe_grant_owner_default_plan(db, user)
-        return JSONResponse({"status": "auto_verified", "email_verified": True, "plan": resolve_plan(user)})
+    if not _email_delivery_ready():
+        if _dev_auto_verify_enabled():
+            user.email_verified = True; user.verify_token = None; db.commit()
+            maybe_grant_owner_default_plan(db, user)
+            return JSONResponse({"status": "auto_verified", "email_verified": True, "plan": resolve_plan(user)})
+        log_user_facing_error("/resend-verification", "email_delivery_unconfigured")
+        return JSONResponse({"error": "Verification email is unavailable. Please try again later."}, status_code=503)
     tok = secrets.token_urlsafe(32); user.verify_token = tok; db.commit()
     ok = await send_verify_email(user.email, tok)
+    if not ok:
+        log_user_facing_error("/resend-verification", "verify_email_send_failed")
     return JSONResponse({"status": "sent"} if ok else {"error": "Could not send email"}, status_code=200 if ok else 500)
 
 
 def _reset_page(ok: bool, message: str, token: str = "") -> HTMLResponse:
-    color = "#86efac" if ok else "#fca5a5"
+    color = "#f4f4f6" if ok else "#d4d4d8"
     title = "Reset password"
     form = ""
     if token:
@@ -14006,7 +14222,7 @@ def _reset_page(ok: bool, message: str, token: str = "") -> HTMLResponse:
             "</form>"
         )
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
 .card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
 <body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p>{form}<p><a href="/">Back to Daedalus</a></p></div></body></html>"""
     return HTMLResponse(page)
@@ -14028,14 +14244,24 @@ async def forgot_password(request: Request, email: str = Form(...), db: Session 
         user.reset_token_hash = hash_reset_token(tok)
         user.reset_token_expires_at = datetime.now(timezone.utc) + RESET_TOKEN_TTL
         db.commit()
-        await send_reset_email(user.email, tok)
+        sent = await send_reset_email(user.email, tok)
+        if not sent:
+            log_user_facing_error("/forgot-password", "reset_email_send_failed")
     return JSONResponse({"status": "ok", "message": RESET_NOTICE})
 
 
 @app.get("/reset-password")
-async def reset_password_page(token: str = ""):
+async def reset_password_page(token: str = "", db: Session = Depends(get_db)):
     token = (token or "").strip()
     if not token or len(token) > 200:
+        return _reset_page(False, "That reset link is invalid or has expired.")
+    digest = hash_reset_token(token)
+    now = datetime.now(timezone.utc)
+    user = db.query(User).filter(User.reset_token_hash == digest).first()
+    exp = getattr(user, "reset_token_expires_at", None) if user else None
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if not user or not exp or exp < now:
         return _reset_page(False, "That reset link is invalid or has expired.")
     return _reset_page(True, "Choose a new password.", token)
 
@@ -14198,6 +14424,19 @@ async def routines_pause(routine_id: int, paused: str = Form("1"), user: User = 
     row = run4.update_routine(db, user, routine_id, paused=str(paused).strip().lower() in ("1", "true", "yes", "on"))
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    return JSONResponse(row)
+
+
+@app.post("/routines/{routine_id}/run")
+async def routines_run_now(routine_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_verified(user)
+    row = run4.run_routine_now(db, user, routine_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Not found")
+    rec = db.query(run4.UserRoutine).filter(run4.UserRoutine.id == routine_id, run4.UserRoutine.user_id == user.id).first()
+    if rec:
+        await run4.fire_routine(db, rec)
+        row = run4.routine_public(rec)
     return JSONResponse(row)
 
 
@@ -14565,7 +14804,7 @@ def computer_use_upgrade_reply() -> str:
 
 
 def computer_use_website_reply() -> str:
-    return "Computer use needs the Daedalus desktop app, which is not offered from this site."
+    return "Computer use requires the upcoming Daedalus desktop app. It is not included with Free, Plus, Premium, or Dev, and is not offered from this site."
 
 
 def _prior_computer_use(db: Session, conversation_id: int) -> bool:
@@ -15983,6 +16222,9 @@ async def maybe_attach_spoken_audio(payload: dict, speak=None, voice=None, speed
         audio = ""
     if audio:
         payload["audio"] = audio
+    else:
+        payload["voice_unavailable"] = True
+        payload["voice_notice"] = "Voice is unavailable right now, showing text."
     return payload
 
 
@@ -16085,6 +16327,9 @@ async def finish_speech_turn(
     }
     if audio:
         payload["audio"] = audio
+    else:
+        payload["voice_unavailable"] = True
+        payload["voice_notice"] = "Voice is unavailable right now, showing text."
     return JSONResponse(payload)
 
 
@@ -17654,38 +17899,33 @@ async def ingest_uploaded_attachment(
         elif dll_inspect.dll_filename(fname):
             content, truncated_dll, _ = large_upload.read_prefix(spool_path, dll_inspect.DLL_INSPECT_MAX_BYTES)
             if truncated_dll:
-                result["trace"] = [f"Ingested DLL prefix ({fname})"]
+                result["client_error"] = (
+                    f"\"{fname}\" is {total_size:,} bytes. DLL inspect is capped at 2 MB. "
+                    "The file was not fully decompiled."
+                )
+                return result
         elif ext == ".zip":
             content = b""
         elif ctype.startswith("image/") or ext in IMAGE_EXTENSIONS:
             if total_size > IMAGE_PROCESS_MAX_BYTES:
-                result["size"] = total_size
-                result["visible_label"] = f"[File] {fname}"
-                result["ctx_body"] = (
-                    f"### Uploaded File: `{fname}`\n"
-                    f"Accepted as a {total_size:,} byte upload (limit 1,000,000,000 bytes). "
-                    f"Vision processing is capped at {IMAGE_PROCESS_MAX_BYTES:,} bytes, so this image was not decoded or sent to the model as pixels."
+                result["client_error"] = (
+                    f"\"{fname}\" is {total_size:,} bytes. Image processing is capped at 20 MB. "
+                    "Choose a smaller image, or send it as a file for filename-only context."
                 )
-                result["default_request"] = "The image was too large for vision. Use a smaller image or ask about the filename only."
-                result["upload_empty"] = True
                 return result
             content, _, _ = large_upload.read_prefix(spool_path, IMAGE_PROCESS_MAX_BYTES)
         elif ctype.startswith("video/") or ext in VIDEO_EXTENSIONS:
             if total_size > VIDEO_PROCESS_MAX_BYTES:
-                result["size"] = total_size
-                result["visible_label"] = f"[File] {fname}"
-                result["ctx_body"] = (
-                    f"### Uploaded File: `{fname}`\n"
-                    f"Accepted as a {total_size:,} byte upload (limit 1,000,000,000 bytes). "
-                    f"Video processing is capped at {VIDEO_PROCESS_MAX_BYTES:,} bytes, so this video was not decoded."
+                result["client_error"] = (
+                    f"\"{fname}\" is {total_size:,} bytes. Video processing is capped at 20 MB. "
+                    "Choose a shorter clip."
                 )
-                result["upload_empty"] = True
                 return result
             content, _, _ = large_upload.read_prefix(spool_path, VIDEO_PROCESS_MAX_BYTES)
         else:
             content, truncated_src, _ = large_upload.read_prefix(spool_path, 400_000)
             if truncated_src:
-                result["ctx_body"] = ""  # filled below from bounded decode
+                result["source_truncated"] = True
         size = total_size
     content = content or b""
     result["content"] = content
@@ -17736,6 +17976,11 @@ async def ingest_uploaded_attachment(
                 + f"\n\nThe file is {int(result['size']):,} bytes. Static inspect used at most "
                 f"{dll_inspect.DLL_INSPECT_MAX_BYTES:,} bytes. This is not a full decompile of the image."
             )
+        if result.get("source_truncated"):
+            code_payload = (
+                f"\"{fname}\" is {int(result.get('size') or 0):,} bytes. Source processing is capped at 400 KB; "
+                "only the first 400 KB was ingested.\n\n"
+            ) + (code_payload or "")
         result["code_payload"] = code_payload
         result["ctx_body"] = code_payload
         if dll:
@@ -18111,7 +18356,7 @@ async def upload_limits():
 async def upload_session_init(body: UploadSessionInit, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     if not can_use_uploads(access_plan(user)):
-        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
+        return JSONResponse({"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}, status_code=403)
     get_user_conversation(db, user, body.conversation_id)
     result = large_upload.create_session(user.id, body.conversation_id, body.filename, body.size, body.content_type or "", body.sha256 or "")
     if not result.get("ok"):
@@ -18154,7 +18399,7 @@ async def upload_session_complete(body: UploadCompleteBody, user: User = Depends
     require_verified(user)
     user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
-        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
+        return JSONResponse({"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
         return burst_response()
     tokens = [t for t in (body.session_ids or []) if t]
@@ -18243,7 +18488,7 @@ async def upload_file_or_image(request: Request, file: List[UploadFile] = File(.
     require_verified(user)
     user_plan = access_plan(user)
     if not can_use_uploads(user_plan):
-        return JSONResponse({"error": "File and image uploads require Plus ($4/mo), Premium, or Dev."}, status_code=403)
+        return JSONResponse({"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}, status_code=403)
     if not is_owner(user) and not burst_allowed(f"u:{user.id}"):
         return burst_response()
     ok, charged = usage_charge(db, user, request_cost(user_plan, caption or ""))
@@ -18725,6 +18970,9 @@ async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthoriza
         }
         if audio:
             payload["audio"] = audio
+        else:
+            payload["voice_unavailable"] = True
+            payload["voice_notice"] = "Voice is unavailable right now, showing text."
         return JSONResponse(payload)
     finally:
         SPEECH_GTAG.reset(gtag_token)

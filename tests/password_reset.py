@@ -57,6 +57,8 @@ def main_check():
         check("the old session still works before reset", me.status_code == 200)
         page = client.get("/reset-password", params={"token": captured["token"]})
         check("the reset page keeps the token on refresh", page.status_code == 200 and captured["token"] in page.text)
+        bad_get = client.get("/reset-password", params={"token": "not-a-real-token"})
+        check("a bad reset link shows expired copy", bad_get.status_code == 200 and "invalid or has expired" in bad_get.text.lower())
         done = client.post("/reset-password", data={"token": captured["token"], "password": "newpass1"})
         check("a valid token updates the password", done.status_code == 200 and "updated" in done.text.lower())
         stale = client.get("/me", headers={"Authorization": "Bearer " + token})
