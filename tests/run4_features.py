@@ -58,8 +58,8 @@ def main_check():
     check("codex hint names the missing public API", "not a public api-key" in next(p["hint"] for p in run4.CODING_PROVIDERS if p["slug"] == "codex").lower())
     check("cursor and copilot are on", all(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("cursor", "copilot")))
     check("cursor is first pick", run4.CODING_PROVIDER_ORDER[0] == "cursor")
-    check("landing shows Dev", "Get Dev" in page and "$7.50 first month" in page)
-    check("landing keeps Plus $4", "$4<span>/mo</span>" in page)
+    check("landing shows Dev", "Get Dev" in page and "$7.50 first 30 days" in page)
+    check("landing keeps Plus $4", "$4<span> for 30 days</span>" in page)
     check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
     check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
     check("disabled providers are not double-labeled", "Disabled until this API is confirmed." not in page)
@@ -159,7 +159,7 @@ def main_check():
         home = client.get("/")
         check("home still renders", home.status_code == 200 and "Daedalus" in home.text and "Dev" in home.text)
         terms = client.get("/terms")
-        check("terms list Dev and first-month prices", terms.status_code == 200 and "$15 per month" in terms.text and "$4.50" in terms.text and "$7.50" in terms.text)
+        check("terms list Dev and first-month prices", terms.status_code == 200 and "$15 for 30 days" in terms.text and "$4.50" in terms.text and "$7.50" in terms.text)
 
         owner = signup(client, "owner@gmail.com", "Owner")
         host = signup(client, "host@gmail.com", "Host")
@@ -245,6 +245,8 @@ def main_check():
         rid = made.json()["id"]
         paused = client.post("/routines/%d/pause" % rid, data={"paused": "1"}, headers=host_headers)
         check("routine can be paused", paused.status_code == 200 and paused.json().get("paused") is True)
+        ran_now = client.post("/routines/%d/run" % rid, headers=host_headers)
+        check("routine run now exists", ran_now.status_code == 200 and ran_now.json().get("id") == rid, str(ran_now.text)[:200])
         deleted = client.post("/routines/%d/delete" % rid, headers=host_headers)
         check("routine can be deleted", deleted.status_code == 200 and deleted.json().get("deleted") is True)
 

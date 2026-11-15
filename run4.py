@@ -1135,6 +1135,15 @@ def create_routine(db, user, title: str, prompt: str, interval_hours: int) -> Di
     return routine_public(row)
 
 
+def run_routine_now(db, user, routine_id: int) -> Optional[Dict[str, Any]]:
+    row = db.query(UserRoutine).filter(UserRoutine.id == routine_id, UserRoutine.user_id == user.id).first()
+    if not row:
+        return None
+    row.next_run_at = datetime.now(timezone.utc)
+    db.commit()
+    return routine_public(row)
+
+
 def update_routine(db, user, routine_id: int, paused: Optional[bool] = None, delete: bool = False) -> Optional[Dict[str, Any]]:
     row = db.query(UserRoutine).filter(UserRoutine.id == routine_id, UserRoutine.user_id == user.id).first()
     if not row:
@@ -1179,8 +1188,13 @@ async def fire_routine(db, row) -> str:
     db.add(Message(conversation_id=conv.id, role="user", content=row.prompt))
     db.commit()
     reply = f"Scheduled run for **{row.title}**.\n\n{row.prompt}"
-    try:
-        if getattr(_MAIN, "API_KEY", "") or getattr(_MAIN, "OPENROUTER_API_KEY", ""):
+    status = "ran"
+    model_ready = bool(getattr(_MAIN, "API_KEY", "") or getattr(_MAIN, "OPENROUTER_API_KEY", ""))
+    if not model_ready:
+        status = "skipped"
+        reply = reply + "\n\n(The scheduled run saved your prompt. The model was skipped; open this chat to continue.)"
+    else:
+        try:
             raw = await asyncio.to_thread(
                 _MAIN.call_llm_with_failover,
                 _MAIN.MODEL_FREE,
@@ -1190,15 +1204,19 @@ async def fire_routine(db, row) -> str:
             )
             if raw and str(raw).strip():
                 reply = str(raw).strip()[:8000]
-    except Exception:
-        reply = reply + "\n\n(The scheduled run saved your prompt. The model was busy; open this chat to continue.)"
+            else:
+                status = "busy"
+                reply = reply + "\n\n(The scheduled run saved your prompt. The model was busy; open this chat to continue.)"
+        except Exception:
+            status = "busy"
+            reply = reply + "\n\n(The scheduled run saved your prompt. The model was busy; open this chat to continue.)"
     db.add(Message(conversation_id=conv.id, role="assistant", content=reply))
     conv.updated_at = datetime.now(timezone.utc)
     row.last_run_at = datetime.now(timezone.utc)
-    row.last_status = "ran"
+    row.last_status = status
     row.next_run_at = datetime.now(timezone.utc) + timedelta(hours=max(1, int(row.interval_hours or 24)))
     db.commit()
-    return "ran"
+    return status
 
 
 def due_routines(db, now: Optional[datetime] = None):

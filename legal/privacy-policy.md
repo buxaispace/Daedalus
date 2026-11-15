@@ -1,7 +1,7 @@
 # Daedalus Privacy Policy
 
 **Effective date:** October 28, 2026
-**Last updated:** October 29, 2026
+**Last updated:** November 15, 2026
 
 This Privacy Policy explains what information Daedalus collects, how we use it, who we share it with, and the choices you have. It applies to the Daedalus website at https://astrovect.online, the Daedalus chat service, the Daedalus Desktop app for Windows, and related features (together, the "Service").
 
