@@ -69,7 +69,7 @@ def main_check():
     check("upload caps are not under the composer", "Uploads travel up to 1 GB each" not in page)
     sidebar_foot = page[page.find('class="sidebar-foot"'):page.find("</aside>")]
     check("sidebar keeps legal links", all(x in sidebar_foot for x in ('href="/terms"', 'href="/privacy"', 'href="/refund"', 'href="/contact"')))
-    check("30-day pass wording", "$4/mo+" in page and "Doesn't auto-renew" in page)
+    check("30-day pass wording", "$4/mo" in page and "$8/mo" in page and "Doesn't auto-renew" in page and "$4/mo+" not in page)
 
     with TestClient(main.app) as client:
         home = client.get("/")
@@ -85,7 +85,7 @@ def main_check():
         icons = man.json().get("icons") or []
         check("manifest has 192 and 512 icons", any("192" in (i.get("sizes") or "") for i in icons) and any("512" in (i.get("sizes") or "") for i in icons))
         sw = client.get("/sw.js")
-        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v6" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
+        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v7" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
         icon192 = client.get("/static/pwa-192.png")
         icon512 = client.get("/static/pwa-512.png")
         check("pwa icons exist", icon192.status_code == 200 and icon192.content[:8] == b"\x89PNG\r\n\x1a\n" and icon512.status_code == 200)
