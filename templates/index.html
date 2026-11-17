@@ -10,6 +10,15 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Daedalus" />
   <meta name="mobile-web-app-capable" content="yes" />
+  <script>
+    (function () {
+      try {
+        if (window.navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches)) {
+          document.documentElement.classList.add("standalone");
+        }
+      } catch (e) {}
+    })();
+  </script>
   <title>Daedalus by AstroVectAI</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="canonical" href="https://astrovect.online/" />
@@ -1239,7 +1248,16 @@
         </label>
         <div id="conv-folders"></div>
         <div id="conv-list"></div>
-        <div class="sidebar-foot"><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
+        <div class="sidebar-foot">
+          <nav class="sidebar-legal" aria-label="Legal">
+            <a href="/terms">Terms</a>
+            <a href="/privacy">Privacy</a>
+            <a href="/refund">Refunds</a>
+            <a href="/contact">Contact</a>
+            <a href="/status">Status</a>
+            <a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a>
+          </nav>
+        </div>
       </aside>
       <div class="main-col">
         <header>
@@ -1247,9 +1265,9 @@
             <button type="button" id="menu-btn" title="Open sidebar" aria-label="Open sidebar">☰</button>
             <div class="brand-header">
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g transform="translate(100,100) rotate(-28)" fill="#ffffff"><path d="M0,-24 C5,-7 7,-5 24,0 C7,5 5,7 0,24 C-5,7 -7,5 -24,0 C-7,-5 -5,-7 0,-24 Z"/><path d="M-55,-12 C-35,-36 25,-42 52,-14 C68,2 60,26 30,35 C50,20 48,2 34,-8 C12,-24 -30,-20 -55,-12 Z"/><path d="M55,12 C35,36 -25,42 -52,14 C-68,-2 -60,-26 -30,-35 C-50,-20 -48,-2 -34,8 C-12,24 30,20 55,12 Z"/><path d="M-82,10 C-75,-42 10,-68 74,-40 C105,-26 108,18 68,46 C90,18 82,-14 52,-26 C-2,-48 -68,-22 -82,10 Z"/><path d="M82,-10 C75,42 -10,68 -74,40 C-105,26 -108,-18 -68,-46 C-90,-18 -82,14 -52,26 C2,48 68,22 82,-10 Z"/><circle cx="58" cy="-22" r="8"/><circle cx="-58" cy="22" r="6.5"/></g></svg>
-              <span>Daedalus</span><span class="badge">web</span>
+              <span class="brand-title">Daedalus</span><span class="badge">web</span>
+              <button type="button" id="plan-badge">free</button>
             </div>
-            <button type="button" id="plan-badge">free</button>
           </div>
           <div class="header-right">
             <span id="status">Ready</span>
@@ -1308,7 +1326,11 @@
               <button type="button" class="icon-btn" id="talk-btn" title="Talk to Daedalus" aria-label="Talk" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
               <input type="file" id="file-input" multiple aria-label="Attach files" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
               <textarea id="message" rows="1" aria-label="Message" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
-              <button type="button" class="btn" id="send-btn">Send ↑</button>
+              <button type="button" class="btn" id="send-btn" aria-label="Send">
+                <span class="send-label">Send</span>
+                <svg class="send-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+                <span class="stop-mark" aria-hidden="true"></span>
+              </button>
             </div>
             <div class="composer-tools" aria-label="Model">
               <div id="model-tabs-wrap">
@@ -1322,8 +1344,7 @@
             </div>
           </div>
           <div class="temp-banner" id="temp-banner">Temporary chat. Memory is not written. This chat is removed when you log out.</div>
-          <p class="composer-caps" id="upload-caps">Uploads travel up to 1 GB each. Processing caps: ZIP 500 KB per source / 8 MB scan, DLL 2 MB, compile 400 KB, images and video 20 MB.</p>
-          <div class="composer-foot">Daedalus can make mistakes. Check important information. <a href="/terms" target="_blank" rel="noopener">Terms</a><a href="/privacy" target="_blank" rel="noopener">Privacy</a><a href="/refund" target="_blank" rel="noopener">Refunds</a><a href="/contact" target="_blank" rel="noopener">Contact</a><a href="/status" target="_blank" rel="noopener">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a></div>
+          <p class="composer-disclaimer">Daedalus is AI and can make mistakes. Check important info.</p>
         </div>
       </div>
     </div>
@@ -4341,17 +4362,22 @@ window.previewHtmlArtifact = function(btn) {
       if (data && data.busy) return "Daedalus is busy right now, please try again in a minute.";
       return "";
     }
+    function setSendButtonMode(isGenerating) {
+      sendBtn.classList.toggle("stop-mode", !!isGenerating);
+      sendBtn.setAttribute("aria-label", isGenerating ? "Stop" : "Send");
+      const label = sendBtn.querySelector(".send-label");
+      if (label) label.textContent = isGenerating ? "Stop" : "Send";
+      else sendBtn.textContent = isGenerating ? "Stop ■" : "Send ↑";
+    }
     function setGeneratingState(isGenerating) {
       if (isGenerating) {
         generatingConvId = currentConvId;
-        sendBtn.textContent = "Stop ■";
-        sendBtn.classList.add("stop-mode");
+        setSendButtonMode(true);
       } else {
         activeAbortCtrl = null;
         generatingConvId = null;
         stopStatusPoll();
-        sendBtn.textContent = "Send ↑";
-        sendBtn.classList.remove("stop-mode");
+        setSendButtonMode(false);
         setStatus("Ready");
       }
       if (typeof syncLiveCall === "function") syncLiveCall();
@@ -5207,9 +5233,10 @@ window.previewHtmlArtifact = function(btn) {
           const vv = window.visualViewport;
           const chat = document.getElementById("chat-screen");
           const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-          document.body.classList.toggle("kb-open", inset > 80);
+          const kb = inset > 80;
+          document.body.classList.toggle("kb-open", kb);
           if (chat && chat.style.display && chat.style.display !== "none") {
-            chat.style.height = vv.height + "px";
+            chat.style.height = kb ? (vv.height + "px") : "";
           }
         };
         window.visualViewport.addEventListener("resize", apply);
@@ -5642,6 +5669,92 @@ window.previewHtmlArtifact = function(btn) {
     @media (max-width: 720px) {
       #sidebar { width: min(292px, 86vw); box-shadow: 18px 0 50px rgba(0,0,0,0.55); }
       .conv-item { min-height: 44px; }
+    }
+    /* iPhone / PWA chat chrome. Last so earlier header padding resets cannot win. */
+    html, body, #chat-screen { height: 100%; height: 100dvh; }
+    #chat-screen, .chat-body, .main-col { min-height: 0; }
+    #chat { flex: 1 1 auto; min-height: 0; }
+    #input-bar { flex-shrink: 0; padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+    body.kb-open #input-bar { padding-bottom: 8px; }
+    .main-col > header {
+      position: sticky; top: 0; z-index: 12; flex-shrink: 0;
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
+      padding-bottom: 10px;
+      padding-left: max(12px, env(safe-area-inset-left, 0px));
+      padding-right: max(12px, env(safe-area-inset-right, 0px));
+      min-height: calc(48px + env(safe-area-inset-top, 0px));
+    }
+    @supports (padding-top: constant(safe-area-inset-top)) {
+      .main-col > header {
+        padding-top: max(12px, constant(safe-area-inset-top));
+        min-height: calc(48px + constant(safe-area-inset-top));
+      }
+      #input-bar { padding-bottom: calc(8px + constant(safe-area-inset-bottom)); }
+    }
+    html.standalone .main-col > header {
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
+    }
+    @media (display-mode: standalone), (display-mode: fullscreen) {
+      html, body, #chat-screen { height: 100dvh; min-height: 100dvh; }
+      .main-col > header {
+        padding-top: max(12px, env(safe-area-inset-top, 0px));
+        padding-left: max(12px, env(safe-area-inset-left, 0px));
+        padding-right: max(12px, env(safe-area-inset-right, 0px));
+        min-height: calc(48px + env(safe-area-inset-top, 0px));
+      }
+      #input-bar {
+        padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+        padding-left: max(12px, env(safe-area-inset-left, 0px));
+        padding-right: max(12px, env(safe-area-inset-right, 0px));
+      }
+    }
+    .brand-header { min-width: 0; flex-wrap: nowrap; gap: 8px; }
+    .brand-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .brand-header .badge, #plan-badge { flex: none; position: relative; }
+    .header-left { min-width: 0; flex: 1; align-items: center; }
+    .composer-disclaimer {
+      text-align: center; font-size: 0.68rem; color: #8a8a93;
+      margin: 6px auto 0; max-width: 760px; line-height: 1.35;
+    }
+    .sidebar-legal { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+    .sidebar-legal a { color: var(--muted); text-decoration: none; }
+    .sidebar-legal a:hover { color: var(--text); }
+    #send-btn { gap: 6px; }
+    #send-btn .send-icon { display: none; }
+    #send-btn .stop-mark { display: none; width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
+    #send-btn.stop-mode .send-icon { display: none; }
+    .composer-main { min-width: 0; }
+    #message { min-width: 0; flex: 1 1 auto; font-size: 16px; }
+    @media (max-width: 720px) {
+      .header-chip, #apps-btn.header-chip, #edit-name-btn.header-chip {
+        width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0;
+      }
+      .composer-tools {
+        flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none; row-gap: 0;
+      }
+      .composer-tools::-webkit-scrollbar { display: none; }
+      #model-tabs-wrap { flex: 0 0 auto; width: auto; max-width: none; }
+      .model-tab-btn, .deep-toggle { flex: 0 0 auto; }
+      .composer-main { gap: 4px; }
+      .composer-main .icon-btn {
+        width: 40px; height: 40px; min-width: 44px; min-height: 44px;
+        padding: 0; margin: 0;
+      }
+      #send-btn .send-label { display: none; }
+      #send-btn .send-icon { display: block; }
+      #send-btn.stop-mode .send-icon { display: none; }
+      #send-btn.stop-mode .stop-mark { display: block; }
+      #send-btn {
+        width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+        padding: 0; border-radius: 50%;
+      }
+      #message { font-size: 16px; min-height: 44px; }
+    }
+    @media (max-width: 480px) {
+      header { flex-wrap: nowrap; }
+      .header-right { order: 0; flex-wrap: nowrap; }
+      #status { flex: 0 1 auto; order: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28vw; }
     }
   </style>
   <script>
