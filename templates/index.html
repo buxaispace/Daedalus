@@ -1281,7 +1281,8 @@
                 <span class="header-chip-label">Change name</span>
               </button>
               <div class="account-wrap">
-                <button type="button" id="account-btn" aria-haspopup="menu" aria-expanded="false">
+                <button type="button" id="account-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">
+                  <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
                   <span id="user-label"></span>
                 </button>
                 <div id="account-menu" class="account-menu" hidden>
@@ -1350,7 +1351,7 @@
     </div>
   </div>
 
-  <div id="artifact-modal">
+  <div id="artifact-modal" class="safe-overlay">
     <div class="artifact-window">
       <div class="artifact-top">
         <span>Daedalus Live Interactive Sandbox</span>
@@ -1364,7 +1365,7 @@
     </div>
   </div>
 
-  <div id="plans-modal">
+  <div id="plans-modal" class="safe-overlay">
     <div class="plans-card">
       <div id="plans-upsell-banner"></div>
       <h2>Upgrade Your Plan</h2>
@@ -1451,7 +1452,7 @@
     </div>
   </div>
 
-  <div id="memory-modal">
+  <div id="memory-modal" class="safe-overlay">
     <div class="sheet-card">
       <h2>Memory</h2>
       <p>Off by default. When on, Daedalus may keep short notes you choose to store. Temporary chats never write memory. You can edit or delete everything here.</p>
@@ -1464,7 +1465,7 @@
       </div>
     </div>
   </div>
-  <div id="settings-modal">
+  <div id="settings-modal" class="safe-overlay">
     <div class="sheet-card" style="max-width:520px">
       <h2>Settings</h2>
       <p>Personal API keys let your own client (for example a private in-game assistant) call Daedalus as you. Keys are issued by AstroVectAI. The full key is shown once. We store only a hash.</p>
@@ -1503,7 +1504,7 @@
       </div>
     </div>
   </div>
-  <div id="invite-modal">
+  <div id="invite-modal" class="safe-overlay">
     <div class="sheet-card">
       <h2>Invite a friend</h2>
       <p>Send this link. When they join, you both get extra Plus time.</p>
@@ -1514,7 +1515,7 @@
       </div>
     </div>
   </div>
-  <div id="routines-modal">
+  <div id="routines-modal" class="safe-overlay">
     <div class="sheet-card" style="max-width:520px">
       <h2>Routines</h2>
       <p>Scheduled prompts, with a cap on your plan. Pause or delete any time.</p>
@@ -1532,7 +1533,7 @@
       </div>
     </div>
   </div>
-  <div id="dev-modal" role="dialog" aria-modal="true" aria-labelledby="dev-title">
+  <div id="dev-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="dev-title">
     <div class="sheet-card dev-sheet">
       <div class="dev-sheet-head">
         <h2 id="dev-title">Coding providers</h2>
@@ -1566,7 +1567,7 @@
       </div>
     </div>
   </div>
-  <div id="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+  <div id="welcome-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
     <div class="welcome-card">
       <div class="ob-dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
       <div class="ob-step" data-step="0">
@@ -2567,7 +2568,21 @@ window.previewHtmlArtifact = function(btn) {
     const obNext2 = document.getElementById("ob-next-2");
     if (obNext1) obNext1.addEventListener("click", () => setOnboardStep(1));
     if (obNext2) obNext2.addEventListener("click", () => setOnboardStep(2));
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; userLabel.textContent = shown; setStatus("Ready"); maybeShowWelcome(); }
+    function setAccountIdentity(name) {
+      const shown = name || "";
+      if (userLabel) userLabel.textContent = shown;
+      const av = document.getElementById("account-avatar");
+      if (av) {
+        const cleaned = shown.replace(/^[^A-Za-z0-9]+/, "");
+        av.textContent = ((cleaned.charAt(0) || shown.charAt(0) || "?").toUpperCase());
+      }
+      const btn = document.getElementById("account-btn");
+      if (btn) {
+        btn.setAttribute("aria-label", shown ? ("Account menu for " + shown) : "Account menu");
+        btn.title = shown || "Account";
+      }
+    }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; setAccountIdentity(shown); setStatus("Ready"); maybeShowWelcome(); }
     const LIVE_STATUS = {"Thinking…": 1, "busy, retrying…": 1, "still working…": 1};
     function visibleLiveStatus(text) {
       const t = (text || "").trim();
@@ -3880,7 +3895,7 @@ window.previewHtmlArtifact = function(btn) {
       const res = await fetch("/update-profile", { method: "POST", headers: authHeaders(), body: form });
       const data = await res.json();
       if (!data.error) {
-        localStorage.setItem("nebula_name", data.display_name); userLabel.textContent = data.display_name;
+        localStorage.setItem("nebula_name", data.display_name); setAccountIdentity(data.display_name);
         refreshEmptyGreeting();
       }
     });
@@ -5235,8 +5250,15 @@ window.previewHtmlArtifact = function(btn) {
           const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
           const kb = inset > 80;
           document.body.classList.toggle("kb-open", kb);
+          document.documentElement.style.setProperty("--kb-offset", kb ? (inset + "px") : "0px");
           if (chat && chat.style.display && chat.style.display !== "none") {
-            chat.style.height = kb ? (vv.height + "px") : "";
+            if (kb) {
+              chat.style.height = vv.height + "px";
+              chat.style.minHeight = vv.height + "px";
+            } else {
+              chat.style.height = "";
+              chat.style.minHeight = "";
+            }
           }
         };
         window.visualViewport.addEventListener("resize", apply);
@@ -5279,7 +5301,7 @@ window.previewHtmlArtifact = function(btn) {
       showAuth();
     })();
   </script>
-  <div id="ld-updates-panel" role="dialog" aria-modal="true" aria-labelledby="ld-upd-title">
+  <div id="ld-updates-panel" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="ld-upd-title">
     <div class="ld-upd-card">
       <div class="ld-upd-head"><div><h2 id="ld-upd-title">New Updates</h2><div class="ld-upd-date" id="ld-upd-date"></div></div>
         <button type="button" class="ld-upd-close" id="ld-upd-close" aria-label="Close">&times;</button></div>
@@ -5318,7 +5340,7 @@ window.previewHtmlArtifact = function(btn) {
       document.getElementById("ld-upd-dismiss").addEventListener("click", function () { bar.style.display = "none"; try { localStorage.setItem("daedalus_updates_bar_hidden", UPDATES_VERSION); } catch (e) {} });
     })();
   </script>
-  <div id="apps-modal" role="dialog" aria-modal="true" aria-label="Connect Apps">
+  <div id="apps-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-label="Connect Apps">
     <div class="apps-card">
       <div class="apps-head">
         <div class="apps-titles">
@@ -5352,7 +5374,7 @@ window.previewHtmlArtifact = function(btn) {
       <p id="apps-empty" class="apps-note" style="display:none">No apps match your search.</p>
       <p class="apps-note">Listed apps were checked with a live tool call. Hidden apps stay off this list until that check succeeds. Tokens are stored encrypted and are never shown again. Daedalus does not ask for an API key.</p>
     </div>
-    <div id="apps-sheet" class="apps-sheet" role="dialog" aria-modal="true">
+    <div id="apps-sheet" class="apps-sheet safe-overlay" role="dialog" aria-modal="true">
       <div class="apps-sheet-card">
         <div class="apps-sheet-head">
           <div class="app-top"><div class="app-logo" id="apps-sheet-logo"></div><div><div class="app-name" id="apps-sheet-title"></div><div class="app-desc" id="apps-sheet-sub"></div></div></div>
@@ -5730,12 +5752,14 @@ window.previewHtmlArtifact = function(btn) {
         width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0;
       }
       .composer-tools {
-        flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
-        scrollbar-width: none; row-gap: 0;
+        flex-wrap: wrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none; row-gap: 8px; column-gap: 6px;
+        scroll-snap-type: x proximity; scroll-padding-inline: 8px 20px;
+        padding: 2px 16px 2px 4px;
       }
       .composer-tools::-webkit-scrollbar { display: none; }
-      #model-tabs-wrap { flex: 0 0 auto; width: auto; max-width: none; }
-      .model-tab-btn, .deep-toggle { flex: 0 0 auto; }
+      #model-tabs-wrap { flex: 0 1 auto; width: auto; max-width: 100%; flex-wrap: wrap; gap: 4px; }
+      .model-tab-btn, .deep-toggle { flex: 0 0 auto; scroll-snap-align: start; }
       .composer-main { gap: 4px; }
       .composer-main .icon-btn {
         width: 40px; height: 40px; min-width: 44px; min-height: 44px;
@@ -5750,11 +5774,106 @@ window.previewHtmlArtifact = function(btn) {
         padding: 0; border-radius: 50%;
       }
       #message { font-size: 16px; min-height: 44px; }
+      .brand-title { overflow: visible; text-overflow: clip; flex: none; }
+      #account-btn {
+        max-width: none; width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+        padding: 0; justify-content: center; gap: 0; border-radius: 50%;
+      }
+      #account-btn::after { display: none; }
+      #user-label {
+        position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+        overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+      }
+      .account-avatar { display: inline-flex; }
     }
     @media (max-width: 480px) {
       header { flex-wrap: nowrap; }
-      .header-right { order: 0; flex-wrap: nowrap; }
-      #status { flex: 0 1 auto; order: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28vw; }
+      .header-right { order: 0; flex-wrap: nowrap; flex: 0 0 auto; }
+      #status { flex: 0 1 auto; order: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22vw; }
+    }
+    .account-avatar {
+      display: none; width: 32px; height: 32px; border-radius: 50%;
+      align-items: center; justify-content: center; flex: none;
+      background: #1a1a1f; color: #f4f4f6; border: 1px solid rgba(255,255,255,0.16);
+      font-size: 0.72rem; font-weight: 650; letter-spacing: 0;
+    }
+    html, body, #chat-screen {
+      background: var(--bg);
+      height: 100%;
+      height: 100dvh;
+      height: -webkit-fill-available;
+      min-height: 100%;
+      min-height: 100dvh;
+      min-height: -webkit-fill-available;
+    }
+    #sidebar {
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    @supports (padding: constant(safe-area-inset-top)) {
+      #sidebar {
+        padding-top: constant(safe-area-inset-top);
+        padding-bottom: constant(safe-area-inset-bottom);
+      }
+    }
+    @media (max-width: 720px) {
+      #sidebar {
+        top: 0; bottom: 0; height: auto;
+        min-height: 100%;
+        min-height: 100dvh;
+        min-height: -webkit-fill-available;
+      }
+    }
+    .safe-overlay {
+      padding-top: max(12px, env(safe-area-inset-top, 0px));
+      padding-left: max(12px, env(safe-area-inset-left, 0px));
+      padding-right: max(12px, env(safe-area-inset-right, 0px));
+      padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+      box-sizing: border-box;
+      min-height: 100%;
+      min-height: 100dvh;
+      min-height: -webkit-fill-available;
+    }
+    @supports (padding: constant(safe-area-inset-top)) {
+      .safe-overlay {
+        padding-top: max(12px, constant(safe-area-inset-top));
+        padding-left: max(12px, constant(safe-area-inset-left));
+        padding-right: max(12px, constant(safe-area-inset-right));
+        padding-bottom: max(12px, constant(safe-area-inset-bottom));
+      }
+    }
+    #apps-modal.safe-overlay, #apps-sheet.safe-overlay, #artifact-modal.safe-overlay {
+      inset: 0;
+      height: 100%;
+      height: 100dvh;
+      height: -webkit-fill-available;
+    }
+    @media (max-width: 640px) {
+      #apps-modal.safe-overlay { padding: max(12px, env(safe-area-inset-top, 0px)) 0 max(12px, env(safe-area-inset-bottom, 0px)); }
+      .apps-card { height: 100%; max-height: none; border-radius: 0; }
+    }
+    html.standalone .ld-updates-bar {
+      padding-top: max(8px, env(safe-area-inset-top, 0px));
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
+    }
+    html.standalone #landing { padding-top: 0; }
+    html.standalone .ld-nav { padding-top: env(safe-area-inset-top, 0px); }
+    html.standalone .ld-updates-bar:not([style*="display: none"]) + .ld-nav { padding-top: 0; }
+    @media (display-mode: standalone), (display-mode: fullscreen) {
+      html, body, #chat-screen, #sidebar {
+        background: var(--bg);
+        min-height: 100dvh;
+        min-height: -webkit-fill-available;
+      }
+      .ld-updates-bar {
+        padding-top: max(8px, env(safe-area-inset-top, 0px));
+        padding-left: max(16px, env(safe-area-inset-left, 0px));
+        padding-right: max(16px, env(safe-area-inset-right, 0px));
+      }
+      #landing { padding-top: 0; }
+      .ld-nav { padding-top: env(safe-area-inset-top, 0px); }
+      .ld-updates-bar:not([style*="display: none"]) + .ld-nav { padding-top: 0; }
     }
   </style>
   <script>
