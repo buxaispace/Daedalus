@@ -13082,7 +13082,7 @@ def _legal_refund() -> str:
     return f"""
 <p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
 <h2>Cash App passes</h2>
-<p>Plus ($4/mo+), Premium ($4/mo+), and Dev ($4/mo+) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
+<p>Plus ($4), Premium ($8, or $4.50 the first month), and Dev ($15, or $7.50 the first month) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
 <h2>Moving from Plus to Premium</h2>
 <p>If you already have Plus, you can move to Premium by paying the $4 difference. Premium then lasts until the same end date. There is nothing to refund on the Plus portion.</p>
 <h2>How to cancel or ask a billing question</h2>

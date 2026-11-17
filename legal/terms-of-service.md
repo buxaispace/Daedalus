@@ -76,9 +76,9 @@ Daedalus offers these plans:
 | Plan | Price |
 |---|---|
 | Free | $0 |
-| Plus | $4/mo+ |
-| Premium | $4/mo+ |
-| Dev | $4/mo+ |
+| Plus | $4 for 30 days |
+| Premium | $8 for 30 days ($4.50 the first 30 days) |
+| Dev | $15 for 30 days ($7.50 the first 30 days) |
 
 - First-period Premium and Dev prices are limited to one per account and one per Cash App handle.
 - Plan features and usage limits are described on the Service and may change. If we raise the price of a paid plan, we will tell you before the new price applies to you.

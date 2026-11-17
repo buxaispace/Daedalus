@@ -1147,22 +1147,22 @@
       <div class="ld-wrap">
         <div class="ld-kicker">Pricing</div>
         <h2>Free, Plus, Premium, Dev</h2>
-        <p class="ld-sub">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.</p>
+        <p class="ld-sub">Plus $4/mo. Premium $8/mo ($4.50 your first month). Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew.</p>
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
-          <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
+          <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4/mo<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 keeps a checklist and a review pass on top of 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and bounded preview repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li><li>No auto-renew</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
-          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
+          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8/mo<span class="ld-intro">$4.50 your first month</span><span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>Unlimited messages</li><li>Daedalus 1.2, plus 1.0 and 1.1</li><li>1.2 checks the draft, verifies math, and repairs what fails</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li><li>No auto-renew</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
-          <div class="ld-plan"><h3>Dev</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
+          <div class="ld-plan"><h3>Dev</h3><div class="ld-price">$15/mo<span class="ld-intro">$7.50 your first month</span><span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>Everything in Premium</li><li>Coding providers: Cursor Cloud Agents and GitHub Copilot</li><li>Connect your own API keys (stored encrypted)</li><li>Launches open a pull request on your repo, never a merge</li><li>Every coding action sits behind a confirm card</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Dev</button></div>
         </div>
-        <p class="ld-note">Paid plans are $4/mo+ through Cash App from inside the app. One-time monthly payment. Doesn't auto-renew. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus $4/mo, Premium $8/mo ($4.50 your first month), Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. First-month Premium and Dev prices are once per account and once per Cash App handle. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -1174,7 +1174,7 @@
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus, Premium, and Dev. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser. Compiles currently use the Python sandbox and gcc on this host; DLL/.zip Windows builds need the upcoming Actions builder and are not promised on the web app.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
-          <details><summary>How do I pay and how long does a plan last?</summary><p>Paid plans are $4/mo+. Pay $4+ via Cash App from Plans in the app, and include your Daedalus account email in the note. The owner activates your plan manually, usually within a day. One-time monthly payment. Doesn't auto-renew.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app. Pay via Cash App from Plans, and include your Daedalus account email in the note. The owner activates your plan manually, usually within a day. Plus is $4/mo. Premium’s first month is $4.50, then $8/mo. Dev’s first month is $7.50, then $15/mo. Those first-period prices are once per account and once per Cash App handle. One-time monthly payment. Doesn't auto-renew.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>Computer use requires the upcoming Daedalus desktop app. It is not included with Free, Plus, Premium, or Dev, and is not offered from this site.</p></details>
           <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Full reference, limits, errors, and examples in many languages: <a href="/api-docs">API documentation</a>. Example:</p>
@@ -1375,7 +1375,7 @@
     <div class="plans-card">
       <div id="plans-upsell-banner"></div>
       <h2>Upgrade Your Plan</h2>
-      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.</p>
+      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">Plus $4/mo. Premium $8/mo ($4.50 your first month). Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew.</p>
       <div class="plans-grid">
         <div class="plan-box">
           <div>
@@ -1395,7 +1395,7 @@
         <div class="plan-box">
           <div>
             <h3>Plus</h3>
-            <div class="price">$4/mo+</div>
+            <div class="price">$4/mo</div>
             <p class="intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• {{ plus_weekly_limit }} messages per week</li>
@@ -1410,8 +1410,8 @@
         <div class="plan-box">
           <div>
             <h3>Premium</h3>
-            <div class="price" id="premium-price-label">$4/mo+</div>
-            <p class="intro-note" id="premium-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
+            <div class="price" id="premium-price-label">$8/mo</div>
+            <p class="intro-note" id="premium-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">$4.50 your first month. One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• Unlimited messages</li>
               <li>• Daedalus 1.2 (checks the draft, verifies math, repairs failures)</li>
@@ -1425,8 +1425,8 @@
         <div class="plan-box" id="dev-plan-box">
           <div>
             <h3>Dev</h3>
-            <div class="price" id="dev-price-label">$4/mo+</div>
-            <p class="intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
+            <div class="price" id="dev-price-label">$15/mo</div>
+            <p class="intro-note" id="dev-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">$7.50 your first month. One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• Everything in Premium</li>
               <li>• Coding providers (Cursor Cloud Agents, GitHub Copilot)</li>
@@ -1437,7 +1437,7 @@
           <button type="button" id="btn-dev">Pay with Cash App</button>
         </div>
       </div>
-      <p class="plans-legal" id="plans-legal">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew. By paying you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
+      <p class="plans-legal" id="plans-legal">Plus $4/mo. Premium $8/mo ($4.50 your first month). Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew. By paying you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
       <div id="plans-invite" style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08)">
         <h3 style="font-size:0.95rem">Invite a friend</h3>
         <p style="font-size:0.82rem;color:#9a9aa4;margin:6px 0 10px;line-height:1.5">Share your link. When they create an account, you both get {{ referral_plus_days | default(7) }} extra days of Plus.</p>
@@ -1590,7 +1590,7 @@
       </div>
       <div class="ob-step" data-step="1" hidden>
         <h2>Four plans</h2>
-        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4/mo+ and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $4/mo+, with no message cap, and includes Daedalus 1.2. <strong>Dev</strong> is $4/mo+ and adds coding providers. One-time monthly payment. Doesn't auto-renew. Upgrades are Cash App only, from Plans.</p>
+        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4/mo and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8/mo ($4.50 your first month), with no message cap, and includes Daedalus 1.2. <strong>Dev</strong> is $15/mo ($7.50 your first month) and adds coding providers. One-time monthly payment. Doesn't auto-renew. Upgrades are Cash App only, from Plans.</p>
         <button type="button" class="ob-next" id="ob-next-2">Next</button>
       </div>
       <div class="ob-step" data-step="2" hidden>
@@ -2700,12 +2700,17 @@ window.previewHtmlArtifact = function(btn) {
 
       const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
       const rank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[userPlan] || 0;
-      if (premiumPriceLabel) premiumPriceLabel.textContent = "$4/mo+";
-      if (premiumIntroNote) {
-        premiumIntroNote.style.display = "";
-        premiumIntroNote.textContent = "One-time monthly payment. Doesn't auto-renew.";
+      if (userPlan === "plus") {
+        if (premiumPriceLabel) premiumPriceLabel.innerHTML = '+$4 upgrade <span class="price-sub">Pay just the $4 difference for your current month</span>';
+        if (premiumIntroNote) premiumIntroNote.style.display = "none";
+      } else {
+        if (premiumPriceLabel) premiumPriceLabel.textContent = "$8/mo";
+        if (premiumIntroNote) {
+          premiumIntroNote.style.display = "";
+          premiumIntroNote.textContent = "$4.50 your first month. One-time monthly payment. Doesn't auto-renew.";
+        }
       }
-      if (devPriceLabel) devPriceLabel.textContent = "$4/mo+";
+      if (devPriceLabel) devPriceLabel.textContent = "$15/mo";
       function setTierButton(btn, planName, upgradeText) {
         if (!btn) return;
         const planRank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[planName] || 0;
@@ -2769,12 +2774,12 @@ window.previewHtmlArtifact = function(btn) {
       const allowed = modelsForPlan(userPlan);
       if (!allowed.includes(slug)) {
         const upsell = {
-          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus, Premium, or Dev ($4/mo+).",
-          "daedalus-1.2": "Daedalus 1.2 is included with Premium and Dev ($4/mo+).",
+          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).",
+          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8/mo) and Dev ($15/mo).",
           "daedalus-sol": "This model is not on the public plans.",
           "daedalus-astra": "This model is not on the public plans."
         };
-        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus, Premium, or Dev ($4/mo+).");
+        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       selectedModel = slug;
@@ -2825,7 +2830,7 @@ window.previewHtmlArtifact = function(btn) {
       return userPlan === "plus" || userPlan === "premium" || userPlan === "dev" || userPlan === "pilot" || userPlan === "commander";
     }
     function liveCallUpsell() {
-      openPlansWithUpsell("Screen share and talk are included with Plus, Premium, or Dev ($4/mo+). Daedalus can see your screen and answer out loud.");
+      openPlansWithUpsell("Screen share and talk are included with Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo). Daedalus can see your screen and answer out loud.");
     }
     let speechPlayer = null, liveShareStream = null, liveRecorder = null, liveRecChunks = [], liveRecMime = "video/webm";
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
@@ -3542,7 +3547,7 @@ window.previewHtmlArtifact = function(btn) {
         card.innerHTML = '<div class="starter-card-head">' + c.svg + '<span>' + escapeHtml(c.title) + '</span></div><p>' + escapeHtml(c.desc) + '</p>';
         card.addEventListener("click", () => {
           if (c.action === "upload") {
-            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
+            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
             else fileInput.click();
           } else {
             msgInput.value = c.prompt;
@@ -3985,7 +3990,7 @@ window.previewHtmlArtifact = function(btn) {
     let stripeEnabled = false;
     function applyStripeUI() {
       const sub = document.getElementById("plans-sub");
-      if (sub) sub.textContent = "Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.";
+      if (sub) sub.textContent = "Plus $4/mo. Premium $8/mo ($4.50 your first month). Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew.";
     }
     (function handleStripeReturn() {
       const q = new URLSearchParams(location.search), st = q.get("stripe");
@@ -4262,7 +4267,7 @@ window.previewHtmlArtifact = function(btn) {
     function attachSelectedFiles(fileList) {
       if (!fileList || !fileList.length) return;
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       const next = selectedFiles.slice();
@@ -4625,7 +4630,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     async function sendUploadedFile(caption) {
       if (!canUploads) {
-        openPlansWithUpsell("File and image uploads require Plus, Premium, or Dev ($4/mo+).");
+        openPlansWithUpsell("File and image uploads require Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         clearPreview(); return;
       }
       if (!currentConvId) await createConversation();
@@ -5036,7 +5041,7 @@ window.previewHtmlArtifact = function(btn) {
 
     camBtn.addEventListener("click", () => {
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       fileInput.click();
