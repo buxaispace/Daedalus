@@ -58,8 +58,8 @@ def main_check():
     check("codex hint names the missing public API", "not a public api-key" in next(p["hint"] for p in run4.CODING_PROVIDERS if p["slug"] == "codex").lower())
     check("cursor and copilot are on", all(p["enabled"] for p in run4.CODING_PROVIDERS if p["slug"] in ("cursor", "copilot")))
     check("cursor is first pick", run4.CODING_PROVIDER_ORDER[0] == "cursor")
-    check("landing shows Dev", "Get Dev" in page and "$7.50 first 30 days" in page)
-    check("landing keeps Plus $4", "$4<span> for 30 days</span>" in page)
+    check("landing shows Dev", "Get Dev" in page and "$4/mo+" in page)
+    check("landing keeps Plus $4", "$4/mo+" in page)
     check("plans modal has Dev box", 'id="dev-plan-box"' in page and 'id="btn-dev"' in page)
     check("coding providers UI", 'id="dev-modal"' in page and "Coding providers" in page)
     check("disabled providers are not double-labeled", "Disabled until this API is confirmed." not in page)
@@ -73,7 +73,7 @@ def main_check():
     check("routines UI", 'id="routines-modal"' in page and 'id="routine-add"' in page)
     check("live agent steps UI", 'id="agent-steps"' in page and "renderAgentSteps" in page)
     check("self-improve admin", "/admin/improve" in src)
-    check("first-month uniqueness copy", "once per account and once per Cash App handle" in page)
+    check("cash app pay copy", "Pay with Cash App" in page and "Doesn't auto-renew" in page)
     check("self-check is recorded", "Self-check passed" in src or "self_check" in src)
     add_src = page[page.find("function addMessage"):page.find("function showTyping")]
     check("chat does not render route or provider chips", "trace-pill" not in page and "trace-hud" not in page and "traceItems.map" not in add_src)
@@ -159,7 +159,7 @@ def main_check():
         home = client.get("/")
         check("home still renders", home.status_code == 200 and "Daedalus" in home.text and "Dev" in home.text)
         terms = client.get("/terms")
-        check("terms list Dev and first-month prices", terms.status_code == 200 and "$15 for 30 days" in terms.text and "$4.50" in terms.text and "$7.50" in terms.text)
+        check("terms list Dev and paid-tier prices", terms.status_code == 200 and "Dev" in terms.text and "$4/mo+" in terms.text)
 
         owner = signup(client, "owner@gmail.com", "Owner")
         host = signup(client, "host@gmail.com", "Host")

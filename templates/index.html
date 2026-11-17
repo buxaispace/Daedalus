@@ -467,10 +467,16 @@
     .plan-box ul { list-style: none; font-size: 0.81rem; color: var(--muted); line-height: 1.7; margin-bottom: 16px; }
     .plan-box button { width: 100%; padding: 11px; border-radius: 999px; border: none; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--accent-text); }
     .plan-box button:disabled { background: #27272a; color: var(--muted); cursor: not-allowed; }
-    #cashapp-checkout-box {
-      display: none; margin-top: 18px; padding: 20px; border-radius: 18px;
-      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.18); text-align: center;
+    #cashapp-pay-modal {
+      display: none; position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,0.78);
+      align-items: center; justify-content: center; padding: 18px;
     }
+    #cashapp-pay-modal.open { display: flex; }
+    #cashapp-checkout-box, .cashapp-pay-card {
+      margin: 0; padding: 22px; border-radius: 18px; max-width: 420px; width: 100%;
+      background: #111116; border: 1px solid rgba(255,255,255,0.16); text-align: left;
+    }
+    #cashapp-coming-soon { display: none; font-size: 0.88rem; color: #c9c9d3; margin: 12px 0 0; }
     .code-pill {
       display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 1px dashed rgba(255,255,255,0.28);
       color: #fff; font-family: monospace; font-size: 1.02rem; font-weight: 700; padding: 8px 16px; border-radius: 10px; margin: 10px 0; cursor: pointer;
@@ -1141,22 +1147,22 @@
       <div class="ld-wrap">
         <div class="ld-kicker">Pricing</div>
         <h2>Free, Plus, Premium, Dev</h2>
-        <p class="ld-sub">Pay in Cash App for 30 days at a time. First-month prices are once per account and once per Cash App handle.</p>
+        <p class="ld-sub">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.</p>
         <div class="ld-pricing">
           <div class="ld-plan"><h3>Free</h3><div class="ld-price">$0</div>
             <ul><li>{{ free_daily_limit }} messages per day</li><li>Daedalus 1.0</li><li>Live web search (up to 3 sources per answer)</li><li>Live crypto, weather and news data</li><li>Live previews and in-browser Python</li><li>No file or image uploads</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Start free</button></div>
-          <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4<span> for 30 days</span></div>
+          <div class="ld-plan featured"><h3>Plus</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>{{ plus_weekly_limit }} messages per week</li><li>Daedalus 1.0 and 1.1, and Daedalus Vision</li><li>1.1 keeps a checklist and a review pass on top of 1.0</li><li>Verified math sandbox</li><li>Server-run Python tests and bounded preview repair</li><li>Image, code and .zip uploads</li><li>Up to 6 web sources per answer</li><li>No auto-renew</li></ul>
             <button type="button" class="ld-btn solid" data-auth="register">Get Plus</button></div>
-          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$8<span> for 30 days</span><span class="ld-intro">$4.50 first 30 days</span></div>
+          <div class="ld-plan"><h3>Premium</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>Unlimited messages</li><li>Daedalus 1.2, plus 1.0 and 1.1</li><li>1.2 checks the draft, verifies math, and repairs what fails</li><li>Everything in Plus</li><li>Longest conversation memory</li><li>Up to 8 web sources per answer</li><li>No auto-renew</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Premium</button></div>
-          <div class="ld-plan"><h3>Dev</h3><div class="ld-price">$15<span> for 30 days</span><span class="ld-intro">$7.50 first 30 days</span></div>
+          <div class="ld-plan"><h3>Dev</h3><div class="ld-price">$4/mo+<span class="ld-intro">One-time monthly payment. Doesn't auto-renew.</span></div>
             <ul><li>Everything in Premium</li><li>Coding providers: Cursor Cloud Agents and GitHub Copilot</li><li>Connect your own API keys (stored encrypted)</li><li>Launches open a pull request on your repo, never a merge</li><li>Every coding action sits behind a confirm card</li></ul>
             <button type="button" class="ld-btn" data-auth="register">Get Dev</button></div>
         </div>
-        <p class="ld-note">Plans last 30 days and are paid through Cash App from inside the app. Plus members can move up to Premium for the $4 difference on their current month. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. First-month Premium and Dev prices are once per account and once per Cash App handle. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
+        <p class="ld-note">Paid plans are $4/mo+ through Cash App from inside the app. One-time monthly payment. Doesn't auto-renew. Free messages reset daily at midnight ET and the Plus pool resets Mondays at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. See the <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.</p>
       </div>
     </section>
 
@@ -1168,7 +1174,7 @@
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus, Premium, and Dev. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser. Compiles currently use the Python sandbox and gcc on this host; DLL/.zip Windows builds need the upcoming Actions builder and are not promised on the web app.</p></details>
           <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
-          <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app and send the shown amount on Cash App with your payment code in the note. Each payment is a 30-day pass with no auto-renew. Plus is $4 for 30 days. Premium’s first 30 days are $4.50, then $8. Dev’s first 30 days are $7.50, then $15. Those first-period prices are once per account and once per Cash App handle.</p></details>
+          <details><summary>How do I pay and how long does a plan last?</summary><p>Paid plans are $4/mo+. Pay $4+ via Cash App from Plans in the app, and include your Daedalus account email in the note. The owner activates your plan manually, usually within a day. One-time monthly payment. Doesn't auto-renew.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>Computer use requires the upcoming Daedalus desktop app. It is not included with Free, Plus, Premium, or Dev, and is not offered from this site.</p></details>
           <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Full reference, limits, errors, and examples in many languages: <a href="/api-docs">API documentation</a>. Example:</p>
@@ -1369,7 +1375,7 @@
     <div class="plans-card">
       <div id="plans-upsell-banner"></div>
       <h2>Upgrade Your Plan</h2>
-      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">30-day access. Send the amount on Cash App with the code in the note.</p>
+      <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.</p>
       <div class="plans-grid">
         <div class="plan-box">
           <div>
@@ -1389,7 +1395,8 @@
         <div class="plan-box">
           <div>
             <h3>Plus</h3>
-            <div class="price">$4 for 30 days</div>
+            <div class="price">$4/mo+</div>
+            <p class="intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• {{ plus_weekly_limit }} messages per week</li>
               <li>• Daedalus 1.0 and Daedalus 1.1 reasoning</li>
@@ -1398,13 +1405,13 @@
               <li>• No auto-renew</li>
             </ul>
           </div>
-          <button type="button" id="btn-plus">Upgrade to Plus</button>
+          <button type="button" id="btn-plus">Pay with Cash App</button>
         </div>
         <div class="plan-box">
           <div>
             <h3>Premium</h3>
-            <div class="price" id="premium-price-label">$8 for 30 days</div>
-            <p class="intro-note" id="premium-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">$4.50 first 30 days, once per account and Cash App handle. No auto-renew.</p>
+            <div class="price" id="premium-price-label">$4/mo+</div>
+            <p class="intro-note" id="premium-intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• Unlimited messages</li>
               <li>• Daedalus 1.2 (checks the draft, verifies math, repairs failures)</li>
@@ -1413,12 +1420,13 @@
               <li>• Run Python & preview websites live in chat</li>
             </ul>
           </div>
-          <button type="button" id="btn-premium">Upgrade to Premium</button>
+          <button type="button" id="btn-premium">Pay with Cash App</button>
         </div>
         <div class="plan-box" id="dev-plan-box">
           <div>
             <h3>Dev</h3>
-            <div class="price" id="dev-price-label">$15 for 30 days</div>
+            <div class="price" id="dev-price-label">$4/mo+</div>
+            <p class="intro-note" style="font-size:0.78rem;color:#9a9aa4;margin:4px 0 0">One-time monthly payment. Doesn't auto-renew.</p>
             <ul>
               <li>• Everything in Premium</li>
               <li>• Coding providers (Cursor Cloud Agents, GitHub Copilot)</li>
@@ -1426,29 +1434,34 @@
               <li>• Pull requests only — never merges</li>
             </ul>
           </div>
-          <button type="button" id="btn-dev">Upgrade to Dev</button>
+          <button type="button" id="btn-dev">Pay with Cash App</button>
         </div>
       </div>
-      <div id="cashapp-checkout-box">
-        <h3 id="cashapp-title" style="color:var(--cashapp);">Send $4 on Cash App</h3>
-        <p style="font-size:0.83rem;color:#d4d4d8;margin-top:6px;line-height:1.5;">
-          Send the exact amount on Cash App to <strong id="cashapp-tag-label">$Cashtag</strong>. On a phone, the Cash App button opens Cash App with the amount and this code. On a computer, send it from the Cash App app on your phone. The code must be in the <strong>"For"</strong> note or the payment will not match your account.
-        </p>
-        <div class="code-pill" id="cashapp-code-pill" title="Click to copy code"></div>
-        <div class="cashapp-actions">
-          <a href="#" target="_blank" rel="noopener noreferrer" class="btn-cashapp" id="cashapp-pay-link">Open Cash App & Pay ↗</a>
-          <button type="button" class="btn-verify-now" id="cashapp-verify-btn">I Sent It — Verify Now</button>
-        </div>
-        <p id="cashapp-next" style="font-size:0.8rem;color:#d4d4d8;margin-top:10px;line-height:1.45;">When Cash App's receipt matches this code, the plan you chose unlocks and your message pool updates. This page refreshes on its own. If nothing changes after a few minutes, email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> with the code.</p>
-        <div id="cashapp-status-msg" style="margin-top:8px;font-size:0.8rem;color:var(--amber);">Waiting for you to send the Cash App payment. We will check for the receipt automatically.</div>
-      </div>
-      <p class="plans-legal" id="plans-legal">A 30-day pass, no auto-renew. By paying you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
+      <p class="plans-legal" id="plans-legal">Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew. By paying you agree to the <a href="/terms" target="_blank" rel="noopener">Terms</a> and <a href="/refund" target="_blank" rel="noopener">Refund Policy</a>. See also our <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/contact" target="_blank" rel="noopener">Contact</a>.</p>
       <div id="plans-invite" style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08)">
         <h3 style="font-size:0.95rem">Invite a friend</h3>
         <p style="font-size:0.82rem;color:#9a9aa4;margin:6px 0 10px;line-height:1.5">Share your link. When they create an account, you both get {{ referral_plus_days | default(7) }} extra days of Plus.</p>
         <div id="invite-code" style="font-size:0.82rem">Sign in to get your link.</div>
       </div>
       <button type="button" class="plans-close" id="plans-close">Close</button>
+    </div>
+  </div>
+
+  <div id="cashapp-pay-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="cashapp-title">
+    <div class="cashapp-pay-card" id="cashapp-checkout-box">
+      <h3 id="cashapp-title" style="margin:0;font-size:1.1rem;">Pay with Cash App</h3>
+      <p id="cashapp-next" style="font-size:0.86rem;color:#d4d4d8;margin-top:10px;line-height:1.5;">
+        Pay $4+ via Cash App. Include your Daedalus account email in the note. The owner activates your plan manually (usually within a day). One-time monthly payment. Doesn't auto-renew.
+      </p>
+      <p id="cashapp-send-to" style="font-size:0.82rem;color:#9a9aa4;margin:10px 0 0;line-height:1.45;">Send to <strong id="cashapp-tag-label"></strong></p>
+      <div class="cashapp-actions" style="justify-content:flex-start;margin-top:14px">
+        <a href="#" target="_blank" rel="noopener noreferrer" class="btn-cashapp" id="cashapp-pay-link">Pay $4+ on Cash App ↗</a>
+      </div>
+      <p id="cashapp-coming-soon">Cash App link coming soon</p>
+      <div id="cashapp-code-pill" hidden></div>
+      <button type="button" class="btn-verify-now" id="cashapp-verify-btn" hidden>I Sent It — Verify Now</button>
+      <div id="cashapp-status-msg" hidden></div>
+      <button type="button" class="plans-close" id="cashapp-pay-close" style="margin-top:14px">Close</button>
     </div>
   </div>
 
@@ -1577,7 +1590,7 @@
       </div>
       <div class="ob-step" data-step="1" hidden>
         <h2>Four plans</h2>
-        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4 for 30 days and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $8 for 30 days ($4.50 the first month), with no message cap, and includes Daedalus 1.2. <strong>Dev</strong> is $15 ($7.50 the first month) and adds coding providers. Upgrades are Cash App only, from Plans.</p>
+        <p><strong>Free</strong> is {{ free_daily_limit }} messages a day on Daedalus 1.0. <strong>Plus</strong> is $4/mo+ and a weekly pool of {{ plus_weekly_limit }} messages on 1.0 and 1.1. <strong>Premium</strong> is $4/mo+, with no message cap, and includes Daedalus 1.2. <strong>Dev</strong> is $4/mo+ and adds coding providers. One-time monthly payment. Doesn't auto-renew. Upgrades are Cash App only, from Plans.</p>
         <button type="button" class="ob-next" id="ob-next-2">Next</button>
       </div>
       <div class="ob-step" data-step="2" hidden>
@@ -2433,7 +2446,7 @@ window.previewHtmlArtifact = function(btn) {
       function maybeReload() {
         const box = document.getElementById("message");
         const typing = box && box.value.trim().length > 0;
-        const previewOpen = !!document.querySelector("#artifact-modal.open, #apps-modal.open, #plans-modal.open");
+        const previewOpen = !!document.querySelector("#artifact-modal.open, #apps-modal.open, #plans-modal.open, #cashapp-pay-modal.open");
         if (stale && inflight === 0 && !typing && !previewOpen && document.hidden) location.reload();
       }
       ["keydown", "pointerdown", "input"].forEach(function(ev) { window.addEventListener(ev, function() { lastInput = Date.now(); }, true); });
@@ -2526,6 +2539,7 @@ window.previewHtmlArtifact = function(btn) {
       return Math.max(n ? 1 : 0, Math.round(n / 1024)) + " KB";
     }
     const TURNSTILE_SITE_KEY = {{ turnstile_site_key|default('', true)|tojson }};
+    window.DAEDALUS_CASHAPP_TAG = {{ cashapp_tag|default('', true)|tojson }};
     let turnstileWidget = null;
     function showError(msg) { authNote.style.display = "none"; authError.textContent = msg; authError.style.display = "block"; }
     function showNote(msg) { authError.style.display = "none"; authNote.textContent = msg; authNote.style.display = "block"; }
@@ -2633,7 +2647,7 @@ window.previewHtmlArtifact = function(btn) {
       const p = document.createElement("p"); p.textContent = data.error;
       card.appendChild(t); card.appendChild(p);
       if (data.limit_reached) {
-        const b = document.createElement("button"); b.type = "button"; b.className = "limit-upgrade"; b.textContent = (data.usage && data.usage.plan === "plus") ? "Upgrade to Premium" : "See plans";
+        const b = document.createElement("button"); b.type = "button"; b.className = "limit-upgrade"; b.textContent = (data.usage && data.usage.plan === "plus") ? "Pay with Cash App" : "See plans";
         b.addEventListener("click", () => openPlansWithUpsell(data.error));
         card.appendChild(b);
       }
@@ -2686,14 +2700,12 @@ window.previewHtmlArtifact = function(btn) {
 
       const daysSuffix = daysLeft ? " · " + daysLeft + "d left" : "";
       const rank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[userPlan] || 0;
-      if (userPlan === "plus") {
-        premiumPriceLabel.innerHTML = '+$4 upgrade <span class="price-sub">Pay just the $4 difference for your current month</span>';
-        if (premiumIntroNote) premiumIntroNote.style.display = "none";
-      } else {
-        premiumPriceLabel.innerHTML = "$8 for 30 days";
-        if (premiumIntroNote) premiumIntroNote.style.display = "";
+      if (premiumPriceLabel) premiumPriceLabel.textContent = "$4/mo+";
+      if (premiumIntroNote) {
+        premiumIntroNote.style.display = "";
+        premiumIntroNote.textContent = "One-time monthly payment. Doesn't auto-renew.";
       }
-      if (devPriceLabel) devPriceLabel.innerHTML = '$15 for 30 days <span class="price-sub">$7.50 first 30 days</span>';
+      if (devPriceLabel) devPriceLabel.textContent = "$4/mo+";
       function setTierButton(btn, planName, upgradeText) {
         if (!btn) return;
         const planRank = { free: 0, plus: 1, premium: 2, dev: 3, pilot: 4, commander: 5 }[planName] || 0;
@@ -2710,9 +2722,9 @@ window.previewHtmlArtifact = function(btn) {
       } else {
         btnFree.disabled = true; btnFree.textContent = "Included";
       }
-      setTierButton(btnPlus, "plus", "Upgrade to Plus ($4)");
-      setTierButton(btnPremium, "premium", userPlan === "plus" ? "Upgrade to Premium ($4)" : "Upgrade to Premium ($4.50 first month, then $8)");
-      if (btnDev) setTierButton(btnDev, "dev", "Upgrade to Dev ($7.50 first month, then $15)");
+      setTierButton(btnPlus, "plus", "Pay with Cash App");
+      setTierButton(btnPremium, "premium", "Pay with Cash App");
+      if (btnDev) setTierButton(btnDev, "dev", "Pay with Cash App");
       if (btnPilot) setTierButton(btnPilot, "pilot", "Current plan");
       if (btnCommander) setTierButton(btnCommander, "commander", "Current plan");
       window.__daedalusDeepResearch = ["plus", "premium", "dev", "pilot", "commander"].indexOf(userPlan) !== -1;
@@ -2757,12 +2769,12 @@ window.previewHtmlArtifact = function(btn) {
       const allowed = modelsForPlan(userPlan);
       if (!allowed.includes(slug)) {
         const upsell = {
-          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4 for 30 days), Premium ($8 for 30 days), or Dev ($15 for 30 days).",
-          "daedalus-1.2": "Daedalus 1.2 is included with Premium ($8 for 30 days) and Dev ($15 for 30 days).",
+          "daedalus-1.1": "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus, Premium, or Dev ($4/mo+).",
+          "daedalus-1.2": "Daedalus 1.2 is included with Premium and Dev ($4/mo+).",
           "daedalus-sol": "This model is not on the public plans.",
           "daedalus-astra": "This model is not on the public plans."
         };
-        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus ($4 for 30 days), Premium ($8 for 30 days), or Dev ($15 for 30 days).");
+        openPlansWithUpsell(upsell[slug] || "Unlock Daedalus 1.1 and Daedalus Vision by upgrading to Plus, Premium, or Dev ($4/mo+).");
         return;
       }
       selectedModel = slug;
@@ -2813,7 +2825,7 @@ window.previewHtmlArtifact = function(btn) {
       return userPlan === "plus" || userPlan === "premium" || userPlan === "dev" || userPlan === "pilot" || userPlan === "commander";
     }
     function liveCallUpsell() {
-      openPlansWithUpsell("Screen share and talk are included with Plus ($4 for 30 days), Premium ($8 for 30 days), or Dev ($15 for 30 days). Daedalus can see your screen and answer out loud.");
+      openPlansWithUpsell("Screen share and talk are included with Plus, Premium, or Dev ($4/mo+). Daedalus can see your screen and answer out loud.");
     }
     let speechPlayer = null, liveShareStream = null, liveRecorder = null, liveRecChunks = [], liveRecMime = "video/webm";
     let liveListening = false, liveRecognition = null, liveRestart = false, liveSpeakTimer = null, liveHoldMic = false;
@@ -3530,7 +3542,7 @@ window.previewHtmlArtifact = function(btn) {
         card.innerHTML = '<div class="starter-card-head">' + c.svg + '<span>' + escapeHtml(c.title) + '</span></div><p>' + escapeHtml(c.desc) + '</p>';
         card.addEventListener("click", () => {
           if (c.action === "upload") {
-            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4), Premium ($8), or Dev ($15).");
+            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
             else fileInput.click();
           } else {
             msgInput.value = c.prompt;
@@ -3779,7 +3791,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!currentConvId) { setStatus("Open a chat to share it", "var(--amber)"); return; }
       shareConversation(currentConvId);
     });
-    plansClose.addEventListener("click", () => { plansModal.classList.remove("open"); cashappBox.style.display = "none"; stopCashappPolling(); });
+    plansClose.addEventListener("click", () => { plansModal.classList.remove("open"); closeCashAppPay(); });
 
     function signupDeviceId() {
       try {
@@ -3806,18 +3818,7 @@ window.previewHtmlArtifact = function(btn) {
       el.style.display = msg ? "block" : "none";
     }
     function restorePendingCheckout(data) {
-      const pend = data && data.pending_checkout;
-      if (!pend || !pend.code) return;
-      currentPaymentCode = pend.code;
-      cashappTitle.textContent = "Send $" + (pend.amount_label || pend.amount) + " to " + (pend.cashtag || "") + " (" + String(pend.plan || "").toUpperCase() + ")";
-      cashappTagLabel.textContent = pend.cashtag || "";
-      renderCodePill(currentPaymentCode, false);
-      cashappPayLink.href = pend.cashapp_url || "#";
-      cashappPayLink.textContent = "Pay $" + (pend.amount_label || pend.amount) + " on Cash App ↗";
-      cashappStatusMsg.style.color = "var(--amber)";
-      cashappStatusMsg.textContent = "Waiting for the Cash App payment. We check for the receipt automatically.";
-      cashappBox.style.display = "block";
-      stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
+      if (data && data.cashapp_tag) window.DAEDALUS_CASHAPP_TAG = data.cashapp_tag;
     }
     async function doAuth() {
       hideError();
@@ -3900,7 +3901,44 @@ window.previewHtmlArtifact = function(btn) {
       }
     });
 
+    function cashAppTag() {
+      return String(window.DAEDALUS_CASHAPP_TAG || "").trim().replace(/^\$+/, "");
+    }
+    function fillCashAppPanel() {
+      const tag = cashAppTag();
+      const soon = document.getElementById("cashapp-coming-soon");
+      const sendTo = document.getElementById("cashapp-send-to");
+      const handle = tag ? ("$" + tag) : "";
+      if (cashappTagLabel) cashappTagLabel.textContent = handle;
+      if (cashappTitle) cashappTitle.textContent = "Pay with Cash App";
+      if (sendTo) sendTo.style.display = tag ? "" : "none";
+      if (tag && cashappPayLink) {
+        cashappPayLink.href = "https://cash.app/" + encodeURIComponent(handle);
+        cashappPayLink.style.display = "";
+        cashappPayLink.textContent = "Pay $4+ on Cash App ↗";
+      } else if (cashappPayLink) {
+        cashappPayLink.removeAttribute("href");
+        cashappPayLink.style.display = "none";
+      }
+      if (soon) soon.style.display = tag ? "none" : "block";
+    }
+    const cashappPayModal = document.getElementById("cashapp-pay-modal");
+    function openCashAppPay() {
+      fillCashAppPanel();
+      if (cashappPayModal) cashappPayModal.classList.add("open");
+    }
+    function closeCashAppPay() {
+      if (cashappPayModal) cashappPayModal.classList.remove("open");
+      stopCashappPolling();
+    }
+    const cashappPayClose = document.getElementById("cashapp-pay-close");
+    if (cashappPayClose) cashappPayClose.addEventListener("click", closeCashAppPay);
+    if (cashappPayModal) cashappPayModal.addEventListener("click", function (e) {
+      if (e.target === cashappPayModal) closeCashAppPay();
+    });
+
     function renderCodePill(codeText, copied) {
+      if (!cashappCodePill) return;
       cashappCodePill.innerHTML = '<span>' + escapeHtml(codeText) + '</span>' + (copied ? ' <span style="color:var(--green);font-size:0.8rem;">✓ Copied</span>' : SVG_COPY);
     }
 
@@ -3912,63 +3950,31 @@ window.previewHtmlArtifact = function(btn) {
         setTimeout(() => renderCodePill(currentPaymentCode, false), 2000);
       } catch (e) {}
     }
-    cashappCodePill.addEventListener("click", copyPaymentCode);
-    cashappPayLink.addEventListener("click", copyPaymentCode);
 
     async function checkCashappVerification(manual) {
       if (!currentPaymentCode) return;
-      if (manual) { cashappStatusMsg.textContent = "Checking for your Cash App payment receipt..."; cashappVerifyBtn.disabled = true; }
+      if (manual && cashappStatusMsg) { cashappStatusMsg.textContent = "Checking for your Cash App payment receipt..."; if (cashappVerifyBtn) cashappVerifyBtn.disabled = true; }
       try {
         const res = await fetch("/verify-cashapp", { method: "POST", headers: authHeaders() });
         const data = await res.json();
         if (data.verified && data.plan) {
           stopCashappPolling(); userPlan = data.plan; daysLeft = data.days_left || 30; try { localStorage.removeItem("daedalus_manual_choice"); localStorage.removeItem("daedalus_selected_model"); } catch (e) {} if (data.usage) renderUsage(data.usage); applyPlanUI();
-          cashappStatusMsg.style.color = "var(--green)";
-          cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
+          if (cashappStatusMsg) {
+            cashappStatusMsg.style.color = "var(--green)";
+            cashappStatusMsg.textContent = (data.message || "Payment verified!") + " Refreshing...";
+          }
           setTimeout(() => window.location.reload(), 900);
-        } else {
+        } else if (cashappStatusMsg) {
           cashappStatusMsg.style.color = "var(--amber)";
           cashappStatusMsg.textContent = data.error || data.message || "Still waiting for the Cash App receipt.";
         }
-      } catch (e) {} finally { if (manual) cashappVerifyBtn.disabled = false; }
+      } catch (e) {} finally { if (manual && cashappVerifyBtn) cashappVerifyBtn.disabled = false; }
     }
-    cashappVerifyBtn.addEventListener("click", () => checkCashappVerification(true));
+    if (cashappVerifyBtn) cashappVerifyBtn.addEventListener("click", () => checkCashappVerification(true));
 
-    // Auto-verify immediately when mobile user switches back from Cash App to browser
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && currentPaymentCode && plansModal.classList.contains("open")) {
-        checkCashappVerification(false);
-      }
-    });
-
-    async function startCheckout(plan) {
+    function startCheckout(plan) {
       if (plan !== "plus" && plan !== "premium" && plan !== "dev") return;
-      const form = new FormData(); form.append("plan", plan);
-      const res = await fetch("/create-checkout", { method: "POST", headers: authHeaders(), body: form });
-      const data = await res.json();
-      if (data.error) { alert(data.error); return; }
-      currentPaymentCode = data.code || "";
-      const titleSuffix = data.is_prorated_upgrade ? " (Plus → Premium $4 Upgrade)" : " (" + plan.toUpperCase() + " · 30 Days)";
-      cashappTitle.textContent = "Send $" + (data.amount_label || data.amount) + " to " + data.cashtag + titleSuffix;
-      cashappTagLabel.textContent = data.cashtag;
-      renderCodePill(currentPaymentCode, false);
-      cashappPayLink.href = data.cashapp_url || "#";
-      cashappPayLink.textContent = "Pay $" + (data.amount_label || data.amount) + " on Cash App ↗";
-      const next = document.getElementById("cashapp-next");
-      if (next) {
-        const unlock = data.is_prorated_upgrade
-          ? "Premium unlocks until the end of your current Plus period, with no message cap."
-          : (data.plan === "dev"
-            ? "Dev unlocks for 30 days, with Premium features and coding providers."
-            : (data.plan === "premium"
-            ? "Premium unlocks for 30 days, with no message cap."
-            : "Plus unlocks for 30 days and your weekly message pool starts right away."));
-        next.textContent = "After Cash App's receipt matches this code, " + unlock + " This page refreshes on its own. If nothing changes after a few minutes, email {{ contact_email }} with the code.";
-      }
-      cashappStatusMsg.style.color = "var(--amber)";
-      cashappStatusMsg.textContent = "Waiting for the $" + (data.amount_label || data.amount) + " Cash App payment. We check for the receipt automatically.";
-      cashappBox.style.display = "block"; copyPaymentCode();
-      stopCashappPolling(); cashappPollTimer = setInterval(() => checkCashappVerification(false), 6000);
+      openCashAppPay();
     }
     btnPlus.addEventListener("click", () => startCheckout("plus"));
     btnPremium.addEventListener("click", () => startCheckout("premium"));
@@ -3979,7 +3985,7 @@ window.previewHtmlArtifact = function(btn) {
     let stripeEnabled = false;
     function applyStripeUI() {
       const sub = document.getElementById("plans-sub");
-      if (sub) sub.textContent = "30-day access. Plus and Premium are paid with Cash App.";
+      if (sub) sub.textContent = "Paid plans are $4/mo+. One-time monthly payment. Doesn't auto-renew.";
     }
     (function handleStripeReturn() {
       const q = new URLSearchParams(location.search), st = q.get("stripe");
@@ -4256,7 +4262,7 @@ window.previewHtmlArtifact = function(btn) {
     function attachSelectedFiles(fileList) {
       if (!fileList || !fileList.length) return;
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4 for 30 days), Premium ($8 for 30 days), or Dev ($15 for 30 days).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
         return;
       }
       const next = selectedFiles.slice();
@@ -4619,7 +4625,7 @@ window.previewHtmlArtifact = function(btn) {
     }
     async function sendUploadedFile(caption) {
       if (!canUploads) {
-        openPlansWithUpsell("File and image uploads require Plus ($4 for 30 days), Premium, or Dev.");
+        openPlansWithUpsell("File and image uploads require Plus, Premium, or Dev ($4/mo+).");
         clearPreview(); return;
       }
       if (!currentConvId) await createConversation();
@@ -5030,7 +5036,7 @@ window.previewHtmlArtifact = function(btn) {
 
     camBtn.addEventListener("click", () => {
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4 for 30 days), Premium ($8 for 30 days), or Dev ($15 for 30 days).");
+        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus, Premium, or Dev ($4/mo+).");
         return;
       }
       fileInput.click();

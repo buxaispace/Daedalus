@@ -9243,6 +9243,7 @@ def user_public(user: User, db: Optional[Session] = None) -> dict:
         "can_images": can_use_uploads(plan),
         "mcp_enabled": mcp_allowed(user),
         "stripe_enabled": stripe_enabled(),
+        "cashapp_tag": (CASHAPP_TAG.lstrip("$") if CASHAPP_TAG else ""),
         "default_model": default_model_for_plan(plan),
         "models": list(PUBLIC_MODEL_SLUGS),
         "allowed_models": [s for s in allowed_models_for_plan(plan) if s != "daedalus-speech"],
@@ -13081,7 +13082,7 @@ def _legal_refund() -> str:
     return f"""
 <p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
 <h2>Cash App passes</h2>
-<p>Plus ($4), Premium ($8, or $4.50 the first month), and Dev ($15, or $7.50 the first month) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
+<p>Plus ($4/mo+), Premium ($4/mo+), and Dev ($4/mo+) are paid with Cash App. First-month prices are once per account and once per Cash App handle. Each payment buys 30 days and does not renew by itself. Cancelling, or simply not paying again, does not cut off a period you already paid for. When that period ends, the account returns to Free.</p>
 <h2>Moving from Plus to Premium</h2>
 <p>If you already have Plus, you can move to Premium by paying the $4 difference. Premium then lasts until the same end date. There is nothing to refund on the Plus portion.</p>
 <h2>How to cancel or ask a billing question</h2>
@@ -13931,7 +13932,8 @@ async def home(request: Request):
     return templates.TemplateResponse("index.html", {
         "request": request, "model_name": MODEL_NAME, "build_id": BUILD_ID, "daedalus_version": DAEDALUS_VERSION,
         "site_banner": current_site_banner_message(),
-        "stripe_enabled": stripe_enabled(), "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
+        "stripe_enabled": stripe_enabled(), "cashapp_tag": (CASHAPP_TAG.lstrip("$") if CASHAPP_TAG else ""),
+        "free_daily_limit": FREE_DAILY_LIMIT, "plus_weekly_limit": PLUS_WEEKLY_LIMIT,
         "plus_heavy_cost": PLUS_HEAVY_COST,
         "pilot_price": AGENT_PLAN_CONFIG["pilot"]["price_usd_month"],
         "commander_price": AGENT_PLAN_CONFIG["commander"]["price_usd_month"],
