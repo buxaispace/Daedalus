@@ -123,16 +123,16 @@ BUILD_ID = _compute_build_id()
 SESSION_COOKIE = "daedalus_session"
 PUBLIC_ORIGIN = "https://astrovect.online"
 OG_IMAGE_URL = PUBLIC_ORIGIN + "/static/og-card.png"
-CSP_REPORT_ONLY = (
+CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://cdn.jsdelivr.net; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://challenges.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob: https:; "
     "font-src 'self' data:; "
     "connect-src 'self' https: wss: blob:; "
     "media-src 'self' data: blob:; "
     "frame-src 'self' blob: https://challenges.cloudflare.com; "
-    "worker-src 'self' blob:; "
+    "worker-src 'self' blob: https://cdn.jsdelivr.net; "
     "child-src blob: 'self'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
@@ -221,7 +221,7 @@ async def _security_headers(request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("X-Frame-Options", "DENY")
-    resp.headers.setdefault("Content-Security-Policy-Report-Only", CSP_REPORT_ONLY)
+    resp.headers.setdefault("Content-Security-Policy", CSP)
     if request.url.scheme == "https" or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip() == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
@@ -1092,6 +1092,12 @@ WEB_CAPABILITY_NOTE = (
 TIER_BOOSTER_FREE = 'Be concise and correct. Give the answer first and add brief explanation when useful.'
 TIER_BOOSTER_PLUS = 'Match depth to the request: answer simple questions briefly and explain complex work clearly. Check key reasoning silently; avoid repeated self-review or boilerplate checklists. For code, provide a complete working solution unless a partial snippet was requested.'
 TIER_BOOSTER_PREMIUM = 'Match depth to the request: answer simple questions briefly and give careful detail for complex work. Check silently that all requested deliverables are covered. Give the result first unless a derivation-first explanation was requested; show derivations only when requested or necessary. For code, provide a complete working solution unless a partial snippet was requested.'
+
+CODE_MODE_NOTE = (
+    "Code mode: reply with mostly complete, runnable code plus a short explanation. "
+    "Prefer full working programs over fragments. Put each file in its own language-labelled fence. "
+    "Do not leave TODO placeholders unless the user asked for a partial snippet."
+)
 
 STEM_DIRECTIVE = (
     'Code-quality checks (apply only to relevant code, silently):\n'
@@ -13331,11 +13337,20 @@ th{color:#9a9aa6;font-weight:600}
 <div class="cards" id="cards"></div>
 <table id="table" hidden><thead><tr><th>Day (UTC)</th><th>Event</th><th>Count</th></tr></thead><tbody></tbody></table>
 </main><script>
-(function () {
+function getToken() {
+  try { return localStorage.getItem("nebula_token") || ""; } catch (e) { return ""; }
+}
+function setSessionCookie(t) {
+  try {
+    var max = 60 * 60 * 24 * 30;
+    document.cookie = "daedalus_session=" + encodeURIComponent(t || "") + "; path=/; max-age=" + (t ? max : 0) + "; samesite=lax";
+  } catch (e) {}
+}
+function init() {
+  setSessionCookie(getToken());
   var msg = document.getElementById("msg"), cards = document.getElementById("cards"), table = document.getElementById("table");
-  var token = "";
-  try { token = localStorage.getItem("nebula_token") || ""; } catch (e) {}
-  if (!token) { msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }
+  var token = getToken();
+  if (!token) { location.replace("/?auth=login"); return; }
   fetch("/admin/analytics/data", { headers: { Authorization: "Bearer " + token, Accept: "application/json" } })
     .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
     .then(function (res) {
@@ -13358,7 +13373,8 @@ th{color:#9a9aa6;font-weight:600}
       table.hidden = false;
     })
     .catch(function () { msg.textContent = "Could not load the counts."; });
-})();
+}
+init();
 </script></body></html>"""
 
 
@@ -13379,6 +13395,16 @@ async def health():
     if not ok:
         return JSONResponse(body, status_code=503)
     return body
+
+
+@app.get("/admin", include_in_schema=False)
+async def admin_home(request: Request, db: Session = Depends(get_db)):
+    user = session_user_from_request(request, db)
+    if not user:
+        return RedirectResponse("/?auth=login", status_code=302)
+    if not is_owner(user):
+        return branded_404_html()
+    return RedirectResponse("/admin/users", status_code=302)
 
 
 @app.get("/admin/analytics", response_class=HTMLResponse)
@@ -13475,16 +13501,26 @@ pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;borde
 <nav>{nav}<a href="/admin/analytics">Counts</a></nav>
 <main><h1>{html.escape(title)}</h1><p id="msg">Loading…</p>{markup}</main>
 <script>
-(function(){{
+function getToken() {{
+  try {{ return localStorage.getItem("nebula_token") || ""; }} catch (e) {{ return ""; }}
+}}
+function setSessionCookie(t) {{
+  try {{
+    var max = 60 * 60 * 24 * 30;
+    document.cookie = "daedalus_session=" + encodeURIComponent(t || "") + "; path=/; max-age=" + (t ? max : 0) + "; samesite=lax";
+  }} catch (e) {{}}
+}}
+function init() {{
+  setSessionCookie(getToken());
   var msg = document.getElementById("msg");
-  var token = "";
-  try {{ token = localStorage.getItem("nebula_token") || ""; }} catch (e) {{}}
-  if (!token) {{ msg.textContent = "Sign in as the operator in this browser, then open this page again."; return; }}
+  var token = getToken();
+  if (!token) {{ location.replace("/?auth=login"); return; }}
   function hdr() {{ return {{ Authorization: "Bearer " + token, Accept: "application/json" }}; }}
   function fail() {{ msg.textContent = "This page is for the operator account."; }}
   function esc(v) {{ return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }}
   {script}
-}})();
+}}
+init();
 </script></body></html>"""
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
@@ -16336,7 +16372,7 @@ async def finish_speech_turn(
 
 
 @app.post("/chat")
-async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def chat(message: str = Form(...), conversation_id: int = Form(...), model: Optional[str] = Form(None), mcp_decision: Optional[str] = Form(None), desktop_app: Optional[str] = Form(None), regenerate: Optional[str] = Form(None), edit_message_id: Optional[str] = Form(None), deep_research: Optional[str] = Form(None), code_mode: Optional[str] = Form(None), speak: Optional[str] = Form(None), speech_voice: Optional[str] = Form(None), speech_speed: Optional[str] = Form(None), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     require_verified(user)
     chat_slug, gate_err = enforce_model_access(access_plan(user), model)
     if gate_err:
@@ -16389,6 +16425,9 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
         if not user_text:
             return JSONResponse({"error": "Empty message"}, status_code=400)
         everyday = everyday_route(user_text)["everyday"]
+        force_code = _form_flag(code_mode) or run5.coding_build_intent(user_text)
+        if force_code:
+            everyday = False
         title_task = None
 
         skip_user_insert = False
@@ -16471,7 +16510,7 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             return await begin_computer_use_turn(db, user, conv, user_text, desktop_flag, title_task)
         prev_user_row = db.query(Message).filter(Message.conversation_id == conv.id, Message.role == "user").order_by(Message.id.desc()).offset(1).first()
         prev_user_text = strip_hidden_ctx_for_ui(prev_user_row.content) if prev_user_row else None
-        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text)) or run5.wants_downloadable_files(user_text) or dll_compile.wants_dll_build(user_text)
+        stem_mode = is_stem_or_coding_query(user_text) or bool(RUN_REQUEST.search(user_text)) or (bool(prev_user_text) and bool(FOLLOWUP_PATTERNS.match(user_text)) and is_stem_or_coding_query(prev_user_text)) or run5.wants_downloadable_files(user_text) or dll_compile.wants_dll_build(user_text) or force_code
         if run5.project_has_files(user.id, conv.id) and (run5.requested_source_paths(user_text) or run5._REREAD_ASK.search(user_text or "")):
             stem_mode = True
         complexity = classify_task_complexity(user_text, stem_mode, prev_user_text)
@@ -16503,6 +16542,11 @@ async def chat(message: str = Form(...), conversation_id: int = Form(...), model
             user_plan,
         )
         run5.apply_turn_context(messages, caps)
+        if force_code:
+            if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+                messages[0]["content"] = messages[0]["content"] + "\n" + CODE_MODE_NOTE
+            else:
+                messages.insert(0, {"role": "system", "content": CODE_MODE_NOTE})
         if repo_compile.wants_repo_compile(user_text):
             messages.append({"role": "system", "content": repo_compile.CAPABILITY_NOTE})
         turn_kind = run5.classify_turn(user_text)

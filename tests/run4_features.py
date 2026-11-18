@@ -114,7 +114,7 @@ def main_check():
         check("run4 agent loop searches then reads pages", sources and "Flight 11" in (sources[0].get("content") or "") and sources[0].get("url") == "https://example.com/starship")
         note = main.live_capabilities_note([], web=True)
         check("prompt says it can search via duckduckgo", "duckduckgo" in note.lower() and "never say you cannot browse the web" in note.lower())
-        check("base prompt forbids claiming no web search", "cannot search the web" in main.BASE_SYSTEM_PROMPT.lower())
+        check("base prompt forbids claiming no web search", "do not deny capabilities that are available on this turn" in main.BASE_SYSTEM_PROMPT.lower())
         check("dev coding prompt stays politically neutral", "partisan" in run4.format_dev_task_prompt("fix the login bug").lower())
         web_q = "Cite sources for the latest SpaceX news."
         check(
@@ -279,7 +279,7 @@ def main_check():
         blocked_chat = client.post("/chat", data={"message": "hello again", "conversation_id": conv["id"]}, headers=free_headers)
         check("new messages block after the pool is spent", blocked_chat.status_code == 429 and blocked_chat.json().get("limit_reached") is True and "upgrade" in blocked_chat.json(), str(blocked_chat.json())[:240])
 
-        improve = client.get("/admin/improve")
+        improve = client.get("/admin/improve", cookies={"daedalus_session": owner["token"]})
         check("self-improve page renders", improve.status_code == 200 and "Self-improve" in improve.text and "Launch Cursor run" in improve.text)
         hidden = client.get("/admin/improve/data", headers=free_headers)
         check("non-owner cannot read suggestions", hidden.status_code == 404)

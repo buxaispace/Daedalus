@@ -237,7 +237,7 @@ def main_check():
         cap = main.live_capabilities_note([conn], web=True)
         check("prompt names github and forbids claiming no access", "GitHub" in cap and "github_list_repos" in cap and "never say you cannot access a connected app" in cap.lower())
         check("prompt says web search is available", "search the web" in cap.lower() and "duckduckgo" in cap.lower() and "never say you cannot browse the web" in cap.lower())
-        check("base prompt forbids claiming no access when connected", "never claim you cannot access a connected app" in main.BASE_SYSTEM_PROMPT.lower())
+        check("base prompt forbids claiming no access when connected", "do not deny capabilities that are available on this turn" in main.BASE_SYSTEM_PROMPT.lower())
         web_q = "What is the latest SpaceX news?"
         check("standard web question uses search and the page reader", main.should_use_web_tools(web_q, main.classify_task_complexity(web_q, False), main.everyday_route(web_q)["everyday"], False, False) is True)
         check("short news is not a personal query", main.is_personal_or_account_query("latest news") is False)

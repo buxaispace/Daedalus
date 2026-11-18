@@ -1045,6 +1045,29 @@ _APP_TOPIC = {
 }
 
 
+_BUILD_PRODUCT = re.compile(
+    r"\b(?:build|make|create|write|scaffold|generate)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?"
+    r"(?:app|application|site|website|web\s*app|webapp|webpage|web\s*page|game|script)s?\b",
+    re.I,
+)
+_BUILD_CASUAL = re.compile(
+    r"^\s*(?:how (?:do|can|would|should)|what(?:'s| is)|explain|teach|why|can you (?:explain|tell))\b",
+    re.I,
+)
+
+
+def coding_build_intent(text: str) -> bool:
+    """True for 'build me an app/site/game/script' asks, not casual questions about those topics."""
+    t = (text or "").strip()
+    if not t or len(t) > 2000:
+        return False
+    if not _BUILD_PRODUCT.search(t):
+        return False
+    if _BUILD_CASUAL.search(t):
+        return False
+    return True
+
+
 def coding_launch_intent(text: str) -> bool:
     """True when the user wants a Dev coding provider to open a PR, not just to talk about code."""
     t = (text or "").strip()

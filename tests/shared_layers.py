@@ -125,6 +125,13 @@ def main_check():
     check("login bug is coding intent", run5.coding_launch_intent("fix the login bug in my repo"))
     check("github url fix is coding intent", run5.coding_launch_intent("fix the login bug in https://github.com/host/demo"))
     check("explain is not a launch", not run5.coding_launch_intent("how do I fix a login bug"))
+    check("build me an app is coding path", run5.coding_build_intent("build me an app"))
+    check("make a website is coding path", run5.coding_build_intent("make a website with a login page"))
+    check("create a game is coding path", run5.coding_build_intent("create a game in python"))
+    check("write a script is coding path", run5.coding_build_intent("write a script that sorts files"))
+    check("code mode note is not in the base prompt", "Code mode:" not in main.BASE_SYSTEM_PROMPT and "mostly complete, runnable code" in main.CODE_MODE_NOTE)
+    check("how to build an app is not a build", not run5.coding_build_intent("how do I build an app"))
+    check("what is a website is not a build", not run5.coding_build_intent("what is a website"))
     check("ordinary js fix is not a launch", not run5.coding_launch_intent(
         "This JS function incorrectly returns 0 for [2,3]: function sum(xs){let n=0; xs.forEach(x=>{return n+x}); return n;} Fix it without changing the signature and include a runnable test."
     ))

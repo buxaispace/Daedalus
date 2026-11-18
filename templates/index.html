@@ -1347,6 +1347,7 @@
                 <button type="button" class="model-tab-btn locked" id="tab-sol" data-model="daedalus-sol" style="display:none">Pilot</button>
                 <button type="button" class="model-tab-btn locked" id="tab-astra" data-model="daedalus-astra" style="display:none">Commander</button>
               </div>
+              <button type="button" id="code-mode-btn" class="deep-toggle" aria-pressed="false" title="Code mode: answers with complete runnable code on the coding model.">Code</button>
               <button type="button" id="deep-research-btn" class="deep-toggle" aria-pressed="false" title="Deep research is off by default. When on, Daedalus plans searches, reads pages, and writes a cited report.">Deep research</button>
             </div>
           </div>
@@ -2596,7 +2597,7 @@ window.previewHtmlArtifact = function(btn) {
         btn.title = shown || "Account";
       }
     }
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; setAccountIdentity(shown); setStatus("Ready"); maybeShowWelcome(); }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} document.documentElement.classList.add("in-chat"); landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; setAccountIdentity(shown); setStatus("Ready"); maybeShowWelcome(); }
     const LIVE_STATUS = {"Thinking…": 1, "busy, retrying…": 1, "still working…": 1};
     function visibleLiveStatus(text) {
       const t = (text || "").trim();
@@ -2810,6 +2811,24 @@ window.previewHtmlArtifact = function(btn) {
       return m;
     }
     const deepResearchBtn = document.getElementById("deep-research-btn");
+    const codeModeBtn = document.getElementById("code-mode-btn");
+    function codeModeOn() {
+      return !!(codeModeBtn && codeModeBtn.getAttribute("aria-pressed") === "true");
+    }
+    function setCodeMode(on) {
+      if (!codeModeBtn) return;
+      codeModeBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      try { sessionStorage.setItem("daedalus_code_mode", on ? "1" : "0"); } catch (e) {}
+    }
+    if (codeModeBtn) {
+      try { if (sessionStorage.getItem("daedalus_code_mode") === "1") setCodeMode(true); } catch (e) {}
+      codeModeBtn.addEventListener("click", function () {
+        setCodeMode(!codeModeOn());
+      });
+    }
+    function appendCodeMode(form) {
+      if (codeModeOn() && form) form.append("code_mode", "1");
+    }
     function deepResearchOn() {
       return !!(deepResearchBtn && deepResearchBtn.getAttribute("aria-pressed") === "true");
     }
@@ -4551,6 +4570,7 @@ window.previewHtmlArtifact = function(btn) {
       try {
         const form = new FormData(); form.append("message", text); form.append("conversation_id", currentConvId); form.append("model", chosenModel());
         if (deepResearchOn()) form.append("deep_research", "1");
+        appendCodeMode(form);
         if (desktopBridge()) form.append("desktop_app", "1");
         appendSpeechFields(form);
         const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal });
@@ -4704,6 +4724,7 @@ window.previewHtmlArtifact = function(btn) {
     async function sendChatForm(form) {
       appendSpeechFields(form);
       if (deepResearchOn()) form.append("deep_research", "1");
+      appendCodeMode(form);
       if (desktopBridge()) form.append("desktop_app", "1");
       const sentConvId = currentConvId;
       setStatus("Thinking…"); showTyping();
@@ -5174,11 +5195,13 @@ window.previewHtmlArtifact = function(btn) {
       }
     });
     function showLanding() {
+      document.documentElement.classList.remove("in-chat");
       authScreen.style.display = "none"; chatScreen.style.display = "none";
       landingEl.classList.add("open");
       showSpaceBg();
     }
     function openAuthFromLanding(mode) {
+      document.documentElement.classList.remove("in-chat");
       landingEl.classList.remove("open");
       setAuthMode(mode === "register" ? "register" : "login");
       mountTurnstile();
@@ -5291,6 +5314,7 @@ window.previewHtmlArtifact = function(btn) {
 
     (async function init() {
       showSiteBanner({{ site_banner|default('', true)|tojson }});
+      setSessionCookie(getToken());
       try {
         const authMode = (new URLSearchParams(location.search).get("auth") || "").toLowerCase();
         if (authMode === "login" || authMode === "register") openAuthFromLanding(authMode);
@@ -5886,6 +5910,45 @@ window.previewHtmlArtifact = function(btn) {
       .ld-nav { padding-top: env(safe-area-inset-top, 0px); }
       .ld-updates-bar:not([style*="display: none"]) + .ld-nav { padding-top: 0; }
     }
+    html, body { overscroll-behavior: none; }
+    html.in-chat, html.in-chat body {
+      position: fixed; inset: 0; width: 100%;
+      height: 100%; height: 100dvh;
+      overflow: hidden; overscroll-behavior: none;
+    }
+    html.in-chat #chat-screen {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      height: 100%; height: 100dvh; max-height: 100dvh;
+      overflow: hidden; overscroll-behavior: none;
+      padding-bottom: var(--kb-offset, 0px);
+    }
+    html.in-chat .chat-body,
+    html.in-chat .main-col {
+      flex: 1 1 auto; min-height: 0; overflow: hidden;
+    }
+    html.in-chat .main-col > header {
+      position: sticky; top: 0; flex-shrink: 0; z-index: 12;
+    }
+    html.in-chat #input-bar {
+      position: sticky; bottom: 0; flex-shrink: 0; z-index: 12;
+    }
+    html.in-chat #chat {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    }
+    @media (max-width: 720px) {
+      html.in-chat .main-col > header {
+        position: fixed; top: 0; left: 0; right: 0; width: 100%;
+      }
+      html.in-chat #input-bar {
+        position: fixed; left: 0; right: 0; bottom: var(--kb-offset, 0px); width: 100%;
+      }
+      html.in-chat #chat {
+        padding-top: calc(56px + env(safe-area-inset-top, 0px));
+        padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+      }
+      html.in-chat body.kb-open #chat { padding-bottom: 148px; }
+    }
   </style>
   <script>
     (function () {
@@ -6138,6 +6201,7 @@ window.previewHtmlArtifact = function(btn) {
             form.append("mcp_decision", pend.id + ":" + (ok ? "approve" : "deny"));
             appendSpeechFields(form);
             if (deepResearchOn()) form.append("deep_research", "1");
+            appendCodeMode(form);
             const res = await fetch("/chat", { method: "POST", headers: authHeaders(), body: form, signal: activeAbortCtrl.signal }); const data = await res.json(); finishStream();
             if ((data.limit_reached || data.rate_limited) && window.showLimitNotice) (window.showLimitNotice ? window.showLimitNotice(data) : addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : "")));
             else if (data.error) addMessage("system", "Error: " + friendlyError(typeof data.error === "string" ? data.error : ""));
