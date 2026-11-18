@@ -20,6 +20,7 @@ namespace UnityEngine
         public GameObject gameObject { get; set; } = new GameObject();
         public Transform transform { get; set; } = new Transform();
         public T GetComponent<T>() where T : class => default;
+        public Component GetComponent(Type type) => null;
         public T AddComponent<T>() where T : Component, new() => new T();
     }
 
@@ -38,21 +39,41 @@ namespace UnityEngine
     public class GameObject : Object
     {
         public bool activeInHierarchy = true;
+        public int layer;
         public Transform transform { get; set; } = new Transform();
         public GameObject() { }
         public GameObject(string name) { this.name = name; }
         public T AddComponent<T>() where T : Component, new() => new T();
         public T GetComponent<T>() where T : class => default;
+        public Component GetComponent(Type type) => null;
         public static GameObject Find(string name) => null;
-        public void SetActive(bool value) { }
+        public void SetActive(bool value) { activeInHierarchy = value; }
+        public static GameObject CreatePrimitive(PrimitiveType type) => new GameObject(type.ToString());
     }
+
+    public enum PrimitiveType { Sphere = 0, Capsule = 1, Cylinder = 2, Cube = 3, Plane = 4, Quad = 5 }
 
     public class Transform : Component
     {
         public Vector3 position;
+        public Vector3 localPosition;
         public Vector3 localScale = Vector3.one;
+        public Quaternion rotation = Quaternion.identity;
+        public Quaternion localRotation = Quaternion.identity;
         public Transform parent;
-        public void SetParent(Transform p, bool world) { parent = p; }
+        public Vector3 forward => rotation * Vector3.forward;
+        public Vector3 right => rotation * Vector3.right;
+        public Vector3 up => rotation * Vector3.up;
+        public Vector3 eulerAngles;
+        public int childCount => 0;
+        public void SetParent(Transform p, bool worldPositionStays = true) { parent = p; }
+        public void LookAt(Vector3 worldPosition) { rotation = Quaternion.LookRotation(worldPosition - position); }
+        public void LookAt(Transform target)
+        {
+            if (target != null) LookAt(target.position);
+        }
+        public Transform Find(string n) => null;
+        public void Rotate(float x, float y, float z) { }
     }
 
     public struct Vector2
@@ -71,7 +92,42 @@ namespace UnityEngine
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
         public static Vector3 zero => new Vector3(0, 0, 0);
         public static Vector3 one => new Vector3(1, 1, 1);
+        public static Vector3 forward => new Vector3(0, 0, 1);
+        public static Vector3 back => new Vector3(0, 0, -1);
+        public static Vector3 right => new Vector3(1, 0, 0);
+        public static Vector3 up => new Vector3(0, 1, 0);
+        public static Vector3 operator +(Vector3 a, Vector3 b) => new Vector3(a.x + b.x, a.y + b.y, a.z + b.z);
+        public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3(a.x - b.x, a.y - b.y, a.z - b.z);
+        public static Vector3 operator *(Vector3 a, float d) => new Vector3(a.x * d, a.y * d, a.z * d);
+        public static Vector3 operator *(float d, Vector3 a) => a * d;
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => a + (b - a) * Mathf.Clamp01(t);
+        public static float Distance(Vector3 a, Vector3 b)
+        {
+            var d = a - b;
+            return (float)Math.Sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        }
+        public static Vector3 Normalize(Vector3 v)
+        {
+            var m = (float)Math.Sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+            return m < 0.0001f ? zero : v * (1f / m);
+        }
     }
+
+    public struct Quaternion
+    {
+        public float x, y, z, w;
+        public Vector3 eulerAngles;
+        public static Quaternion identity => new Quaternion { w = 1f };
+        public static Quaternion Euler(float x, float y, float z) => identity;
+        public static Quaternion LookRotation(Vector3 forward) => identity;
+        public static Quaternion LookRotation(Vector3 forward, Vector3 upwards) => identity;
+        public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => a;
+        public static Quaternion operator *(Quaternion a, Quaternion b) => a;
+        public static Vector3 operator *(Quaternion r, Vector3 point) => point;
+    }
+
+    public enum FontStyle { Normal, Bold, Italic, BoldAndItalic }
+    public enum TextAnchor { UpperLeft, UpperCenter, UpperRight, MiddleLeft, MiddleCenter, MiddleRight, LowerLeft, LowerCenter, LowerRight }
 
     public struct Color
     {
@@ -114,37 +170,56 @@ namespace UnityEngine
         public static Texture2D whiteTexture { get; } = new Texture2D(1, 1);
     }
 
-    public class Font : Object
+    public class Camera : Behaviour
     {
-        public static Font CreateDynamicFontFromOSFont(string fontname, int size) => new Font { name = fontname };
-        public static Font CreateDynamicFontFromOSFont(string[] names, int size) => new Font();
-        public static string[] GetOSInstalledFontNames() => new[] { "Arial" };
+        public static Camera main { get; set; } = new Camera();
+        public float fieldOfView = 70f;
+        public int cullingMask = ~0;
     }
 
-    public class AudioClip : Object
+    public class Renderer : Component
     {
-        public int frequency = 16000;
-        public int channels = 1;
-        public int samples;
-        public float length;
-        public static AudioClip Create(string name, int lengthSamples, int channels, int frequency, bool stream) =>
-            new AudioClip { name = name, samples = lengthSamples, channels = channels, frequency = frequency };
-        public void SetData(float[] data, int offsetSamples) { }
-        public void GetData(float[] data, int offsetSamples) { }
+        public Material material = new Material();
+        public Material sharedMaterial = new Material();
+        public bool enabled = true;
     }
 
-    public class AudioSource : Behaviour
+    public class MeshFilter : Component
     {
-        public AudioClip clip;
-        public bool loop;
-        public bool playOnAwake;
-        public float volume = 1f;
-        public float spatialBlend;
-        public bool isPlaying;
-        public void Play() { isPlaying = true; }
-        public void Stop() { isPlaying = false; }
-        public void PlayOneShot(AudioClip clip) { }
+        public Mesh mesh = new Mesh();
+        public Mesh sharedMesh = new Mesh();
     }
+
+    public class MeshRenderer : Renderer { }
+
+    public class Mesh : Object
+    {
+        public Vector3[] vertices;
+        public int[] triangles;
+        public Vector2[] uv;
+        public void RecalculateNormals() { }
+    }
+
+    public class Material : Object
+    {
+        public Color color = Color.white;
+        public Texture mainTexture;
+        public Shader shader = new Shader();
+        public Material() { }
+        public Material(Shader shader) { this.shader = shader; }
+        public Material(Material src) { }
+        public void SetColor(string name, Color c) { color = c; }
+        public void SetTexture(string name, Texture t) { mainTexture = t; }
+        public void SetFloat(string name, float v) { }
+        public bool SetPass(int pass) => true;
+    }
+
+    public class Shader : Object
+    {
+        public static Shader Find(string name) => new Shader { name = name };
+    }
+
+    public class Sprite : Object { }
 
     public static class Time
     {
@@ -176,7 +251,7 @@ namespace UnityEngine
 
     public enum KeyCode
     {
-        None = 0, Tab = 9, LeftControl = 306, RightControl = 305, LeftShift = 304, V = 118, Mouse0 = 323
+        None = 0, Tab = 9, F1 = 282, LeftControl = 306, RightControl = 305, LeftShift = 304, V = 118, Mouse0 = 323
     }
 
     public static class Mathf

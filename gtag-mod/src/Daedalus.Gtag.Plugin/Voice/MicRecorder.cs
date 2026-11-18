@@ -15,41 +15,64 @@ namespace Daedalus.Gtag.VoiceRuntime
         bool _heard;
 
         public bool Recording { get; private set; }
+        public bool Heard => _heard;
 
         public void Start()
         {
-            Stop();
-            _buffer.Clear();
-            _gate.Reset();
-            _heard = false;
-            _device = Microphone.devices != null && Microphone.devices.Length > 0 ? Microphone.devices[0] : null;
-            _clip = Microphone.Start(_device, true, 8, Rate);
-            _last = 0;
-            Recording = true;
+            try
+            {
+                Stop();
+                _buffer.Clear();
+                _gate.Reset();
+                _heard = false;
+                _device = Microphone.devices != null && Microphone.devices.Length > 0 ? Microphone.devices[0] : null;
+                if (_device == null && (Microphone.devices == null || Microphone.devices.Length == 0))
+                {
+                    Safe.Warn("microphone missing");
+                    Recording = false;
+                    return;
+                }
+                _clip = Microphone.Start(_device, true, 8, Rate);
+                _last = 0;
+                Recording = _clip != null;
+            }
+            catch (System.Exception e)
+            {
+                Recording = false;
+                Safe.Warn("microphone", e);
+            }
         }
 
         public bool Pump()
         {
             if (!Recording || _clip == null) return false;
-            var pos = Microphone.GetPosition(_device);
-            if (pos < 0) return false;
-            var samples = _clip.samples;
-            var got = pos >= _last ? pos - _last : samples - _last + pos;
-            if (got <= 0) return false;
-            var data = new float[got];
-            _clip.GetData(data, _last);
-            _last = pos;
-            var block = new short[data.Length];
-            for (var i = 0; i < data.Length; i++)
+            try
             {
-                var v = Mathf.Clamp(data[i], -1f, 1f);
-                block[i] = (short)(v * 32767f);
-                _buffer.Add(block[i]);
+                var pos = Microphone.GetPosition(_device);
+                if (pos < 0) return false;
+                var samples = _clip.samples;
+                var got = pos >= _last ? pos - _last : samples - _last + pos;
+                if (got <= 0) return false;
+                var data = new float[got];
+                _clip.GetData(data, _last);
+                _last = pos;
+                var block = new short[data.Length];
+                for (var i = 0; i < data.Length; i++)
+                {
+                    var v = Mathf.Clamp(data[i], -1f, 1f);
+                    block[i] = (short)(v * 32767f);
+                    _buffer.Add(block[i]);
+                }
+                var rms = WavPcm.Rms(block, 0, block.Length);
+                if (SilenceGate.IsSpeech(rms)) _heard = true;
+                if (_buffer.Count > Rate * 12) return true;
+                return _gate.ShouldStop(rms, _heard);
             }
-            var rms = WavPcm.Rms(block, 0, block.Length);
-            if (SilenceGate.IsSpeech(rms)) _heard = true;
-            if (_buffer.Count > Rate * 12) return true;
-            return _gate.ShouldStop(rms, _heard);
+            catch (System.Exception e)
+            {
+                Safe.Warn("mic pump", e);
+                return false;
+            }
         }
 
         public byte[] StopToWav()

@@ -4,9 +4,8 @@ using System.Text.RegularExpressions;
 namespace Daedalus.Gtag.Voice
 {
     /// <summary>
-    /// Local wake-word policy. The in-game plugin uses Windows SAPI KeywordRecognizer
-    /// (a tiny CFG matcher already on Steam PC) with the grammar "Daedalus" / "Hey Daedalus".
-    /// This type is the fallback text/score helper and never ships provider keys.
+    /// Local wake-word policy. The in-game plugin spots "Daedalus" with Vosk on the
+    /// Unity microphone; this helper matches the same phrase in text. No provider keys.
     /// </summary>
     public static class WakeWord
     {

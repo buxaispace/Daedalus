@@ -349,7 +349,7 @@ One headset turn: Muse transcribes the clip, Daedalus 1.2 (or the speech writer 
 
 Multipart `file`/`audio` is also accepted. Silent clips return `{"reply":"","actions":[],"ok":true}` without calling the writer.
 
-**Success (200):** `reply`, `conversation_id`, `model`, `actions` (type/value objects such as `time`, `weather`, `room`, `outfit`, `outfit_save`, `report`), optional `audio`.
+**Success (200):** `reply`, `heard` (transcribed user text, not logged), `conversation_id`, `model`, `actions` (type/value objects such as `time`, `weather`, `room`, `outfit`, `outfit_save`, `report`), optional `audio`.
 
 Report actions are never inferred unless the player asked to report someone. The plugin still refuses to report the local player.
 

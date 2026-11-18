@@ -40,4 +40,18 @@ namespace BepInEx
             public static ManualLogSource CreateLogSource(string name) => new ManualLogSource();
         }
     }
+
+    public static class Paths
+    {
+        public static string ConfigPath = ".";
+        public static string PluginPath = ".";
+        public static string GameRootPath = ".";
+        public static string BepInExRootPath = ".";
+    }
+
+    public class BaseUnityPlugin : UnityEngine.MonoBehaviour
+    {
+        public ManualLogSource Logger { get; } = new ManualLogSource();
+        public Configuration.ConfigFile Config { get; } = new Configuration.ConfigFile();
+    }
 }

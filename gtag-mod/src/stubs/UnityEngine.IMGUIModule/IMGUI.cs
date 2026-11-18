@@ -35,8 +35,6 @@ namespace UnityEngine
         public static GUIContent none => new GUIContent();
     }
 
-    public enum FontStyle { Normal, Bold, Italic, BoldAndItalic }
-    public enum TextAnchor { UpperLeft, UpperCenter, UpperRight, MiddleLeft, MiddleCenter, MiddleRight, LowerLeft, LowerCenter, LowerRight }
     public enum ScaleMode { StretchToFill, ScaleAndCrop, ScaleToFit }
 
     public class GUISkin : Object
@@ -86,12 +84,6 @@ namespace UnityEngine
         public static Matrix4x4 identity => new Matrix4x4();
         public static Matrix4x4 TRS(Vector3 pos, Quaternion q, Vector3 s) => new Matrix4x4();
         public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b) => a;
-    }
-
-    public struct Quaternion
-    {
-        public static Quaternion identity => new Quaternion();
-        public static Quaternion Euler(float x, float y, float z) => new Quaternion();
     }
 
     public class Event

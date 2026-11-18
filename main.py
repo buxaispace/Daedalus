@@ -18976,6 +18976,7 @@ async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthoriza
         payload = {
             "ok": True,
             "reply": final,
+            "heard": user_text[:500],
             "conversation_id": conv.id,
             "model": label,
             "model_requested": slug,

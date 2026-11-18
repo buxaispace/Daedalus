@@ -96,6 +96,7 @@ namespace Daedalus.Gtag.Net
         {
             var result = new TurnResult { Status = status, Ok = status >= 200 && status < 300 };
             result.Reply = ReadString(json, "reply");
+            result.Heard = ReadString(json, "heard");
             result.Model = ReadString(json, "model");
             result.Error = ReadString(json, "error");
             if (string.IsNullOrEmpty(result.Error)) result.Error = ReadString(json, "detail");

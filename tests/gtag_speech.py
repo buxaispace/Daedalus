@@ -212,6 +212,7 @@ def http_checks():
             check("outfit save action", out.get("actions") == [{"type": "outfit_save", "value": "1"}], str(out.get("actions")))
             check("audio attached", str(out.get("audio") or "").startswith("data:audio/"))
             check("premium label is 1.2", out.get("model") == "Daedalus 1.2", str(out.get("model")))
+            check("heard is returned to the client", out.get("heard") == "save outfit 1", str(out.get("heard")))
             check("muse was called", transcribe_calls and transcribe_calls[0]["url"].endswith("/audio/transcriptions"), str(transcribe_calls))
             check("muse model id", transcribe_calls[0]["json"]["model"] == "meta/muse-voice-transcribe-1.0")
             blob = captured.get("blob") or ""

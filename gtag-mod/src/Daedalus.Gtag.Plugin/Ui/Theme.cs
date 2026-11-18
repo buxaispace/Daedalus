@@ -23,25 +23,29 @@ namespace Daedalus.Gtag.Ui
         public static void Ensure()
         {
             if (Round != null && Round != Texture2D.whiteTexture && Title.fontSize > 0) return;
-            Round = Rounded(64, 18);
-            Pill = Rounded(128, 32);
-            Ring = MakeRing(64, 6);
-            Logo = Assets.Logo();
-            Title = Label(20, true, TextAnchor.MiddleLeft);
-            Body = Label(14, false, TextAnchor.UpperLeft);
-            Body.wordWrap = true;
-            Button = new GUIStyle(Title)
+            try
             {
-                fontSize = 14,
-                alignment = TextAnchor.MiddleCenter,
-                padding = new RectOffset(18, 18, 8, 8)
-            };
-            Button.normal.background = Pill;
-            Button.hover.background = Pill;
-            Button.normal.textColor = White;
-            PanelBox = new GUIStyle();
-            PanelBox.normal.background = Round;
-            PanelBox.padding = new RectOffset(16, 16, 14, 14);
+                Round = Rounded(64, 18);
+                Pill = Rounded(128, 32);
+                Ring = MakeRing(64, 6);
+                Logo = Assets.Logo();
+                Title = Label(28, true, TextAnchor.MiddleLeft);
+                Body = Label(18, false, TextAnchor.UpperLeft);
+                Body.wordWrap = true;
+                Button = new GUIStyle(Title)
+                {
+                    fontSize = 14,
+                    alignment = TextAnchor.MiddleCenter,
+                    padding = new RectOffset(18, 18, 8, 8)
+                };
+                Button.normal.background = Pill;
+                Button.hover.background = Pill;
+                Button.normal.textColor = White;
+                PanelBox = new GUIStyle();
+                PanelBox.normal.background = Round;
+                PanelBox.padding = new RectOffset(16, 16, 14, 14);
+            }
+            catch (Exception e) { Safe.Warn("theme", e); }
         }
 
         static GUIStyle Label(int size, bool title, TextAnchor align)
@@ -52,7 +56,8 @@ namespace Daedalus.Gtag.Ui
             s.alignment = align;
             s.normal.textColor = White;
             s.wordWrap = true;
-            s.font = Assets.Font(title);
+            var font = Assets.Font(title);
+            if (font != null) s.font = font;
             return s;
         }
 
