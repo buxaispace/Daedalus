@@ -309,20 +309,24 @@ def markdown_to_docs_html_simple(chunks: List[Tuple[str, str, str]]) -> str:
 
 
 _DOCS_EXTRA_CSS = """
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/static/fonts/ibm-plex-mono-400.woff2") format("woff2"); }
 .ad-wrap { max-width: 920px; }
-.ad-toc { display:flex; flex-wrap:wrap; gap:8px 14px; margin: 8px 0 28px; }
-.ad-toc a { color:#9a9aa6; font-size:0.84rem; }
-.ad-code { background:#0c0c10; border:1px solid rgba(255,255,255,0.1); border-radius:12px; margin:12px 0 16px; overflow:hidden; }
-.ad-code-head { display:flex; justify-content:space-between; padding:8px 12px; color:#8e8e98; font-size:0.75rem; border-bottom:1px solid rgba(255,255,255,0.08); letter-spacing:0.04em; text-transform:uppercase; }
-.ad-code pre { margin:0; padding:14px 16px; overflow-x:auto; font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace; font-size:0.8rem; line-height:1.55; color:#e4e4ea; }
+.ad-toc { display:flex; flex-wrap:wrap; gap:8px; margin: 8px 0 28px; }
+.ad-toc a { color:#9a9aa6; font-size:0.82rem; border:1px solid rgba(255,255,255,0.12); border-radius:999px; padding:6px 12px; }
+.ad-toc a:hover { color:#f4f4f6; border-color:rgba(255,255,255,0.28); text-decoration:none; }
+.ad-code { background:#0c0c10; border:1px solid rgba(255,255,255,0.1); border-radius:16px; margin:12px 0 16px; overflow:hidden; }
+.ad-code-head { display:flex; justify-content:space-between; padding:8px 14px; color:#8e8e98; font-size:0.75rem; border-bottom:1px solid rgba(255,255,255,0.08); letter-spacing:0.08em; text-transform:uppercase; }
+.ad-code pre { margin:0; padding:14px 16px; overflow-x:auto; font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace; font-size:0.8rem; line-height:1.55; color:#e4e4ea; scrollbar-width:thin; }
 .ad-code code { font-family:inherit; }
 .ad-tabs { display:flex; flex-wrap:wrap; gap:6px; margin: 8px 0 14px; }
-.ad-tab { background:#111116; color:#c9c9d3; border:1px solid rgba(255,255,255,0.1); border-radius:999px; padding:6px 12px; font:inherit; font-size:0.82rem; cursor:pointer; }
+.ad-tab { background:#111116; color:#c9c9d3; border:1px solid rgba(255,255,255,0.1); border-radius:999px; padding:7px 12px; font:inherit; font-size:0.82rem; cursor:pointer; }
+.ad-tab:hover { border-color:rgba(255,255,255,0.28); }
 .ad-tab.is-on { background:#ececf1; color:#0a0a0c; border-color:#ececf1; }
+.ad-tab:focus-visible { outline:2px solid #fff; outline-offset:2px; }
 .ad-panel { display:none; }
 .ad-panel.is-on { display:block; }
 .ad-lead-mini { color:#9a9aa6; font-size:0.92rem; margin-bottom:10px; }
-code { background:#16161c; padding:1px 5px; border-radius:4px; font-size:0.86em; }
+code { background:#16161c; padding:1px 6px; border-radius:8px; font-size:0.86em; }
 """
 
 _DOCS_SCRIPT = """<script>
