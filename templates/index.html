@@ -1066,7 +1066,8 @@
   </style>
 </head>
 <body>
-  <a class="skip-link" href="#ld-top">Skip to content</a>
+  <a class="skip-link" href="#ld-top" id="skip-link">Skip to content</a>
+  <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="site-banner"></div>
   <div id="space-bg" aria-hidden="true">
     <canvas id="auth-space-canvas"></canvas>
@@ -1291,18 +1292,21 @@
                   <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
                   <span id="user-label"></span>
                 </button>
-                <div id="account-menu" class="account-menu" hidden>
-                  <button type="button" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary chat</button>
-                  <button type="button" id="share-chat-btn" title="Copy a read-only share link">Share chat</button>
-                  <button type="button" id="memory-btn">Memory</button>
-                  <button type="button" id="settings-btn">Settings</button>
-                  <button type="button" id="routines-btn">Routines</button>
-                  <button type="button" id="dev-btn" style="display:none">Dev</button>
-                  <button type="button" id="plans-btn">Plans</button>
-                  <button type="button" id="invite-open">Invite a friend</button>
-                  <a id="admin-link" href="/admin/users" style="display:none">Admin</a>
-                  <button type="button" id="reset-btn">Reset chat</button>
-                  <button type="button" id="logout-btn">Log out</button>
+                <div id="account-menu" class="account-menu" role="menu" hidden>
+                  <button type="button" role="menuitem" id="temp-chat-btn" title="Temporary chat that is not saved">Temporary chat</button>
+                  <button type="button" role="menuitem" id="share-chat-btn" title="Copy a read-only share link">Share chat</button>
+                  <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" id="memory-btn">Memory</button>
+                  <button type="button" role="menuitem" id="settings-btn">Settings</button>
+                  <button type="button" role="menuitem" id="routines-btn">Routines</button>
+                  <button type="button" role="menuitem" id="dev-btn" style="display:none">Dev</button>
+                  <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" id="plans-btn">Plans</button>
+                  <button type="button" role="menuitem" id="invite-open">Invite a friend</button>
+                  <a id="admin-link" href="/admin/users" role="menuitem" style="display:none">Admin</a>
+                  <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" id="reset-btn">Reset chat</button>
+                  <button type="button" role="menuitem" id="logout-btn">Log out</button>
                 </div>
               </div>
             </div>
@@ -1372,10 +1376,10 @@
     </div>
   </div>
 
-  <div id="plans-modal" class="safe-overlay">
+  <div id="plans-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="plans-title">
     <div class="plans-card">
       <div id="plans-upsell-banner"></div>
-      <h2>Upgrade Your Plan</h2>
+      <h2 id="plans-title">Upgrade Your Plan</h2>
       <p class="sub" id="plans-sub" style="color:var(--muted);font-size:0.88rem;margin-top:4px;">Plus $4/mo. Premium $8/mo ($4.50 your first month). Dev $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew.</p>
       <div class="plans-grid">
         <div class="plan-box">
@@ -1393,7 +1397,7 @@
           </div>
           <button type="button" disabled id="btn-free">Current plan</button>
         </div>
-        <div class="plan-box">
+        <div class="plan-box featured">
           <div>
             <h3>Plus</h3>
             <div class="price">$4/mo</div>
@@ -1479,41 +1483,81 @@
       </div>
     </div>
   </div>
-  <div id="settings-modal" class="safe-overlay">
-    <div class="sheet-card" style="max-width:520px">
-      <h2>Settings</h2>
-      <p>Personal API keys let your own client (for example a private in-game assistant) call Daedalus as you. Keys are issued by AstroVectAI. The full key is shown once. We store only a hash.</p>
-      <p id="api-keys-cap" style="font-size:0.8rem;color:#9a9aa4"></p>
-      <div id="api-keys-list"></div>
-      <div id="api-key-once" style="display:none;margin:10px 0 0;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#f4f4f6;background:#0c0c10;border:1px solid rgba(255,255,255,0.16);border-radius:10px;padding:10px 12px"></div>
-      <h3 style="font-size:0.95rem;margin-top:18px">Speaking voice</h3>
-      <p>Choose how Daedalus sounds when Talk reads replies out loud.</p>
-      <label class="settings-voice-label" for="speech-voice">Voice</label>
-      <select id="speech-voice">
-        <option value="nadine">Nadine</option>
-        <option value="jonah">Jonah</option>
-        <option value="tabitha">Tabitha</option>
-        <option value="soren">Soren</option>
-        <option value="elowen">Elowen</option>
-        <option value="vincent">Vincent</option>
-        <option value="jocelyn">Jocelyn</option>
-        <option value="marielle">Marielle</option>
-        <option value="lucian">Lucian</option>
-        <option value="kieran">Kieran</option>
-      </select>
-      <label class="settings-voice-label" for="speech-speed">Speed</label>
-      <select id="speech-speed">
-        <option value="0.85">Slower</option>
-        <option value="1">Normal</option>
-        <option value="1.2">Faster</option>
-      </select>
-      <h3 style="font-size:0.95rem;margin-top:14px">New key</h3>
-      <label class="settings-voice-label" for="api-key-name">Key name</label>
-      <input id="api-key-name" placeholder="Name (e.g. game mod)" maxlength="80" />
-      <p id="api-keys-err" style="display:none;font-size:0.8rem;color:#c9c9d3;margin:8px 0 0"></p>
-      <div class="sheet-actions">
-        <button type="button" class="sheet-go" id="api-key-create">Create key</button>
-        <button type="button" class="sheet-ghost" id="api-key-copy" style="display:none">Copy key</button>
+  <div id="settings-modal" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="sheet-card settings-sheet">
+      <h2 id="settings-title">Settings</h2>
+      <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" class="settings-tab is-on" role="tab" aria-selected="true" data-settings-tab="account">Account</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="model">Model</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="appearance">Appearance</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="voice">Voice</button>
+        <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="connections">Connections</button>
+      </div>
+      <div class="settings-panel is-on" data-settings-panel="account" role="tabpanel">
+        <p>Personal API keys let your own client (for example a private in-game assistant) call Daedalus as you. Keys are issued by AstroVectAI. The full key is shown once. We store only a hash.</p>
+        <p id="api-keys-cap" class="settings-meta"></p>
+        <div id="api-keys-list"></div>
+        <div id="api-key-once" class="api-key-once"></div>
+        <h3 class="settings-h3">New key</h3>
+        <label class="settings-voice-label" for="api-key-name">Key name</label>
+        <input id="api-key-name" placeholder="Name (e.g. game mod)" maxlength="80" />
+        <p id="api-keys-err" class="settings-err" style="display:none"></p>
+        <div class="sheet-actions settings-account-actions">
+          <button type="button" class="sheet-go" id="api-key-create">Create key</button>
+          <button type="button" class="sheet-ghost" id="api-key-copy" style="display:none">Copy key</button>
+        </div>
+      </div>
+      <div class="settings-panel" data-settings-panel="model" role="tabpanel" hidden>
+        <p>Pick a model from the composer. Settings here only explain what each one does.</p>
+        <p id="settings-model-now" class="settings-meta"></p>
+        <ul class="settings-list">
+          <li><strong>Daedalus 1.0</strong> — fast replies on every plan, with live prices and weather.</li>
+          <li><strong>Daedalus 1.1</strong> — Plus and above. Checklist plus a review pass for math, proofs, and code.</li>
+          <li><strong>Daedalus 1.2</strong> — Premium and Dev. Checks the draft, verifies math, and repairs what fails.</li>
+        </ul>
+        <p>Code mode asks for complete, runnable code. Deep research plans searches and writes a cited report. Both stay off until you turn them on in the composer.</p>
+      </div>
+      <div class="settings-panel" data-settings-panel="appearance" role="tabpanel" hidden>
+        <p>Daedalus is black, gray, and white. Layout width is stored on this device only.</p>
+        <label class="settings-voice-label" for="chat-width">Chat width</label>
+        <select id="chat-width">
+          <option value="auto">Auto</option>
+          <option value="wide">Wide</option>
+          <option value="compact">Compact</option>
+        </select>
+        <p class="settings-meta">Auto follows the window. Wide uses the full desktop column. Compact keeps a narrower reading column.</p>
+      </div>
+      <div class="settings-panel" data-settings-panel="voice" role="tabpanel" hidden>
+        <h3 class="settings-h3">Speaking voice</h3>
+        <p>Choose how Daedalus sounds when Talk reads replies out loud.</p>
+        <label class="settings-voice-label" for="speech-voice">Voice</label>
+        <select id="speech-voice">
+          <option value="nadine">Nadine</option>
+          <option value="jonah">Jonah</option>
+          <option value="tabitha">Tabitha</option>
+          <option value="soren">Soren</option>
+          <option value="elowen">Elowen</option>
+          <option value="vincent">Vincent</option>
+          <option value="jocelyn">Jocelyn</option>
+          <option value="marielle">Marielle</option>
+          <option value="lucian">Lucian</option>
+          <option value="kieran">Kieran</option>
+        </select>
+        <label class="settings-voice-label" for="speech-speed">Speed</label>
+        <select id="speech-speed">
+          <option value="0.85">Slower</option>
+          <option value="1">Normal</option>
+          <option value="1.2">Faster</option>
+        </select>
+      </div>
+      <div class="settings-panel" data-settings-panel="connections" role="tabpanel" hidden>
+        <p>Connect apps from the header chip, or open the catalog here. Tokens stay encrypted and are never shown again.</p>
+        <div class="sheet-actions">
+          <button type="button" class="sheet-go" id="settings-open-apps">Open connections</button>
+        </div>
+        <p class="settings-meta">Memory, routines, and coding providers stay in the account menu. Dev keys are stored encrypted and launches open a pull request — never a merge.</p>
+      </div>
+      <div class="sheet-actions settings-foot">
         <button type="button" class="sheet-ghost" id="settings-close">Close</button>
       </div>
     </div>
@@ -1615,14 +1659,36 @@
     const SVG_LOCK = '<svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
     const SVG_COPY = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 
+    const CHAT_WIDTH_KEY = "daedalus_chat_width";
+    function chatWidthPref() {
+      const raw = (localStorage.getItem(CHAT_WIDTH_KEY) || "auto").toLowerCase();
+      return raw === "wide" || raw === "compact" ? raw : "auto";
+    }
     function searchDeviceAndAdaptLayout() {
       const width = window.innerWidth || document.documentElement.clientWidth || screen.width;
       const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-      document.body.classList.toggle("layout-stretched", width >= 1024 && !isMobile);
-      document.body.classList.toggle("layout-compact", width < 1024 || isMobile);
+      const pref = chatWidthPref();
+      const stretched = pref === "wide" ? true : pref === "compact" ? false : (width >= 1024 && !isMobile);
+      const compact = pref === "compact" ? true : pref === "wide" ? false : (width < 1024 || isMobile);
+      document.body.classList.toggle("layout-stretched", stretched);
+      document.body.classList.toggle("layout-compact", compact);
     }
     window.addEventListener("resize", searchDeviceAndAdaptLayout);
     searchDeviceAndAdaptLayout();
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      if (!el || !msg) return;
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(function () { el.classList.remove("show"); }, 2200);
+    }
+    function setSkip(href, label) {
+      const skip = document.getElementById("skip-link");
+      if (!skip) return;
+      skip.setAttribute("href", href);
+      skip.textContent = label;
+    }
 
     function escapeHtml(str) {
       return (str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
@@ -1633,7 +1699,8 @@
       if (!codeEl) return;
       try {
         await navigator.clipboard.writeText(codeEl.textContent);
-        const orig = btn.textContent; btn.textContent = "Copied ✓";
+        const orig = btn.textContent; btn.textContent = "Copied";
+        if (typeof showToast === "function") showToast("Copied");
         setTimeout(() => { btn.textContent = orig; }, 1800);
       } catch (e) {}
     };
@@ -2597,7 +2664,7 @@ window.previewHtmlArtifact = function(btn) {
         btn.title = shown || "Account";
       }
     }
-    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} document.documentElement.classList.add("in-chat"); landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; setAccountIdentity(shown); setStatus("Ready"); maybeShowWelcome(); }
+    function showChatUI(name) { try { sessionStorage.setItem("daed_in_app", "1"); } catch (e) {} document.documentElement.classList.add("in-chat"); landingEl.classList.remove("open"); authScreen.style.display = "none"; chatScreen.style.display = "flex"; if (typeof hideSpaceBg === "function") hideSpaceBg(); setTimeout(applyLandingPrefill, 0); const shown = name || localStorage.getItem("nebula_name") || ""; setAccountIdentity(shown); setStatus("Ready"); setSkip("#message", "Skip to message"); maybeShowWelcome(); }
     const LIVE_STATUS = {"Thinking…": 1, "busy, retrying…": 1, "still working…": 1};
     function visibleLiveStatus(text) {
       const t = (text || "").trim();
@@ -3563,7 +3630,13 @@ window.previewHtmlArtifact = function(btn) {
       cards.forEach(c => {
         const card = document.createElement("div");
         card.className = "starter-card";
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.setAttribute("aria-label", c.title);
         card.innerHTML = '<div class="starter-card-head">' + c.svg + '<span>' + escapeHtml(c.title) + '</span></div><p>' + escapeHtml(c.desc) + '</p>';
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); card.click(); }
+        });
         card.addEventListener("click", () => {
           if (c.action === "upload") {
             if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
@@ -3594,7 +3667,7 @@ window.previewHtmlArtifact = function(btn) {
       const body = div && div.querySelector(".body");
       const text = (body && (body.innerText || body.textContent) || "").trim();
       if (!text) return;
-      const done = () => setStatus("Copied", "var(--green)");
+      const done = () => { setStatus("Copied"); showToast("Copied"); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(done);
       else done();
     }
@@ -4857,15 +4930,76 @@ window.previewHtmlArtifact = function(btn) {
       }
       if (copy) copy.style.display = revealedApiKey ? "inline-flex" : "none";
     }
+    function setSettingsTab(id) {
+      const tabs = document.querySelectorAll(".settings-tab");
+      const panels = document.querySelectorAll(".settings-panel");
+      tabs.forEach(function (tab) {
+        const on = tab.getAttribute("data-settings-tab") === id;
+        tab.classList.toggle("is-on", on);
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+      });
+      panels.forEach(function (panel) {
+        const on = panel.getAttribute("data-settings-panel") === id;
+        panel.classList.toggle("is-on", on);
+        panel.hidden = !on;
+      });
+    }
+    document.querySelectorAll(".settings-tab").forEach(function (tab) {
+      tab.addEventListener("click", function () { setSettingsTab(tab.getAttribute("data-settings-tab")); });
+    });
+    const settingsTabs = document.querySelector(".settings-tabs");
+    if (settingsTabs) {
+      settingsTabs.addEventListener("keydown", function (e) {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        const tabs = Array.prototype.slice.call(document.querySelectorAll(".settings-tab"));
+        const i = tabs.findIndex(function (t) { return t.classList.contains("is-on"); });
+        if (i < 0) return;
+        e.preventDefault();
+        const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+        setSettingsTab(next.getAttribute("data-settings-tab"));
+        next.focus();
+      });
+    }
     async function openSettings() {
       showApiKeysErr("");
       showOnceKey("");
+      setSettingsTab("account");
+      const now = document.getElementById("settings-model-now");
+      if (now) now.textContent = "Current composer model: " + displayModelName({}, []);
+      const widthEl = document.getElementById("chat-width");
+      if (widthEl) widthEl.value = chatWidthPref();
       if (settingsModal) settingsModal.classList.add("open");
       await loadApiKeys();
     }
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
     const settingsClose = document.getElementById("settings-close");
     if (settingsClose) settingsClose.addEventListener("click", () => { if (settingsModal) settingsModal.classList.remove("open"); showOnceKey(""); });
+    if (settingsModal) settingsModal.addEventListener("click", function (e) {
+      if (e.target === settingsModal) { settingsModal.classList.remove("open"); showOnceKey(""); }
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      ["settings-modal", "memory-modal", "invite-modal", "routines-modal", "dev-modal", "plans-modal", "welcome-modal", "cashapp-pay-modal"].forEach(function (id) {
+        const m = document.getElementById(id);
+        if (m && m.classList.contains("open")) m.classList.remove("open");
+      });
+    });
+    const settingsOpenApps = document.getElementById("settings-open-apps");
+    if (settingsOpenApps) settingsOpenApps.addEventListener("click", function () {
+      if (settingsModal) settingsModal.classList.remove("open");
+      const appsBtn = document.getElementById("apps-btn");
+      if (appsBtn) appsBtn.click();
+    });
+    const chatWidthEl = document.getElementById("chat-width");
+    if (chatWidthEl) {
+      chatWidthEl.value = chatWidthPref();
+      chatWidthEl.addEventListener("change", function () {
+        localStorage.setItem(CHAT_WIDTH_KEY, chatWidthEl.value || "auto");
+        searchDeviceAndAdaptLayout();
+        showToast("Layout updated");
+      });
+    }
     const apiKeyCreate = document.getElementById("api-key-create");
     if (apiKeyCreate) apiKeyCreate.addEventListener("click", async () => {
       showApiKeysErr("");
@@ -4882,7 +5016,7 @@ window.previewHtmlArtifact = function(btn) {
     const apiKeyCopy = document.getElementById("api-key-copy");
     if (apiKeyCopy) apiKeyCopy.addEventListener("click", async () => {
       if (!revealedApiKey) return;
-      try { await navigator.clipboard.writeText(revealedApiKey); }
+      try { await navigator.clipboard.writeText(revealedApiKey); showToast("API key copied"); }
       catch (e) { prompt("API key:", revealedApiKey); }
     });
     function inviteUrl() { return referralCode ? (location.origin.replace(/\/$/, "") + "/?ref=" + encodeURIComponent(referralCode)) : ""; }
@@ -4898,7 +5032,7 @@ window.previewHtmlArtifact = function(btn) {
     if (inviteCopy) inviteCopy.addEventListener("click", async () => {
       const url = inviteUrl();
       if (!url) return;
-      try { await navigator.clipboard.writeText(url); setStatus("Invite link copied", "var(--green)"); }
+      try { await navigator.clipboard.writeText(url); setStatus("Invite link copied"); showToast("Invite link copied"); }
       catch (e) { prompt("Invite link:", url); }
     });
     async function loadRoutines() {
@@ -5198,6 +5332,7 @@ window.previewHtmlArtifact = function(btn) {
       document.documentElement.classList.remove("in-chat");
       authScreen.style.display = "none"; chatScreen.style.display = "none";
       landingEl.classList.add("open");
+      setSkip("#ld-top", "Skip to content");
       showSpaceBg();
     }
     function openAuthFromLanding(mode) {
@@ -5206,6 +5341,7 @@ window.previewHtmlArtifact = function(btn) {
       setAuthMode(mode === "register" ? "register" : "login");
       mountTurnstile();
       authScreen.style.display = "flex"; chatScreen.style.display = "none";
+      setSkip("#auth-email", "Skip to sign in");
       showSpaceBg();
       (isRegister ? authName : authEmail).focus();
     }
@@ -5948,6 +6084,151 @@ window.previewHtmlArtifact = function(btn) {
         padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
       }
       html.in-chat body.kb-open #chat { padding-bottom: 148px; }
+    }
+    /* Premium polish: rounded surfaces, toasts, settings tabs, landing, dialogs. Last layer. */
+    :root {
+      --radius-xs: 8px; --radius-sm: 12px; --radius-md: 16px; --radius-lg: 20px; --radius-xl: 24px;
+      --shadow-sheet: 0 28px 80px rgba(0,0,0,0.58), 0 0 0 1px rgba(255,255,255,0.05);
+    }
+    button::-moz-focus-inner, input::-moz-focus-inner { border: 0; padding: 0; }
+    textarea { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.14) transparent; }
+    .ld-card, .ld-plan, .ld-prompt, .ld-faq details {
+      border-radius: var(--radius-lg); background: #0c0c10;
+      border: 1px solid rgba(255,255,255,0.10);
+      transition: border-color .18s var(--ease), box-shadow .18s var(--ease), transform .18s var(--ease);
+    }
+    .ld-card:hover, .ld-plan:hover, .ld-prompt:hover {
+      border-color: rgba(255,255,255,0.22);
+      box-shadow: 0 16px 40px rgba(0,0,0,0.28);
+      transform: translateY(-1px);
+    }
+    .ld-plan.featured {
+      border-color: #fff; background: #121218;
+      box-shadow: 0 0 0 1px #fff inset, 0 18px 44px rgba(0,0,0,0.32);
+    }
+    .ld-btn, .ld-btn.solid { border-radius: 999px; }
+    .ld-nav { border-bottom-color: rgba(255,255,255,0.07); }
+    .ld-hero { scroll-margin-top: 72px; }
+    .ld-section { scroll-margin-top: 72px; }
+    .ld-faq summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .ld-faq summary::after {
+      content: ""; width: 8px; height: 8px; flex: none; border-right: 1.6px solid #c8c8ce; border-bottom: 1.6px solid #c8c8ce;
+      transform: rotate(45deg); margin-top: -4px; transition: transform .18s var(--ease);
+    }
+    .ld-faq details[open] summary::after { transform: rotate(225deg); margin-top: 2px; }
+    .ld-tag, .ld-pill { border-radius: 999px; }
+    .ld-stats div { padding-right: 24px; }
+    .auth-card {
+      border-radius: var(--radius-xl); padding: 32px 28px;
+      box-shadow: var(--shadow-sheet);
+    }
+    .auth-card input { border-radius: var(--radius-sm); transition: border-color .16s var(--ease), box-shadow .16s var(--ease); }
+    .auth-card input:focus { border-color: rgba(255,255,255,0.5); box-shadow: 0 0 0 3px rgba(255,255,255,0.08); }
+    .auth-card .btn-primary { border-radius: 999px; min-height: 46px; letter-spacing: -0.01em; }
+    .auth-logo img { border-radius: 14px; }
+    .sheet-card, .welcome-card, .plans-card, .ld-upd-card, .apps-card, .apps-sheet-card, .cashapp-pay-card {
+      border-radius: var(--radius-xl);
+    }
+    .plan-box { border-radius: var(--radius-lg); }
+    .plan-box.featured { border-color: #fff; box-shadow: 0 0 0 1px #fff inset; background: #14141a; }
+    .plan-box button { border-radius: 999px; min-height: 42px; }
+    #toast {
+      position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%) translateY(8px); z-index: 120;
+      max-width: min(420px, calc(100vw - 24px));
+      background: #16161b; color: #f4f4f6; border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 999px; padding: 10px 16px; font-size: 0.84rem; font-weight: 550;
+      box-shadow: 0 16px 40px rgba(0,0,0,0.45); opacity: 0; pointer-events: none;
+      transition: opacity .2s var(--ease), transform .2s var(--ease);
+    }
+    #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .settings-sheet { max-width: 560px; max-height: min(88dvh, 760px); overflow: auto; padding: 22px 22px 16px; }
+    .settings-tabs {
+      display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 16px;
+      padding: 4px; background: #0a0a0e; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
+    }
+    .settings-tab {
+      flex: 1 1 auto; min-height: 36px; border: 0; background: transparent; color: #9a9aa4;
+      border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 0.78rem; font-weight: 600;
+      cursor: pointer; letter-spacing: -0.01em;
+    }
+    .settings-tab:hover { color: #f4f4f6; background: rgba(255,255,255,0.04); }
+    .settings-tab.is-on { background: #fff; color: #050507; }
+    .settings-panel[hidden] { display: none !important; }
+    .settings-h3 { font-size: 0.92rem; margin: 16px 0 6px; }
+    .settings-meta { font-size: 0.8rem; color: #9a9aa4; margin: 8px 0 12px; line-height: 1.5; }
+    .settings-err { font-size: 0.8rem; color: #c9c9d3; margin: 8px 0 0; }
+    .settings-list { list-style: none; display: grid; gap: 10px; margin: 8px 0 14px; }
+    .settings-list li { font-size: 0.86rem; color: #c8c8ce; line-height: 1.5; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; background: #0c0c10; }
+    .settings-list strong { color: #f4f4f6; }
+    .settings-foot { margin-top: 8px; justify-content: flex-end; }
+    #api-key-once, .api-key-once {
+      display: none; margin: 10px 0 0; white-space: pre-wrap; word-break: break-all;
+      font-family: var(--mono); font-size: 0.78rem; color: #f4f4f6; background: #0c0c10;
+      border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; padding: 10px 12px;
+    }
+    .menu-sep { height: 1px; background: rgba(255,255,255,0.08); margin: 6px 6px; }
+    .account-menu { border-radius: 14px; padding: 8px; min-width: 220px; }
+    .account-menu button, .account-menu a { border-radius: 10px; }
+    .badge, #plan-badge { border-radius: 999px; }
+    .header-chip, #apps-btn.header-chip, #edit-name-btn.header-chip { border-radius: 12px; }
+    .deep-toggle { min-height: 32px; }
+    #code-mode-btn[aria-pressed="true"], .deep-toggle[aria-pressed="true"] {
+      box-shadow: 0 0 0 1px #fff;
+    }
+    .code-block-wrap, .code-block-pre, .inline-code, .wasm-output-box, .code-pill, #invite-code, .tool-name, #api-key-once, .file-badge-icon, .code-lang-label {
+      font-family: var(--mono);
+    }
+    .code-block-wrap { border-radius: 14px; }
+    .copy-code-btn, .run-code-btn, .dl-code-btn { border-radius: 8px; min-height: 28px; }
+    .msg.user .body { border-radius: 18px 18px 6px 18px; }
+    .msg.ai .body { border-radius: 0; }
+    .msg-actions button { border-radius: 999px; min-height: 28px; padding: 3px 10px; }
+    .starter-card { border-radius: 16px; }
+    .starter-card:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    .icon-btn { border-radius: 12px; }
+    .icon-btn.on { border-radius: 12px; }
+    .input-row { border-radius: 22px; }
+    #send-btn { border-radius: 14px; }
+    .preview { border-radius: 16px; }
+    .preview-chip { border-radius: 999px; }
+    .typing span { border-radius: 50%; }
+    .work-progress-track { border-radius: 999px; }
+    .limit-card { border-radius: 16px; }
+    .folder-chip { border-radius: 999px; }
+    #conv-search, .conv-search-wrap { border-radius: 12px; }
+    #new-chat-btn { border-radius: 14px; }
+    .conv-item { border-radius: 12px; }
+    .safe-overlay.open, #plans-modal.open, #cashapp-pay-modal.open, #welcome-modal.open, #ld-updates-panel.open {
+      animation: overlayIn .2s var(--ease);
+    }
+    .safe-overlay.open > .sheet-card,
+    .safe-overlay.open > .welcome-card,
+    .safe-overlay.open > .plans-card,
+    .safe-overlay.open > .cashapp-pay-card,
+    .safe-overlay.open > .ld-upd-card,
+    .safe-overlay.open > .apps-card,
+    #plans-modal.open > .plans-card {
+      animation: sheetIn .22s var(--ease);
+    }
+    @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes sheetIn { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: none; } }
+    @media (max-width: 720px) {
+      .account-menu {
+        position: fixed; right: 12px; left: 12px; top: auto;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        min-width: 0; width: auto; max-height: min(70dvh, 480px); overflow: auto;
+        border-radius: 18px;
+      }
+      .settings-sheet, .welcome-card, .sheet-card {
+        border-radius: 20px 20px 12px 12px;
+      }
+      #toast { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+      .settings-tab { min-height: 40px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ld-card:hover, .ld-plan:hover, .ld-prompt:hover { transform: none; }
+      #toast { transition: none; }
     }
   </style>
   <script>

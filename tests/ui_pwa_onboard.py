@@ -88,7 +88,7 @@ def main_check():
         icons = man.json().get("icons") or []
         check("manifest has 192 and 512 icons", any("192" in (i.get("sizes") or "") for i in icons) and any("512" in (i.get("sizes") or "") for i in icons))
         sw = client.get("/sw.js")
-        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v8" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
+        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v9" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
         icon192 = client.get("/static/pwa-192.png")
         icon512 = client.get("/static/pwa-512.png")
         check("pwa icons exist", icon192.status_code == 200 and icon192.content[:8] == b"\x89PNG\r\n\x1a\n" and icon512.status_code == 200)

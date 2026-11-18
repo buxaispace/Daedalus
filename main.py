@@ -153,18 +153,21 @@ def branded_404_html() -> HTMLResponse:
 <style>
 @font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400;font-display:swap;src:url("/static/fonts/instrument-sans-400.woff2") format("woff2")}
 @font-face{font-family:"Instrument Sans";font-style:normal;font-weight:600;font-display:swap;src:url("/static/fonts/instrument-sans-600.woff2") format("woff2")}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",system-ui,-apple-system,sans-serif}
-.card{max-width:440px;padding:40px 28px;text-align:center}
-img{width:56px;height:56px;margin-bottom:16px}
-h1{font-size:1.5rem;margin:0 0 10px}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",system-ui,-apple-system,sans-serif;padding:24px}
+.card{max-width:440px;padding:40px 28px;text-align:center;background:#0c0c10;border:1px solid rgba(255,255,255,0.1);border-radius:24px;box-shadow:0 24px 70px rgba(0,0,0,0.45)}
+img{width:56px;height:56px;margin-bottom:16px;border-radius:14px}
+h1{font-size:1.5rem;margin:0 0 10px;letter-spacing:-0.03em}
 p{color:#9a9aa4;line-height:1.5}
 a{color:#f4f4f6}
+a.back{display:inline-flex;margin-top:8px;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:10px 16px;text-decoration:none;font-weight:600}
+a.back:hover{background:#fff;color:#050507}
+a:focus-visible,button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 </style></head>
 <body><div class="card">
 <img src="/static/astrovect-logo-128-clear.webp" alt="AstroVectAI" width="56" height="56">
 <h1>This page is not here</h1>
 <p>Daedalus does not have that address. Head back to the app, or open Terms, Privacy, or Status from the footer.</p>
-<p><a href="/">Back to Daedalus</a></p>
+<p><a class="back" href="/">Back to Daedalus</a></p>
 </div></body></html>"""
     return HTMLResponse(page, status_code=404, headers={"Cache-Control": "no-store"})
 
@@ -12939,38 +12942,47 @@ _LEGAL_SHELL = """<!DOCTYPE html>
 * {{ box-sizing:border-box; margin:0; padding:0; }}
 body {{ background:var(--bg); color:var(--text); font-family:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }}
 a {{ color:#e4e4e7; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
-.top {{ border-bottom:1px solid var(--border); position:sticky; top:0; background:rgba(10,10,12,0.85); backdrop-filter:blur(10px); z-index:2; }}
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {{ outline:2px solid #fff; outline-offset:2px; }}
+.skip {{ position:absolute; left:12px; top:-40px; z-index:10; background:#fff; color:#050507; border-radius:999px; padding:8px 14px; font-weight:650; }}
+.skip:focus {{ top: calc(8px + env(safe-area-inset-top, 0px)); }}
+.top {{ border-bottom:1px solid var(--border); position:sticky; top:0; background:rgba(10,10,12,0.92); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); z-index:2; }}
 .wrap {{ max-width:780px; margin:0 auto; padding:0 22px; }}
-.top .wrap {{ display:flex; align-items:center; justify-content:space-between; height:58px; }}
-.brand {{ color:var(--text); font-weight:650; letter-spacing:-0.01em; }} .brand span {{ color:var(--muted); font-weight:500; }}
-.back {{ font-size:0.86rem; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:6px 14px; }}
-main {{ padding:44px 0 30px; }}
-h1 {{ font-size:2rem; letter-spacing:-0.02em; line-height:1.2; }}
+.top .wrap {{ display:flex; align-items:center; justify-content:space-between; height:60px; gap:12px; }}
+.brand {{ color:var(--text); font-weight:650; letter-spacing:-0.02em; }} .brand span {{ color:var(--muted); font-weight:500; }}
+.back {{ font-size:0.86rem; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:8px 14px; }}
+.back:hover {{ color:var(--text); border-color:rgba(255,255,255,0.28); text-decoration:none; }}
+main {{ padding:48px 0 36px; }}
+h1 {{ font-size:clamp(1.7rem, 4vw, 2.15rem); letter-spacing:-0.03em; line-height:1.15; font-weight:650; }}
 .updated {{ color:var(--muted); font-size:0.85rem; margin:8px 0 28px; }}
 .lead {{ font-size:1.02rem; color:#d6d6de; margin-bottom:26px; }}
-h2 {{ font-size:1.1rem; margin:30px 0 8px; letter-spacing:-0.01em; }}
+h2 {{ font-size:1.12rem; margin:32px 0 10px; letter-spacing:-0.02em; }}
 p, li {{ color:#c9c9d3; font-size:0.95rem; }} p + p {{ margin-top:10px; }}
 ul {{ padding-left:20px; margin:8px 0; }} li {{ margin:5px 0; }}
-.card {{ background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:22px; margin-top:18px; }}
-label {{ display:block; font-size:0.82rem; color:var(--muted); margin:14px 0 6px; }}
-input, select, textarea {{ width:100%; background:#0c0c10; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:11px 12px; font:inherit; font-size:16px; outline:none; transition:border-color .15s; }}
-input:focus, select:focus, textarea:focus {{ border-color:rgba(255,255,255,0.35); }}
+.card {{ background:var(--panel); border:1px solid var(--border); border-radius:20px; padding:24px; margin-top:18px; box-shadow:0 16px 40px rgba(0,0,0,0.18); }}
+label {{ display:block; font-size:0.82rem; color:var(--muted); margin:14px 0 6px; font-weight:550; }}
+input, select, textarea {{ width:100%; background:#0c0c10; color:var(--text); border:1px solid var(--border); border-radius:12px; padding:11px 12px; font:inherit; font-size:16px; outline:none; transition:border-color .15s, box-shadow .15s; }}
+input:focus, select:focus, textarea:focus {{ border-color:rgba(255,255,255,0.45); box-shadow:0 0 0 3px rgba(255,255,255,0.08); }}
 textarea {{ min-height:140px; resize:vertical; }}
-.btn {{ margin-top:16px; background:var(--accent); color:#0a0a0c; border:none; border-radius:999px; padding:11px 22px; font-weight:600; cursor:pointer; font:inherit; font-weight:600; }}
+.btn {{ margin-top:16px; background:var(--accent); color:#0a0a0c; border:none; border-radius:999px; padding:12px 22px; cursor:pointer; font:inherit; font-weight:650; min-height:44px; }}
+.btn:hover {{ background:#e8e8ee; }}
 .btn:disabled {{ opacity:.6; cursor:default; }}
 .hp {{ position:absolute; left:-9999px; }}
 #form-status {{ margin-top:12px; font-size:0.9rem; }}
-footer {{ border-top:1px solid var(--border); margin-top:40px; padding:24px 0 40px; color:#6e6e78; font-size:0.84rem; }}
+footer {{ border-top:1px solid var(--border); margin-top:48px; padding:28px 0 44px; color:#6e6e78; font-size:0.84rem; }}
 footer .wrap {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }}
-footer nav a {{ color:var(--muted); margin-left:16px; }} footer nav a:first-child {{ margin-left:0; }}
+footer nav {{ display:flex; flex-wrap:wrap; gap:8px 16px; }}
+footer nav a {{ color:var(--muted); }} footer nav a:hover {{ color:var(--text); }}
 footer nav a[aria-current] {{ color:var(--text); }}
-.ph {{ background: rgba(255, 255, 255, 0.08); color: #f4f4f6; border-radius: 4px; padding: 0 4px; font-weight: 650; }}
-table {{ width: 100%; border-collapse: collapse; margin: 12px 0 16px; }}
-th, td {{ border: 1px solid var(--border); padding: 8px 10px; text-align: left; color: #c9c9d3; font-size: 0.92rem; }}
-th {{ color: var(--text); font-weight: 650; }}
+.ph {{ background: rgba(255, 255, 255, 0.08); color: #f4f4f6; border-radius: 8px; padding: 0 6px; font-weight: 650; }}
+table {{ width: 100%; border-collapse: collapse; margin: 12px 0 16px; overflow:hidden; border-radius:12px; }}
+th, td {{ border: 1px solid var(--border); padding: 10px 12px; text-align: left; color: #c9c9d3; font-size: 0.92rem; }}
+th {{ color: var(--text); font-weight: 650; background:#14141a; }}
+code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#16161c; padding:1px 6px; border-radius:8px; font-size:0.86em; }}
+@media (max-width: 640px) {{ .top .wrap {{ height:auto; min-height:56px; padding:10px 0; }} .brand span {{ display:none; }} }}
 </style></head><body>
+<a class="skip" href="#legal-main">Skip to content</a>
 <div class="top"><div class="wrap"><a class="brand" href="/">Daedalus <span>by AstroVectAI</span></a><a class="back" href="/">Back to Daedalus</a></div></div>
-<main><div class="wrap"><h1>{title}</h1><div class="updated">Last updated {updated}</div>{body}</div></main>
+<main id="legal-main"><div class="wrap"><h1>{title}</h1><div class="updated">Last updated {updated}</div>{body}</div></main>
 <footer><div class="wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav>{nav}</nav></div></footer>
 {script}
 </body></html>"""
@@ -13485,18 +13497,23 @@ def _admin_shell(title: str, markup: str, script: str) -> HTMLResponse:
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>
-body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:"Instrument Sans",ui-sans-serif,system-ui,sans-serif}}
-nav{{display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:#111116}}
-nav a{{color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:6px 12px}}
-main{{max-width:980px;margin:0 auto;padding:28px 20px 48px}}
-h1{{font-size:1.35rem;font-weight:650}} p,label{{color:#9a9aa6;line-height:1.5}}
-table{{width:100%;border-collapse:collapse;margin-top:16px}} th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.88rem;vertical-align:top}}
-.cards{{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}} .card{{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;min-width:140px}}
-.card b{{display:block;font-size:1.3rem;margin-top:4px}}
-input,select,textarea{{background:#0c0c10;color:#ececf1;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:9px 11px;font:inherit}}
-button{{background:#fff;color:#0a0a0c;border:none;border-radius:999px;padding:7px 12px;font-weight:650;cursor:pointer;margin:2px}}
+@font-face{{font-family:"Instrument Sans";font-style:normal;font-weight:400;font-display:swap;src:url("/static/fonts/instrument-sans-400.woff2") format("woff2")}}
+@font-face{{font-family:"Instrument Sans";font-style:normal;font-weight:600;font-display:swap;src:url("/static/fonts/instrument-sans-600.woff2") format("woff2")}}
+body{{margin:0;background:#0a0a0c;color:#ececf1;font-family:"Instrument Sans",ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}}
+nav{{display:flex;flex-wrap:wrap;gap:8px;padding:14px 20px;border-bottom:1px solid rgba(255,255,255,0.08);background:rgba(17,17,22,0.94);position:sticky;top:0;z-index:2;backdrop-filter:blur(12px)}}
+nav a{{color:#e4e4e7;text-decoration:none;font-size:0.84rem;border:1px solid rgba(255,255,255,0.08);border-radius:999px;padding:7px 12px}}
+nav a:hover{{border-color:rgba(255,255,255,0.28);background:rgba(255,255,255,0.04)}}
+nav a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{{outline:2px solid #fff;outline-offset:2px}}
+main{{max-width:980px;margin:0 auto;padding:32px 20px 56px}}
+h1{{font-size:1.4rem;font-weight:650;letter-spacing:-0.03em}} p,label{{color:#9a9aa6;line-height:1.5}}
+table{{width:100%;border-collapse:collapse;margin-top:16px;border:1px solid rgba(255,255,255,0.08);border-radius:16px;overflow:hidden}} th,td{{text-align:left;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.08);font-size:0.88rem;vertical-align:top}}
+th{{background:#14141a;color:#f4f4f6}} tr:hover td{{background:rgba(255,255,255,0.03)}}
+.cards{{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}} .card{{background:#111116;border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:16px 18px;min-width:140px}}
+.card b{{display:block;font-size:1.3rem;margin-top:4px;letter-spacing:-0.02em}}
+input,select,textarea{{background:#0c0c10;color:#ececf1;border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:9px 11px;font:inherit}}
+button{{background:#fff;color:#0a0a0c;border:none;border-radius:999px;padding:8px 14px;font-weight:650;cursor:pointer;margin:2px;font-family:inherit}}
 .search{{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}}
-pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:12px;border-radius:10px}}
+pre{{white-space:pre-wrap;font-size:0.8rem;background:#111116;padding:14px;border-radius:14px;border:1px solid rgba(255,255,255,0.08)}}
 </style></head><body>
 <nav>{nav}<a href="/admin/analytics">Counts</a></nav>
 <main><h1>{html.escape(title)}</h1><p id="msg">Loading…</p>{markup}</main>
@@ -14048,11 +14065,11 @@ def maybe_purge_signups(db: Session) -> None:
 
 
 def _verify_html(ok: bool, message: str) -> HTMLResponse:
-    color = "#86efac" if ok else "#fca5a5"
+    color = "#f4f4f6" if ok else "#c8c8ce"
     title = "Email verified" if ok else "Link not valid"
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
-.card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
+<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}}
+.card{{max-width:440px;padding:40px 28px;text-align:center;background:#0c0c10;border:1px solid rgba(255,255,255,0.1);border-radius:24px}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color};letter-spacing:-0.03em}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:10px 16px;text-decoration:none;display:inline-flex;font-weight:600}}a:focus-visible{{outline:2px solid #fff;outline-offset:2px}}</style></head>
 <body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p><p><a href="/">Back to Daedalus</a></p></div></body></html>"""
     return HTMLResponse(page, status_code=200 if ok else 400)
 
@@ -14260,8 +14277,8 @@ def _reset_page(ok: bool, message: str, token: str = "") -> HTMLResponse:
             "</form>"
         )
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
-.card{{max-width:440px;padding:36px 28px;text-align:center}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color}}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}</style></head>
+<style>body{{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050507;color:#f4f4f6;font-family:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px}}
+.card{{max-width:440px;padding:40px 28px;text-align:center;background:#0c0c10;border:1px solid rgba(255,255,255,0.1);border-radius:24px}}h1{{font-size:1.4rem;margin:0 0 12px;color:{color};letter-spacing:-0.03em}}p{{color:#c9c9d3;line-height:1.5}}a{{color:#fff}}input,button{{font:inherit}}a:focus-visible,button:focus-visible,input:focus-visible{{outline:2px solid #fff;outline-offset:2px}}</style></head>
 <body><div class="card"><h1>{title}</h1><p>{html.escape(message)}</p>{form}<p><a href="/">Back to Daedalus</a></p></div></body></html>"""
     return HTMLResponse(page)
 
