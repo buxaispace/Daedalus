@@ -59,9 +59,17 @@ def main_check():
         hidden = client.get("/admin/users/data", headers=sam_headers)
         check("non-owners cannot read admin data", hidden.status_code == 404)
         owner_cookie = {"daedalus_session": owner.json()["token"]}
+        client.cookies.clear()
+        admin_index = client.get("/admin", follow_redirects=False)
+        check("GET /admin without session redirects to login", admin_index.status_code in (302, 303) and "auth=login" in (admin_index.headers.get("location") or ""), str(admin_index.status_code) + " " + str(admin_index.headers.get("location")))
+        owner_index = client.get("/admin", cookies=owner_cookie, follow_redirects=False)
+        check("GET /admin with owner cookie goes to users", owner_index.status_code in (302, 303) and "/admin/users" in (owner_index.headers.get("location") or ""))
+        stranger_index = client.get("/admin", cookies={"daedalus_session": stranger.json()["token"]}, follow_redirects=False)
+        check("GET /admin for non-owner is 404", stranger_index.status_code == 404)
         for path in ("/admin/users", "/admin/payments", "/admin/errors", "/admin/usage", "/admin/announcements", "/admin/abuse"):
             html_page = client.get(path, cookies=owner_cookie)
             check(path + " renders", html_page.status_code == 200 and "Users" in html_page.text and "Abuse watch" in html_page.text)
+            check(path + " sets session cookie from token", "setSessionCookie(getToken())" in html_page.text and "function init()" in html_page.text)
         blocked_html = client.get("/admin/users", cookies={"daedalus_session": stranger.json()["token"]})
         check("non-owner admin html is 404", blocked_html.status_code == 404 and "This page is not here" in blocked_html.text)
 

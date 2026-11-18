@@ -154,7 +154,7 @@ def main_check():
         vote = client.post("/messages/%d/feedback" % ai_id, data={"rating": "down"}, headers=host_headers)
         check("thumbs down stored", vote.status_code == 200 and vote.json().get("feedback") == "down")
         owner_headers = {"Authorization": "Bearer " + owner["token"]}
-        fb_page = client.get("/admin/feedback")
+        fb_page = client.get("/admin/feedback", cookies={"daedalus_session": owner["token"]})
         check("admin feedback page", fb_page.status_code == 200 and "Feedback" in fb_page.text)
         fb_data = client.get("/admin/feedback/data", headers=owner_headers)
         check("owner can read feedback", fb_data.status_code == 200 and any(row.get("rating") == "down" for row in (fb_data.json().get("feedback") or [])), str(fb_data.json())[:240])
