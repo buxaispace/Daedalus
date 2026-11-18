@@ -18942,7 +18942,7 @@ async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthoriza
             hits = []
             try:
                 q = news_focus_query(user_text) if _query_is_news(user_text) else search_keywords(user_text)
-                hits = await asyncio.wait_for(run4.search_web(q, limit=5), timeout=4.0)
+                hits = await asyncio.wait_for(run4.search_web(q, limit=5), timeout=12.0)
             except Exception:
                 hits = []
             messages.append({"role": "system", "content": run5.search_results_note(hits)})
