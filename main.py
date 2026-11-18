@@ -18936,6 +18936,17 @@ async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthoriza
         spoken_q = user_text
         if spoken_q and not any(m.get("role") == "user" and (m.get("content") or "").strip() for m in messages):
             messages.append({"role": "user", "content": spoken_q})
+        now_str = datetime.now(timezone.utc).strftime("%a %b %d %Y %H:%M UTC")
+        messages.append({"role": "system", "content": f"Now: {now_str}."})
+        if needs_web_lookup(user_text):
+            hits = []
+            try:
+                q = news_focus_query(user_text) if _query_is_news(user_text) else search_keywords(user_text)
+                hits = await asyncio.wait_for(run4.search_web(q, limit=5), timeout=4.0)
+            except Exception:
+                hits = []
+            messages.append({"role": "system", "content": run5.search_results_note(hits)})
+            messages.append({"role": "system", "content": "Use live search results over training memory. Answer in 1-3 short spoken sentences. Never read URLs, source numbers, or an ACTIONS line."})
         try:
             raw = await asyncio.to_thread(call_gtag_answer_model, messages, access_plan(user))
         except DaedalusBusy:
