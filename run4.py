@@ -1467,6 +1467,15 @@ def _scheduler_loop() -> None:
                     except Exception:
                         db.rollback()
                     print(f"[routines] {type(e).__name__}", flush=True)
+            try:
+                if hasattr(_MAIN, "maybe_purge_signups"):
+                    _MAIN.maybe_purge_signups(db)
+            except Exception as e:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                print(f"[signup-purge] {type(e).__name__}", flush=True)
             now = time.time()
             if now - last_health >= HEALTH_CHECK_HOURS * 3600:
                 try:

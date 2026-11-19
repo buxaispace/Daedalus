@@ -141,6 +141,11 @@
       color: var(--text); font-size: 16px; padding: 12px 14px; margin-bottom: 14px; outline: none;
     }
     .auth-card input:focus { border-color: rgba(255,255,255,0.45); }
+    .auth-card input:focus-visible, .btn-primary:focus-visible, .icon-btn:focus-visible, #send-btn:focus-visible,
+    .ld-btn:focus-visible, .sheet-go:focus-visible, .sheet-ghost:focus-visible, .model-tab-btn:focus-visible,
+    .deep-toggle:focus-visible, select:focus-visible {
+      outline: 2px solid #fff; outline-offset: 2px;
+    }
     .optional { font-weight: 400; color: #52525b; }
     .btn-primary {
       width: 100%; background: var(--accent); color: var(--accent-text); border: none;
@@ -572,7 +577,7 @@
     .ld-faq summary { cursor: pointer; font-weight: 600; list-style: none; }
     .ld-faq summary::-webkit-details-marker { display: none; }
     .ld-faq details p { margin-top: 10px; color: #a4a4ad; line-height: 1.6; font-size: 0.92rem; }
-    .ld-footer { padding: 34px 0 44px; color: #6e6e78; font-size: 0.82rem; }
+    .ld-footer { padding: 34px 0 44px; color: #8a8a93; font-size: 0.82rem; }
     .ld-footer .ld-wrap { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; }
     #auth-back { background: none; border: none; color: var(--muted); cursor: pointer; font-family: inherit; font-size: 0.84rem; margin-top: 14px; }
     #auth-back:hover { color: #fff; }
@@ -619,7 +624,7 @@
     .ld-stats b { display: block; font-size: 0.92rem; color: #f4f4f6; font-weight: 600; letter-spacing: 0; margin-bottom: 2px; }
     .ld-section { border-bottom: 1px solid rgba(255,255,255,0.08); }
     .ld-section h2 { letter-spacing: -0.025em; font-weight: 650; }
-    .ld-kicker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: #6e6e78; margin-bottom: 10px; font-weight: 600; }
+    .ld-kicker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: #8a8a93; margin-bottom: 10px; font-weight: 600; }
     .ld-card, .ld-plan, .ld-prompt, .ld-faq details { background: #0a0a0c; border: 1px solid rgba(255,255,255,0.1); backdrop-filter: none; }
     .ld-card { border-radius: 4px; padding: 22px 22px 20px; position: relative; overflow: visible; }
     .ld-card::after { display: none; }
@@ -802,7 +807,7 @@
     .btn-primary:disabled, #send-btn:disabled, .ld-btn:disabled, .plan-box button:disabled {
       opacity: 0.45; cursor: not-allowed;
     }
-    #status:empty, #status.idle { color: #6e6e78; }
+    #status:empty, #status.idle { color: #8a8a93; }
     .header-right #admin-link { background: transparent; border: 1px solid var(--border-strong); border-radius: 9px; padding: 6px 12px; }
     #verify-banner, #site-banner { padding: 8px 16px calc(8px + env(safe-area-inset-top, 0px)); }
     .auth-card { border-radius: 16px; padding: 28px 24px; }
@@ -863,7 +868,7 @@
     .provider-row, .routine-row { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 8px 0; background: #111116; }
     .provider-row h3, .routine-row h3 { font-size: 0.92rem; margin: 0 0 4px; }
     .provider-row p, .routine-row p { font-size: 0.78rem; color: #9a9aa4; margin: 0 0 8px; line-height: 1.45; }
-    .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt, #api-key-name { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
+    .provider-row input, .routine-row input, .routine-row textarea, #dev-launch-repo, #dev-launch-prompt, #routine-title, #routine-prompt, #api-key-name, #app-prompt-input { width: 100%; box-sizing: border-box; margin: 4px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: #0c0c10; color: #ececf1; font: inherit; font-size: 0.82rem; }
     .provider-row .off { color: #a1a1aa; font-size: 0.78rem; }
     .dev-confirm { margin-top: 12px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.04); border-radius: 12px; padding: 12px 14px; font-size: 0.85rem; }
     /* Original chat chrome with spaced header and a username dropdown. */
@@ -961,8 +966,8 @@
     .msg-actions button:hover { background: rgba(255,255,255,0.06); color: #f4f4f6; }
     .msg-actions button.on { color: #f4f4f6; border-color: rgba(255,255,255,0.28); }
     @media (hover: none) { .msg-actions { opacity: 0.9; } .conv-item .more { opacity: 1; } }
-    #memory-modal, #invite-modal, #routines-modal, #dev-modal, #settings-modal { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
-    #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open, #settings-modal.open { display: flex; }
+    #memory-modal, #invite-modal, #routines-modal, #dev-modal, #settings-modal, #app-prompt { display: none; position: fixed; inset: 0; z-index: 70; background: rgba(5,5,7,0.78); align-items: center; justify-content: center; padding: 20px; }
+    #memory-modal.open, #invite-modal.open, #routines-modal.open, #dev-modal.open, #settings-modal.open, #app-prompt.open { display: flex; }
     .sheet-card { background: #0b0b0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; max-width: 460px; width: 100%; padding: 22px; color: #f4f4f6; }
     .sheet-card h2 { font-size: 1.1rem; font-weight: 650; }
     .sheet-card p { color: #9a9aa4; font-size: 0.86rem; line-height: 1.55; margin: 8px 0 14px; }
@@ -1068,6 +1073,18 @@
 <body>
   <a class="skip-link" href="#ld-top" id="skip-link">Skip to content</a>
   <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="app-prompt" class="safe-overlay" role="dialog" aria-modal="true" aria-labelledby="app-prompt-title">
+    <div class="sheet-card app-prompt-card">
+      <h2 id="app-prompt-title">Daedalus</h2>
+      <p id="app-prompt-msg"></p>
+      <label class="settings-voice-label" for="app-prompt-input" id="app-prompt-label">Value</label>
+      <input id="app-prompt-input" type="text" maxlength="240" autocomplete="off" />
+      <div class="sheet-actions">
+        <button type="button" class="sheet-go" id="app-prompt-ok">OK</button>
+        <button type="button" class="sheet-ghost" id="app-prompt-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
   <div id="site-banner"></div>
   <div id="space-bg" aria-hidden="true">
     <canvas id="auth-space-canvas"></canvas>
@@ -1075,7 +1092,7 @@
   <div id="landing">
     <div class="ld-updates-bar" id="ld-updates-bar">
       <button type="button" class="ld-upd-open" id="ld-upd-open"><span class="ld-upd-dot" id="ld-upd-dot"></span>New Updates</button>
-      <span class="ld-upd-teaser">Daedalus now offers 3 models. 1.2 is included with Premium.</span>
+      <span class="ld-upd-teaser">Daedalus now offers 3 models. 1.2 is included with Premium and Dev.</span>
       <button type="button" class="ld-upd-x" id="ld-upd-dismiss" aria-label="Dismiss updates bar">&times;</button>
     </div>
     <nav class="ld-nav">
@@ -1132,7 +1149,7 @@
         <div class="ld-grid">
           <div class="ld-card"><h3>1.0, 1.1 and 1.2</h3><p>Daedalus 1.0 is the fast model on every plan. 1.1 is on Plus: a checklist and a review pass for math, proofs and code. 1.2 is on Premium: it checks the draft against everything you asked, verifies math and code, and repairs what fails.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
           <div class="ld-card"><h3>Math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a short script and runs it in a locked-down Python sandbox. The numbers in the reply come from that run.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
-          <div class="ld-card"><h3>Live data</h3><p>Crypto from public venues including CoinGecko, stocks from Yahoo Finance, weather from Open-Meteo, launch news, and web search with a Wikipedia fallback. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Live data</h3><p>Crypto from public venues including CoinGecko, weather from Open-Meteo, launch news, and web search with a Wikipedia fallback. Stock quotes are requested from Yahoo Finance and may be unavailable. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><h3>Server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
           <div class="ld-card"><h3>Live previews</h3><p>HTML answers get a Run Live Preview button that opens full-screen. Canvas simulations include zoom and pan. Three.js scenes load in the same frame. Python blocks can run in the browser.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files, DLLs or a .zip (up to 1 GB / 1,000,000,000 bytes each, 10 files at once). Processing caps: ZIP 500 KB per source file / 8 MB scan, DLL inspect 2 MB, compile source 400 KB, images and video 20 MB. Vision describes images against fetched sources.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
@@ -1199,7 +1216,7 @@
           <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus, Premium, and Dev: a deeper pass than 1.0, with a checklist and a review of anything the draft missed. 1.2 is included with Premium and Dev. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Dev adds coding providers on top of Premium.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus, Premium, and Dev. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser. Compiles currently use the Python sandbox and gcc on this host; DLL/.zip Windows builds need the upcoming Actions builder and are not promised on the web app.</p></details>
-          <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from public venues including Coinbase, Kraken, Binance, and CoinGecko, and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from configured search plus keyless Wikipedia and Hacker News when those are empty, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
+          <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from public venues including Coinbase, Kraken, Binance, and CoinGecko, and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks are requested from Yahoo Finance quotes and may be unavailable; if a quote cannot be fetched, the answer says so. News and pages come from configured search plus keyless Wikipedia and Hacker News when those are empty, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app. Pay via Cash App from Plans, and include your Daedalus account email in the note. The owner activates your plan manually, usually within a day. Plus is $4/mo. Premium’s first month is $4.50, then $8/mo. Dev’s first month is $7.50, then $15/mo. Those first-period prices are once per account and once per Cash App handle. One-time monthly payment. Doesn't auto-renew.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>Computer use requires the upcoming Daedalus desktop app. It is not included with Free, Plus, Premium, or Dev, and is not offered from this site.</p></details>
@@ -1359,10 +1376,10 @@
               <button type="button" id="call-stop">End</button>
             </div>
             <div class="composer-main">
-              <button type="button" class="icon-btn" id="cam-btn" title="Attach code files (.py, .js, .rs, .html, .zip) or images" aria-label="Attach files">+</button>
+              <button type="button" class="icon-btn" id="cam-btn" title="Attach code files, DLLs, zips, or images" aria-label="Attach files">+</button>
               <button type="button" class="icon-btn" id="share-screen-btn" title="Share your screen with Daedalus" aria-label="Share screen" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 20h8M12 17v3"/></svg></button>
               <button type="button" class="icon-btn" id="talk-btn" title="Talk to Daedalus" aria-label="Talk" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-              <input type="file" id="file-input" multiple aria-label="Attach files" accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" />
+              <input type="file" id="file-input" multiple accept="image/*,.pdf,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.ico,.heic,.svg,.py,.js,.ts,.jsx,.tsx,.html,.htm,.css,.scss,.rs,.go,.cpp,.c,.h,.hpp,.cs,.java,.kt,.swift,.rb,.php,.luau,.lua,.sql,.sh,.json,.yaml,.yml,.toml,.xml,.md,.txt,.csv,.zip,.dll,.exe,.docx,.xlsx,.pptx,.odt,.rtf,.tex,.ipynb,.log,.cfg,.conf" aria-label="Attach files" />
               <textarea id="message" rows="1" aria-label="Message" placeholder="Ask Daedalus anything, paste a screenshot (Ctrl+V), or drop code…"></textarea>
               <button type="button" class="btn" id="send-btn" aria-label="Send">
                 <span class="send-label">Send</span>
@@ -1432,7 +1449,7 @@
             <ul>
               <li>• {{ plus_weekly_limit }} messages per week</li>
               <li>• Daedalus 1.0 and Daedalus 1.1 reasoning</li>
-              <li>• Upload screenshots, photos & code files</li>
+              <li>• Upload screenshots, photos, code, DLLs, and .zip files</li>
               <li>• Math checked with code where possible</li>
               <li>• No auto-renew</li>
             </ul>
@@ -2625,6 +2642,54 @@ window.previewHtmlArtifact = function(btn) {
     }
     function setToken(t) { localStorage.setItem("nebula_token", t); setSessionCookie(t); }
     function clearToken() { ["nebula_token","nebula_email","nebula_name","nebula_conv"].forEach(k => localStorage.removeItem(k)); setSessionCookie(""); }
+    function appPrompt(title, message, initial, opts) {
+      return new Promise(function (resolve) {
+        const overlay = document.getElementById("app-prompt");
+        const titleEl = document.getElementById("app-prompt-title");
+        const msgEl = document.getElementById("app-prompt-msg");
+        const labelEl = document.getElementById("app-prompt-label");
+        const input = document.getElementById("app-prompt-input");
+        const ok = document.getElementById("app-prompt-ok");
+        const cancel = document.getElementById("app-prompt-cancel");
+        if (!overlay || !input) {
+          resolve(window.prompt(message || title, initial || ""));
+          return;
+        }
+        if (titleEl) titleEl.textContent = title || "Daedalus";
+        if (msgEl) {
+          msgEl.textContent = message || "";
+          msgEl.style.display = message ? "" : "none";
+        }
+        if (labelEl) labelEl.textContent = (opts && opts.label) || "Value";
+        input.value = initial || "";
+        input.readOnly = !!(opts && opts.readOnly);
+        overlay.classList.add("open");
+        setTimeout(function () { try { input.focus(); if (!input.readOnly) input.select(); } catch (e) {} }, 30);
+        let done = false;
+        function finish(val) {
+          if (done) return;
+          done = true;
+          overlay.classList.remove("open");
+          ok.removeEventListener("click", onOk);
+          cancel.removeEventListener("click", onCancel);
+          overlay.removeEventListener("click", onBg);
+          document.removeEventListener("keydown", onKey, true);
+          resolve(val);
+        }
+        function onOk() { finish(input.value); }
+        function onCancel() { finish(null); }
+        function onBg(e) { if (e.target === overlay) finish(null); }
+        function onKey(e) {
+          if (!overlay.classList.contains("open")) return;
+          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); }
+          if (e.key === "Enter") { e.preventDefault(); finish(input.value); }
+        }
+        ok.addEventListener("click", onOk);
+        cancel.addEventListener("click", onCancel);
+        overlay.addEventListener("click", onBg);
+        document.addEventListener("keydown", onKey, true);
+      });
+    }
     function authHeaders() { const t = getToken(); return t ? { Authorization: "Bearer " + t } : {}; }
     const UPLOAD_MAX_FILE_BYTES = Number({{ max_file_bytes|default(1000000000) }}) || 1000000000;
     const UPLOAD_CHUNK_BYTES = Number({{ upload_chunk_bytes|default(4194304) }}) || 4194304;
@@ -2790,8 +2855,8 @@ window.previewHtmlArtifact = function(btn) {
         btn.classList.toggle("locked", locked);
         btn.innerHTML = label + (locked ? " " + SVG_LOCK : "");
         const lockTitle = {
-          "daedalus-1.1": "Included with Plus and Premium.",
-          "daedalus-1.2": "Included with Premium."
+          "daedalus-1.1": "Included with Plus, Premium, and Dev.",
+          "daedalus-1.2": "Included with Premium and Dev."
         };
         btn.title = locked ? (lockTitle[slug] || "Upgrade to use this model.") : "";
         btn.classList.toggle("active", !locked && slug === selectedModel);
@@ -3671,7 +3736,7 @@ window.previewHtmlArtifact = function(btn) {
         });
         card.addEventListener("click", () => {
           if (c.action === "upload") {
-            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
+            if (!canUploads) openPlansWithUpsell("Upload screenshots, photos, code, DLLs, and .zip files with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
             else fileInput.click();
           } else {
             msgInput.value = c.prompt;
@@ -4025,7 +4090,7 @@ window.previewHtmlArtifact = function(btn) {
     });
 
     editNameBtn.addEventListener("click", async () => {
-      const next = prompt("Change the name Daedalus should call you", localStorage.getItem("nebula_name") || "");
+      const next = await appPrompt("Change name", "The name Daedalus should call you.", localStorage.getItem("nebula_name") || "", { label: "Display name" });
       if (!next || !next.trim()) return;
       const form = new FormData(); form.append("display_name", next.trim());
       const res = await fetch("/update-profile", { method: "POST", headers: authHeaders(), body: form });
@@ -4157,7 +4222,7 @@ window.previewHtmlArtifact = function(btn) {
       if (!r.ok) { setStatus(d.error || "Could not share", "var(--danger)"); return; }
       const url = location.origin + (d.path || d.url);
       try { await navigator.clipboard.writeText(url); setStatus("Share link copied", "var(--green)"); }
-      catch (e) { prompt("Read-only share link (revocable):", url); }
+      catch (e) { await appPrompt("Share link", "Copy this read-only share link.", url, { label: "Link", readOnly: true }); }
     }
     async function exportConversation(id, kind) {
       const r = await fetch("/conversations/" + id + "/export." + kind, { headers: authHeaders() });
@@ -4176,7 +4241,9 @@ window.previewHtmlArtifact = function(btn) {
       refreshConversations(); loadHistory();
     }
     async function renameConversationPrompt(c, initial) {
-      const t = prompt("Rename chat:", initial || c.title || "New chat");
+      const item = convList && convList.querySelector('.conv-item[data-id="' + c.id + '"]');
+      if (item) { startInlineRename(item, c); return; }
+      const t = await appPrompt("Rename chat", "Choose a short title for this chat.", initial || c.title || "New chat", { label: "Title" });
       if (t && t.trim()) { await patchConversation(c.id, { title: t.trim() }); refreshConversations(); }
     }
     function startInlineRename(item, c) {
@@ -4217,7 +4284,7 @@ window.previewHtmlArtifact = function(btn) {
       const menu = document.createElement("div"); menu.className = "conv-more";
       const actions = [
         ["Rename", async () => { await renameConversationPrompt(c); }],
-        ["Move to folder", async () => { const f = prompt("Folder name (blank to remove):", c.folder || ""); if (f !== null) { await patchConversation(c.id, { folder: f.trim() }); refreshConversations(); } }],
+        ["Move to folder", async () => { const f = await appPrompt("Move to folder", "Folder name. Leave blank to remove from a folder.", c.folder || "", { label: "Folder" }); if (f !== null) { await patchConversation(c.id, { folder: f.trim() }); refreshConversations(); } }],
         ["Copy share link", () => shareConversation(c.id)],
         ["Revoke share link", async () => { await fetch("/conversations/" + c.id + "/share", { method: "DELETE", headers: authHeaders() }); setStatus("Share link revoked", "var(--green)"); }],
         ["Export Markdown", () => exportConversation(c.id, "md")],
@@ -4255,6 +4322,7 @@ window.previewHtmlArtifact = function(btn) {
       const item = document.createElement("div");
       const full = c.title || (c.temporary ? "Temporary chat" : "New chat");
       item.className = "conv-item" + (c.id === currentConvId ? " active" : "") + (c.temporary ? " temp" : "");
+      item.dataset.id = String(c.id);
       item.innerHTML = '<button type="button" class="conv-open"><span class="title-text"></span></button><span class="conv-flag">Temporary</span><div class="conv-tools"><button type="button" class="conv-rename" title="Rename" aria-label="Rename"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" class="conv-delete" title="Delete" aria-label="Delete"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M8 7l1 12h6l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button type="button" class="more" title="Chat actions" aria-label="Chat actions">⋯</button></div>';
       const open = item.querySelector(".conv-open");
       open.title = full;
@@ -4402,7 +4470,7 @@ window.previewHtmlArtifact = function(btn) {
     function attachSelectedFiles(fileList) {
       if (!fileList || !fileList.length) return;
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
+        openPlansWithUpsell("Upload screenshots, photos, code, DLLs, and .zip files with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       const next = selectedFiles.slice();
@@ -4865,8 +4933,8 @@ window.previewHtmlArtifact = function(btn) {
       }
       setGeneratingState(false); msgInput.focus();
     }
-    function editUserMessage(div, oldText) {
-      const next = prompt("Edit message:", oldText);
+    async function editUserMessage(div, oldText) {
+      const next = await appPrompt("Edit message", "Change this message and Daedalus will answer from here.", oldText || "", { label: "Message" });
       if (!next || !next.trim()) return;
       const mid = div.dataset.mid;
       const nodes = Array.from(chatEl.querySelectorAll(".msg"));
@@ -5077,7 +5145,7 @@ window.previewHtmlArtifact = function(btn) {
     if (apiKeyCopy) apiKeyCopy.addEventListener("click", async () => {
       if (!revealedApiKey) return;
       try { await navigator.clipboard.writeText(revealedApiKey); showToast("API key copied"); }
-      catch (e) { prompt("API key:", revealedApiKey); }
+      catch (e) { await appPrompt("API key", "Copy this key now. It will not be shown again.", revealedApiKey, { label: "Key", readOnly: true }); }
     });
     function inviteUrl() { return referralCode ? (location.origin.replace(/\/$/, "") + "/?ref=" + encodeURIComponent(referralCode)) : ""; }
     function openInvite() {
@@ -5093,7 +5161,7 @@ window.previewHtmlArtifact = function(btn) {
       const url = inviteUrl();
       if (!url) return;
       try { await navigator.clipboard.writeText(url); setStatus("Invite link copied"); showToast("Invite link copied"); }
-      catch (e) { prompt("Invite link:", url); }
+      catch (e) { await appPrompt("Invite link", "Copy this invite link.", url, { label: "Link", readOnly: true }); }
     });
     async function loadRoutines() {
       const list = document.getElementById("routines-list");
@@ -5270,7 +5338,7 @@ window.previewHtmlArtifact = function(btn) {
 
     camBtn.addEventListener("click", () => {
       if (!canUploads) {
-        openPlansWithUpsell("Upload screenshots, photos, and code files (.py, .rs, .js, .zip) with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
+        openPlansWithUpsell("Upload screenshots, photos, code, DLLs, and .zip files with Daedalus Vision on Plus ($4/mo), Premium ($8/mo), or Dev ($15/mo).");
         return;
       }
       fileInput.click();
@@ -5579,8 +5647,8 @@ window.previewHtmlArtifact = function(btn) {
       var UPDATES_VERSION = "2026-10-v1.2-ladder";
       var UPDATES_DATE = "Oct 2026";
       var UPDATES = [
-        ["Daedalus 1.2", "Premium includes 1.2. Plus has 1.1 and every plan has 1.0. 1.2 checks a list of everything you asked, verifies math, and test-renders simulations and pages, repairing what fails."],
-        ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium is unlimited and is the top public paid plan."],
+        ["Daedalus 1.2", "Premium and Dev include 1.2. Plus has 1.1 and every plan has 1.0. 1.2 checks a list of everything you asked, verifies math, and test-renders simulations and pages, repairing what fails."],
+        ["Clear usage limits", "Free includes {{ free_daily_limit }} messages a day and Plus a weekly pool of {{ plus_weekly_limit }}, with a meter showing what is left and when it resets. Premium and Dev have no message cap."],
         ["Policies and support", "New Terms, Privacy, Refund Policy and Contact pages, linked from the footer and the upgrade screen."],
         ["Polished chat", "A cleaner reading column, composer and code blocks, plus a better layout on phones."],
         ["Connect Apps", "Premium members can connect Hugging Face, DeepWiki, Context7 and Microsoft Learn. Other apps stay hidden until a live tool call succeeds. Actions that send, create, change or delete ask you first."],

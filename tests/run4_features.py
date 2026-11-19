@@ -354,7 +354,16 @@ def main_check():
         check("second account still offered intro at checkout", again.status_code == 200 and float(again.json().get("amount") or 0) == 4.5, str(again.json())[:240])
         receipt["body"] = "Sam ($SamCash) sent you $4.50 for {code}. Balance $9.00"
         reused = client.post("/verify-cashapp", headers=friend_headers)
-        check("same cash app handle cannot reuse intro", reused.status_code == 400, str(reused.json())[:240])
+        reused_body = reused.json()
+        check(
+            "same cash app handle gets prorated days instead of a second intro",
+            reused.status_code == 200
+            and reused_body.get("verified") is True
+            and reused_body.get("plan") == "premium"
+            and int(reused_body.get("days_left") or 0) == 16
+            and "already used on this Cash App handle" in (reused_body.get("message") or ""),
+            str(reused_body)[:240],
+        )
 
         handle = run4.cashapp_sender_handle("Alex ($AlexPay) sent you $4.50 for DAED-PREMI-1-AA")
         check("cashtag is parsed", "alexpay" in handle.lower().replace("$", ""), handle)

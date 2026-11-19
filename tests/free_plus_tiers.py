@@ -51,13 +51,14 @@ def main_check():
     check("preview fix can stay on the free model", "MODEL_FREE" in fix and 'tier = MODEL_FREE, ""' in fix or "active_model, tier = MODEL_FREE, \"\"" in fix)
     check("preview fix strict-routes paid tiers", "STRICT_TIER.set" in fix)
     check("preview fix persists repaired html", "save_repaired_assistant_html" in fix)
-    check("upload returns message_id", "message_id" in inspect.getsource(main.upload_file_or_image))
+    check("upload returns message_id", "message_id" in inspect.getsource(main.finish_ingested_upload_turn))
     check("client persists preview repairs", "persistRepairedPreview" in page)
 
-    upload = inspect.getsource(main.upload_file_or_image)
+    upload = inspect.getsource(main.finish_ingested_upload_turn)
+    ingest = inspect.getsource(main.ingest_uploaded_attachment)
     check("plus uploads take the strict tier route", "STRICT_TIER.set" in upload and "answer_or_busy_retry" in upload)
     check("upload still saves the assistant reply", 'role="assistant"' in upload)
-    check("upload stores a thumbnail marker", "image_thumb_marker" in upload)
+    check("upload stores a thumbnail marker", "image_thumb_marker" in ingest)
 
     computer = inspect.getsource(main.begin_computer_use_turn)
     check("computer use checks the plan before the desktop link", computer.index("computer_use_allowed") < computer.index("not desktop_flag"))

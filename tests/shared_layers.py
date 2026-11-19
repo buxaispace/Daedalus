@@ -80,6 +80,7 @@ def main_check():
     check("research empty note is honest", "no sources" in run5.honest_failure("research").lower())
     check("upload empty note is honest", "could not be read" in run5.honest_failure("upload").lower())
     check("empty_live_note delegates to honest_failure", main.empty_live_note("crypto") == run5.honest_failure("crypto"))
+    check("stock empty note is honest", "unavailable" in run5.honest_failure("stock").lower() and "do not invent" in run5.honest_failure("stock").lower())
     tools = main.github_read_tools_for("review buxaispace/Daedalus without changing anything")
     check("named-repo review fetches files not only repos", "github_list_files" in tools and "github_list_repos" not in tools, str(tools))
 
