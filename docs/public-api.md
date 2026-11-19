@@ -1,14 +1,14 @@
 # Daedalus API
 
-Public HTTP API for [Daedalus](https://astrovect.online) by AstroVectAI. Paying-tier and free-tier users can call Daedalus from their own projects using a personal API key.
+Public HTTP API for [Daedalus](https://astrovect.online) by AstroVectAI. Free and paid accounts can call Daedalus from their own projects with a personal API key.
 
-This document describes the programmatic `/api/v1` interface and how to create keys. It is based on the current `main.py` and the in-product FAQ in `templates/index.html`. The public `/api-docs` page shows the running build id. Fields, status codes, and error strings below are taken from that source. Illustrative values in examples are labeled as such.
+This page covers `/api/v1`, how to create keys, limits, errors, and examples. Values in examples are placeholders unless noted.
 
 ---
 
 ## Overview
 
-The API reuses the same chat and upload pipeline as the signed-in Daedalus app. A request is billed against **your account’s plan, message (or token) limits, and allowed models**. A personal key is not a separate quota; it acts as you.
+The API uses the same chat and upload pipeline as the signed-in Daedalus app. Each request counts against **your account’s plan, message or token limits, and allowed models**. A personal key is not a separate quota; it acts as you.
 
 Two programmatic endpoints exist under `/api/v1`:
 
@@ -17,13 +17,13 @@ Two programmatic endpoints exist under `/api/v1`:
 | `POST` | `/api/v1/chat` | Send a message (optionally with an image or video) and receive a reply |
 | `POST` | `/api/v1/transcribe` | Transcribe a short audio recording to text |
 
-Key management is done in the Daedalus Settings UI, or via session-authenticated `/me/api-keys` routes (not with the `dk_` key itself). See [Creating and managing keys](#creating-and-managing-keys).
+Create and revoke keys in Daedalus Settings, or with session-authenticated `/me/api-keys` routes (not with the `dk_` key itself). See [Creating and managing keys](#creating-and-managing-keys).
 
 ---
 
 ## Authentication
 
-Clients authenticate with a **personal API key**. Keys are issued by AstroVectAI, start with the prefix `dk_`, and are shown in full **once** at creation. The server stores only a peppered SHA-256 hash, plus a short prefix and last four characters for display.
+Clients authenticate with a **personal API key**. Keys are issued by AstroVectAI, start with the prefix `dk_`, and are shown in full **once** at creation. After that, Daedalus stores only a hash, plus a short prefix and last four characters for display.
 
 ### How to get a key
 
@@ -32,9 +32,9 @@ Clients authenticate with a **personal API key**. Keys are issued by AstroVectAI
 3. Open **Settings** and create a personal API key. You may give it a name (up to 80 characters).
 4. Copy the full key immediately and store it securely (for example an environment variable). It will not be shown again.
 
-By default an account may have at most **5** active keys. Creating another returns an error until you revoke one. The cap is configurable on the server (`API_KEY_CAP`, default 5).
+An account may have at most **5** active keys. Creating another returns an error until you revoke one.
 
-Creating a key does **not** require a paid plan. Free accounts can create and use keys, subject to the free plan’s model and message limits. Some features (image/video uploads, transcription) require Plus or higher; see [Plans, models, and limits](#plans-models-and-limits).
+Creating a key does **not** require a paid plan. Free accounts can create and use keys, subject to the free plan’s model and message limits. Image and video uploads and transcription require Plus or higher; see [Plans, models, and limits](#plans-models-and-limits).
 
 ### How to send the key
 
@@ -44,11 +44,11 @@ Send the raw key in the `Authorization` header as a Bearer token:
 Authorization: Bearer dk_your_key
 ```
 
-This is an HTTP Bearer credential (`HTTPBearer`, `auto_error=False`). The server reads `credentials` from that header, requires the value to start with `dk_` and be at least 12 characters, hashes it, and looks up a non-revoked key.
+The key must start with `dk_` and be at least 12 characters.
 
-- A missing, malformed, unknown, or revoked key returns **401** with `{"detail": "Invalid API key"}`. Live unauthenticated POSTs to `/api/v1/chat` (no header, empty Bearer, a fake `dk_` value, a non-`dk_` Bearer, or a key only in the query string) all returned that same body. No `WWW-Authenticate` header was present.
-- A website session JWT is **not** accepted on `POST /api/v1/chat`. Only a `dk_` personal key works there.
-- On `POST /api/v1/transcribe`, either a `dk_` personal key **or** a signed-in session JWT is accepted.
+- A missing, malformed, unknown, or revoked key returns **401** with `{"detail": "Invalid API key"}`. Keys in the query string are ignored.
+- A website session token is **not** accepted on `POST /api/v1/chat`. Only a `dk_` personal key works there.
+- On `POST /api/v1/transcribe`, either a `dk_` personal key **or** a signed-in session token is accepted.
 - If the account is banned, the API returns **403** with `{"detail": "This account is closed."}`.
 - If the email is not verified, `POST /api/v1/chat` and `POST /api/v1/transcribe` return **403** with `{"detail": "Please verify your email first"}`.
 
@@ -64,19 +64,16 @@ https://astrovect.online
 
 Example: `https://astrovect.online/api/v1/chat`
 
-This is the URL used in the product FAQ and the hostname confirmed on the live service (November 11, 2026, America/New_York). `https://www.astrovect.online/` redirects 301 to `https://astrovect.online/`. The same app is also reachable at the Render subdomain `https://daedalus-ul9b.onrender.com` (it does not redirect to the custom domain). Prefer `https://astrovect.online` in clients. The `APP_URL` environment value itself was not readable from the hosting connector.
-
-Every HTTP response is also given an `X-Daedalus-Build` header (a short commit id). The live value on November 11, 2026 was `a5595f9399f5`. You can ignore it.
+Use `https://astrovect.online` in clients. `https://www.astrovect.online/` redirects to that host.
 
 ### CORS
 
-Cross-origin browser calls to this API are not supported. Live unauthenticated probes on November 11, 2026 (America/New_York) with `Origin: https://example.com` showed:
+Cross-origin browser calls are not supported. Call the API from a server-side or local client, or proxy through your own origin.
 
-- `OPTIONS /api/v1/chat` with `Access-Control-Request-Method: POST` (with or without `Authorization: Bearer dk_fake_test_key_xxx`) returns **405** `{"detail":"Method Not Allowed"}` and `Allow: POST`. No `Access-Control-Allow-Origin` or other `Access-Control-*` headers are set.
-- `POST /api/v1/chat` with that Origin, no key, or with an obviously invalid `dk_` key, returns **401** `{"detail":"Invalid API key"}` and also has no CORS allow-origin header.
-- `GET /health`, `/upload/limits`, and `/` with that Origin likewise have no `Access-Control-*` headers.
+- `OPTIONS /api/v1/chat` returns **405** `{"detail":"Method Not Allowed"}` with `Allow: POST`. No `Access-Control-Allow-Origin` header is set.
+- `POST /api/v1/chat` from another origin still requires a valid `dk_` key and does not return CORS allow-origin headers.
 
-The application does not register CORS middleware, and it strips a wildcard `Access-Control-Allow-Origin: *` when the request includes `Authorization` or `Cookie`. Call the API from a server-side client, or proxy through your own origin. Browser `fetch` from a different site will not see a usable CORS grant.
+Browser `fetch` from a different site will not receive a usable CORS grant. See [Implementation guides](#implementation-guides).
 
 ---
 
@@ -84,28 +81,28 @@ The application does not register CORS middleware, and it strips a wildcard `Acc
 
 ### Message and token quotas
 
-`POST /api/v1/chat` charges the same usage pool as the website. The Free, Plus, and Plus heavy-preview numbers below are the values the live process is using: the homepage is rendered from `FREE_DAILY_LIMIT`, `PLUS_WEEKLY_LIMIT`, and `PLUS_HEAVY_COST`, and on November 11, 2026 (America/New_York) it showed 25, 400, and 2. Those settings are still overridable by server environment variables. Per-key and per-minute caps in the next section are code defaults and were not visible on unauthenticated pages.
+`POST /api/v1/chat` charges the same usage pool as the website.
 
 | Plan | Quota | Reset |
 | --- | --- | --- |
-| Free | 25 messages per day (`FREE_DAILY_LIMIT`) | Midnight America/New_York |
-| Plus | 400 units per week (`PLUS_WEEKLY_LIMIT`) | Monday 00:00 America/New_York |
+| Free | 25 messages per day | Midnight America/New_York |
+| Plus | 400 units per week | Monday 00:00 America/New_York |
 | Premium, Dev | No message cap | — |
 | Pilot, Commander | No message cap; daily **token** budgets instead | Midnight America/New_York |
 
-Ordinary messages cost **1** unit. On Plus only, a reply that contains a generated HTML preview costs **2** units (`PLUS_HEAVY_COST`). When the pool is exhausted, the API returns **429** with `limit_reached: true` (see errors on `/api/v1/chat`).
+Ordinary messages cost **1** unit. On Plus only, a reply that contains a generated HTML preview costs **2** units. When the pool is exhausted, the API returns **429** with `limit_reached: true` (see errors on `/api/v1/chat`).
 
-Pilot and Commander use daily input/output token budgets rather than a message count. When that budget is exhausted, the chat pipeline may return **429** with `limit_reached: true`.
+Pilot and Commander use daily input/output token budgets rather than a message count. When that budget is exhausted, the API may return **429** with `limit_reached: true`.
 
 ### Per-minute burst limits
 
-These apply to every plan, including Premium. Owner accounts are exempt.
+These apply to every plan, including Premium.
 
-| Endpoint | Window | Default cap | Keyed by |
+| Endpoint | Window | Cap | Keyed by |
 | --- | --- | --- | --- |
-| `POST /api/v1/chat` | Sliding 60 seconds | 20 (`API_KEY_PER_MINUTE`) | The API key |
-| `POST /api/v1/chat` (inner chat path) | Sliding 60 seconds | 20 (`BURST_PER_MINUTE`) | The user account |
-| `POST /api/v1/transcribe` | Sliding 60 seconds | 20 (`API_KEY_PER_MINUTE`) | The user account |
+| `POST /api/v1/chat` | Sliding 60 seconds | 20 | The API key |
+| `POST /api/v1/chat` (account path) | Sliding 60 seconds | 20 | The user account |
+| `POST /api/v1/transcribe` | Sliding 60 seconds | 20 | The user account |
 
 When the burst cap is hit, the API returns **429**:
 
@@ -130,7 +127,7 @@ Public slugs and the plans that can use them:
 
 Accepted aliases (case-insensitive, spaces become hyphens) include `1.0`, `1.1`, `1.2`, `speech`, `voice`, `daedalus-voice`, `sol`, `pilot`, `astra`, and `commander`. Unknown values are ignored and the plan default is used.
 
-The `model` field in a **successful** chat response is a public display label from the chat pipeline (for example `Daedalus 1.0`, `Daedalus 1.1`, `Daedalus 1.2`, `Daedalus Vision`, `Daedalus Speech`, `Pilot`, or `Commander`), not necessarily the slug you sent.
+The `model` field in a **successful** chat response is a public display label (for example `Daedalus 1.0`, `Daedalus 1.1`, `Daedalus 1.2`, `Daedalus Vision`, `Daedalus Speech`, `Pilot`, or `Commander`), not necessarily the slug you sent.
 
 ### Feature gates
 
@@ -146,9 +143,9 @@ The 403 body for uploads is:
 {"error": "File and image uploads require Plus ($4 for 30 days), Premium, or Dev."}
 ```
 
-(Pilot and Commander are also allowed by the plan-tier check, even though that message names Plus, Premium, or Dev.)
+Pilot and Commander can also upload, even though that message names Plus, Premium, or Dev.
 
-The 403 body for transcription is HTTPException `{"detail": "Talk is included with Plus and above."}`.
+The 403 body for transcription is `{"detail": "Talk is included with Plus and above."}`.
 
 ---
 
@@ -156,7 +153,7 @@ The 403 body for transcription is HTTPException `{"detail": "Talk is included wi
 
 ### `POST /api/v1/chat`
 
-Send a message as the key’s account and receive a JSON reply. This is the primary programmatic endpoint. Official FAQ example: a Bearer `dk_` key and `{"message":"Hello Daedalus"}`.
+Send a message as the key’s account and receive a JSON reply. This is the primary programmatic endpoint. A typical request is a Bearer `dk_` key and `{"message":"Hello Daedalus"}`.
 
 **Auth:** personal API key (`Authorization: Bearer dk_...`). Email must be verified.
 
@@ -167,7 +164,7 @@ Send a message as the key’s account and receive a JSON reply. This is the prim
 | `Authorization` | Yes | `Bearer` plus the personal API key |
 | `Content-Type` | Yes | `application/json` |
 
-**JSON body** (`ApiChatBody`):
+**JSON body:**
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -175,32 +172,32 @@ Send a message as the key’s account and receive a JSON reply. This is the prim
 | `conversation_id` | integer or omitted | No | Existing conversation owned by this account. If omitted, a new conversation is created. |
 | `model` | string or omitted | No | Public model slug or alias (see above). Defaults to the plan’s highest model. |
 | `image` | string or omitted | No | A `data:image/...;base64,...` URL. Plus or higher required. If the value starts with `data:video/` and `video` is empty, it is treated as `video`. |
-| `video` | string or omitted | No | A `data:video/...;base64,...` URL. Plus or higher required. Accepted by the `ApiChatBody` request model; the in-product FAQ does not mention it. |
-| `game` | object or omitted | No | Optional JSON object. Accepted by the `ApiChatBody` request model; the in-product FAQ does not mention it. See note below. |
+| `video` | string or omitted | No | A `data:video/...;base64,...` URL. Plus or higher required. |
+| `game` | object or omitted | No | Optional JSON object for a short context snapshot. Most integrations should omit this. See note below. |
 
 At least one of `message`, `image`, or `video` must be non-empty after stripping. Otherwise the API returns **400** `{"error": "Empty message"}`.
 
-The request model does not set a maximum length on `message`. The server does not reject a long prompt with a dedicated “message too long” error. When the model context is built, the latest turn can be clipped to 120,000 characters; older turns are shortened further (and speech-model history keeps the last 12 messages, each clipped to 1,500 characters). Proxy or CDN body-size limits in front of the app were not measured.
+There is no dedicated “message too long” error. Long prompts may be clipped when context is built: the latest turn can be clipped to 120,000 characters; older turns are shortened further. Speech-model history keeps the last 12 messages, each clipped to 1,500 characters.
 
 **Image format:** a full data URL matching `data:<mime>;base64,<payload>`, where `<mime>` is an image type. Decoded size must be at most **20,971,520 bytes** (20 MiB). Supported types include PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF, ICO, and HEIC. Invalid data returns **400** with one of: `image must be a data:image/...;base64 URL`, `invalid image data`, `image too large`, or `unsupported image type`.
 
-**Video format:** a full data URL matching `data:<mime>;base64,<payload>`. Decoded size must be at most **20,971,520 bytes**. Extensions accepted after MIME alias mapping: `.mp4`, `.webm`, `.mov`, `.m4v`, `.avi`, `.mpeg`, `.mpg`. Invalid data returns **400** with one of: `video must be a data:video/...;base64 URL`, `invalid video data`, `video too large`, or `unsupported video type`.
+**Video format:** a full data URL matching `data:<mime>;base64,<payload>`. Decoded size must be at most **20,971,520 bytes**. Accepted types include MP4, WebM, MOV, M4V, AVI, MPEG, and MPG. Invalid data returns **400** with one of: `video must be a data:video/...;base64 URL`, `invalid video data`, `video too large`, or `unsupported video type`.
 
-**`game` field:** an optional JSON object (any extra properties are allowed). Confirmed lobby-style keys used in code for a short context snapshot include `in_room`, `map`, `zone`, `mode`, `player_count`, and `players`. Additional client-specific properties may be present in first-party clients; they are not required for ordinary chat. Most integrations should omit `game`.
+**`game` field:** an optional JSON object. Lobby-style keys include `in_room`, `map`, `zone`, `mode`, `player_count`, and `players`. Extra properties are allowed. Most integrations should omit `game`.
 
 **Success response (HTTP 200):** JSON with at least:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `reply` | string | The assistant’s answer. Leftover UI status labels such as “Thinking…” are stripped. If the pipeline produced no visible text, this is `I couldn't complete that reply. Please try again.` |
+| `reply` | string | The assistant’s answer. Leftover UI status labels such as “Thinking…” are stripped. If no visible text was produced, this is `I couldn't complete that reply. Please try again.` |
 | `conversation_id` | integer | Conversation to pass back on the next turn |
-| `model` | string | Public display label (may be `""` if the inner payload had none) |
+| `model` | string | Public display label (may be empty) |
 | `actions` | array | Up to 4 objects, each either `{"action": "<string>", "id": "<string>"}` or `{"type": "<string>", "value": "<string>"}`. Empty for ordinary chat. Most clients can ignore this. |
-| `audio` | string, only if present | A `data:audio/...;base64,...` URL. Included when the inner pipeline returns spoken audio. That happens on the **Daedalus Speech** path (`model` is `daedalus-speech` or an alias such as `speech` or `voice`), if text-to-speech succeeds. The `/api/v1/chat` handler does not pass a `speak` flag, so ordinary text models do not get a synthesized `audio` field. |
+| `audio` | string, only if present | A `data:audio/...;base64,...` URL. Included for **Daedalus Speech** (`daedalus-speech`, or aliases such as `speech` or `voice`) when text-to-speech succeeds. Ordinary text models do not include `audio`. |
 
-Other inner fields (for example website-only `usage`, `trace`, or `busy`) are **not** copied into a successful API response.
+Website-only fields such as `usage`, `trace`, or `busy` are **not** copied into a successful API response.
 
-Illustrative success body (placeholder values, not a live model transcript):
+Illustrative success body:
 
 ```json
 {
@@ -215,7 +212,7 @@ Illustrative success body (placeholder values, not a live model transcript):
 
 | Status | Body shape | When |
 | --- | --- | --- |
-| 401 | `{"detail": "Invalid API key"}` | Missing, non-`dk_`, unknown, or revoked key; or a session JWT was sent |
+| 401 | `{"detail": "Invalid API key"}` | Missing, non-`dk_`, unknown, or revoked key; or a session token was sent |
 | 403 | `{"detail": "Please verify your email first"}` | Email not verified |
 | 403 | `{"detail": "This account is closed."}` | Account banned |
 | 403 | `{"error": "...", "locked_model": "...", "allowed_models": [...], "upgrade": "..."}` | Requested model is not on the account’s plan. `error` is an upgrade hint such as `Daedalus 1.2 is a Premium model. Upgrade to Premium to use it.` |
@@ -225,19 +222,27 @@ Illustrative success body (placeholder values, not a live model transcript):
 | 404 | `{"detail": "Chat not found"}` | `conversation_id` is not a conversation owned by this account |
 | 422 | `{"error": "That request wasn't quite right. Please check it and try again."}` | JSON failed request validation (wrong types, malformed body) |
 | 429 | `{"error": "You're sending messages very quickly. Please wait a few seconds and try again.", "rate_limited": true}` | Burst limit |
-| 429 | `{"error": "<quota message>", "limit_reached": true, "upgrade": true, "usage": { ... }}` | Message pool exhausted. Free example message: `You've used today's 25 free messages. They reset <resets_label>. Plus gives you 400 messages a week, and Premium is unlimited.` Plus example: `You've used this week's Plus pool of 400 messages. It refills <resets_label>. Premium has no message limit.` The `usage` object comes from `usage_status()` in source, with these shapes:
-
-- **Free or Plus:** `plan`, `unlimited` (false), `period` (`day` or `week`), `limit`, `used`, `remaining`, `resets_at` (ISO-8601 UTC), `resets_label` (America/New_York, suffix `ET`), `heavy_cost` (2 on Plus, 1 on Free).
-- **Premium or Dev:** `{"plan": "<plan>", "unlimited": true}`.
-- **Pilot or Commander:** `plan`, `unlimited` (false), `period` (`day`), `unit` (`input tokens`), `limit` (daily input cap), `used`, `remaining`, `completion_limit`, `completion_used`, `completion_remaining`, `resets_at`, `resets_label`, `label` (a human summary of tokens left), `model` (internal route id), `heavy_cost` (1).
-- **Owner accounts:** `{"plan": "<plan>", "unlimited": true, "owner": true}`. |
-| 429 | `{"error": "<token budget message>", "usage": { ... }, "limit_reached": true}` | Pilot/Commander daily token budget exhausted. The `error` string is built in code as `You've used today's {Pilot\|Commander} token budget ({input} input and {output} output). It resets {resets_label}.` Using current plan caps: Pilot is 200,000 input and 40,000 output; Commander is 120,000 input and 24,000 output. `resets_label` looks like `Mon Nov 16, 12:00 AM ET` (`%a %b %-d, %-I:%M %p ET`, America/New_York). The `usage` object is the Pilot/Commander shape below. This wording was confirmed from the request path in source (and would pass through `friendly_client_error` unchanged); it was not exercised against a live paid account. |
+| 429 | `{"error": "<quota message>", "limit_reached": true, "upgrade": true, "usage": { ... }}` | Message or unit pool exhausted. See usage object below. |
+| 429 | `{"error": "<token budget message>", "usage": { ... }, "limit_reached": true}` | Pilot or Commander daily token budget exhausted. See usage object below. |
 | 500 | `{"error": "Could not start a chat."}` | A new conversation could not be created |
 | 500 | `{"error": "Daedalus encountered a temporary issue processing that request. Please try again."}` | Failure inside the chat pipeline |
 | 500 | `{"error": "Something went wrong. Please try again."}` | Unhandled server error |
-| other 4xx/5xx | Inner JSON forwarded if present, otherwise `{"error": "Request failed"}` | Any error status returned by the inner chat or upload path (including some 502 busy/agent failures) |
+| other 4xx/5xx | JSON forwarded if present, otherwise `{"error": "Request failed"}` | Other errors from chat or upload |
 
-If the language-model backends are busy, the inner path may return HTTP **200** with reply text `Daedalus is busy right now, please try again in a minute.` The API wrapper still reports 200 and does not include a separate `busy` flag.
+**Quota `usage` object** (when `limit_reached` is true):
+
+- **Free or Plus:** `plan`, `unlimited` (false), `period` (`day` or `week`), `limit`, `used`, `remaining`, `resets_at` (ISO-8601 UTC), `resets_label` (America/New_York, suffix `ET`), `heavy_cost` (2 on Plus, 1 on Free).
+- **Premium or Dev:** `{"plan": "<plan>", "unlimited": true}`.
+- **Pilot or Commander:** `plan`, `unlimited` (false), `period` (`day`), `unit` (`input tokens`), `limit` (daily input cap), `used`, `remaining`, `completion_limit`, `completion_used`, `completion_remaining`, `resets_at`, `resets_label`, `label` (a human summary of tokens left), `heavy_cost` (1).
+- **Owner accounts:** `{"plan": "<plan>", "unlimited": true, "owner": true}`.
+
+Example quota messages:
+
+- Free: `You've used today's 25 free messages. They reset <resets_label>. Plus gives you 400 messages a week, and Premium is unlimited.`
+- Plus: `You've used this week's Plus pool of 400 messages. It refills <resets_label>. Premium has no message limit.`
+- Pilot or Commander: `You've used today's {Pilot|Commander} token budget ({input} input and {output} output). It resets {resets_label}.` Pilot caps are 200,000 input and 40,000 output; Commander caps are 120,000 input and 24,000 output. `resets_label` looks like `Mon Nov 16, 12:00 AM ET`.
+
+If backends are busy, the reply may be HTTP **200** with text `Daedalus is busy right now, please try again in a minute.` There is no separate `busy` flag.
 
 ---
 
@@ -274,7 +279,7 @@ Either wrap the audio in `input_audio`, or send the same fields at the top level
 | Field | Required | Description |
 | --- | --- | --- |
 | `format` | Yes (must be one of the allowed types) | `wav`, `webm`, `mp3`, `ogg`, or `m4a` |
-| `data` or `audio` | Yes | Standard base64 of the audio bytes (`validate=True`) |
+| `data` or `audio` | Yes | Standard base64 of the audio bytes |
 
 **Limits:**
 
@@ -283,7 +288,7 @@ Either wrap the audio in `input_audio`, or send the same fields at the top level
 - Duration must be at most **60 seconds**
 - The raw request body is rejected if it exceeds `(25 MiB * 4 / 3) + 1 MiB` (the base64-sized bound), with **413** `{"detail": "That recording is too large."}`
 
-If the audio is valid but no speech is detected, the handler returns HTTP **200** with `{"text": ""}` and does not call the transcription backend.
+If the audio is valid but no speech is detected, the API returns HTTP **200** with `{"text": ""}` and does not call the transcription backend.
 
 **Success response (HTTP 200):**
 
@@ -328,11 +333,11 @@ Startup check for the Gorilla Tag headset plugin.
 {"ok": true, "speech": true, "model": "daedalus-1.2", "transcribe": true, "tts": true, "error": null}
 ```
 
-`model` is `daedalus-1.2` when that slug is on the plan, otherwise `daedalus-speech`. `ok` is false when `OPENROUTER_API_KEY` is not configured on the server. The body never includes credentials.
+`model` is `daedalus-1.2` when that slug is on the plan, otherwise `daedalus-speech`. `ok` is false when the language-model backend is not configured. The body never includes credentials.
 
 ### `POST /api/v1/gtag/turn`
 
-One headset turn: Muse transcribes the clip, Daedalus 1.2 (or the speech writer on Plus) answers with optional `ACTIONS`, HeyGen voices the reply through the existing OpenRouter TTS helper. One HTTP request. Audio is returned after TTS completes as a `data:audio/...;base64,...` URL (same field as Daedalus Speech). Provider keys never go to the client. Transcripts and tokens are not logged.
+One headset turn: transcribe the clip, get a Daedalus reply with optional actions, and receive spoken audio. One HTTP request. Audio is returned after TTS completes as a `data:audio/...;base64,...` URL (same field as Daedalus Speech). Provider keys never go to the client. Transcripts and tokens are not logged.
 
 **Auth:** same as `/api/v1/transcribe` (Plus and above).
 
@@ -345,7 +350,7 @@ One headset turn: Muse transcribes the clip, Daedalus 1.2 (or the speech writer 
 | `message` | string | No | Typed fallback when there is no clip. |
 | `conversation_id` | integer | No | Continue a headset conversation. |
 | `game` | object | No | Lobby snapshot (`client`: `daedalus-gtag`, `map`, `lobby_code`, `local_name`, `players`, `mods`, `stats`). Positions are ignored. |
-| `voice` | string | No | HeyGen voice name (`nadine` default). |
+| `voice` | string | No | Voice name (`nadine` default). |
 
 Multipart `file`/`audio` is also accepted. Silent clips return `{"reply":"","actions":[],"ok":true}` without calling the writer.
 
@@ -417,7 +422,7 @@ Create a key. `Content-Type: application/x-www-form-urlencoded` (or multipart fo
 {"error": "You can have at most 5 API keys. Revoke one to create another.", "cap": 5}
 ```
 
-(The number in that message matches `API_KEY_CAP`.)
+The number in that message matches the account’s key cap (default 5).
 
 ### `DELETE /me/api-keys/{key_id}`
 
@@ -435,10 +440,10 @@ A revoked key immediately receives **401** `{"detail": "Invalid API key"}` on `/
 
 Two JSON shapes appear:
 
-- FastAPI `HTTPException` bodies use `{"detail": "<message>"}` (authentication, verification, banned accounts, “chat not found”, many transcription errors).
+- Auth and many account errors use `{"detail": "<message>"}` (authentication, verification, banned accounts, “chat not found”, many transcription errors).
 - Many application errors use `{"error": "<message>"}`, sometimes with extra fields such as `rate_limited`, `limit_reached`, `upgrade`, or `usage`.
 
-A request-validation failure on any JSON route is **422** with `{"error": "That request wasn't quite right. Please check it and try again."}` (a custom exception handler in `main.py`). 
+A request-validation failure on any JSON route is **422** with `{"error": "That request wasn't quite right. Please check it and try again."}`. 
 
 ---
 
@@ -1220,15 +1225,5 @@ DAEDALUS_API_KEY=dk_your_key ./chat
 
 ## OpenAPI UI
 
-As of November 11, 2026 (build `3f52d2dc173e`), the FastAPI `/docs`, `/redoc`, and `/openapi.json` pages are **disabled in production** and return 404. This guide is the public documentation for the personal-key API. Website-only routes such as `POST /chat`, `POST /upload`, conversations, billing, and admin are not part of this API.
-
-## Unverified / needs confirmation
-
-The following items remain unconfirmed. Other previously unverified points (OpenAPI UI exposure, CORS, Free/Plus/heavy-preview live numbers, `video`/`game` vs the FAQ, request-level message `maxLength`, and unauthenticated 401 bodies) were checked against the live site and the source code on November 11, 2026.
-
-- **`API_KEY_CAP`, `API_KEY_PER_MINUTE`, and `BURST_PER_MINUTE` live values.** Code defaults are 5, 20, and 20 and can be overridden by environment variables. They are not shown on unauthenticated pages. The Render connector for service `srv-db9c912jnfac73bomgsg` does not return env values from `get_service`, and there is no read-only list-environment tool (the update tool was not called).
-- **`APP_URL` environment value.** Not readable through the connector. The public hostname to use is still `https://astrovect.online`.
-- **Live 429 bodies** for a real Free/Plus message-pool exhaustion or a Pilot/Commander token-budget exhaustion. The `error` strings and `usage` shapes in the tables above are taken from the `/api/v1/chat` code path; they were not exercised with a real key.
-- **Live `audio` on a successful Speech-model response.** The Speech path attempts text-to-speech and will include `audio` only if synthesis succeeds. That was not called live. Ordinary text models do not request speech on this route.
-- **Proxy or CDN request body-size limits** in front of the app were not measured. The request schema itself has no `message` character cap; model context is truncated as described under `POST /api/v1/chat`.
+The `/docs`, `/redoc`, and `/openapi.json` pages are **disabled in production** and return 404. This guide is the public documentation for the personal-key API. Website-only routes such as `POST /chat`, `POST /upload`, conversations, billing, and admin are not part of this API.
 
