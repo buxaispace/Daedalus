@@ -1084,9 +1084,21 @@
           <picture><source srcset="/static/astrovect-logo-128-clear.webp" type="image/webp" /><img src="/static/astrovect-logo-128-clear.png" alt="AstroVectAI logo" width="34" height="34" /></picture>
           <span>Daedalus<small>by AstroVectAI</small></span>
         </a>
-        <div class="ld-links">
-          <a href="#ld-features">Capabilities</a><a href="#ld-examples">Examples</a><a href="#ld-pricing">Pricing</a><a href="#ld-faq">FAQ</a>
+        <div class="ld-links" id="ld-links">
+          <a href="#ld-features">Capabilities</a><a href="#ld-examples">Examples</a><a href="#ld-pricing">Pricing</a><a href="#ld-about">About</a><a href="#ld-faq">FAQ</a>
         </div>
+        <details class="ld-nav-menu" id="ld-nav-menu">
+          <summary aria-label="Open menu" aria-haspopup="true" aria-expanded="false">Menu</summary>
+          <div class="ld-links-panel">
+            <a href="#ld-features">Capabilities</a>
+            <a href="#ld-examples">Examples</a>
+            <a href="#ld-pricing">Pricing</a>
+            <a href="#ld-about">About</a>
+            <a href="#ld-faq">FAQ</a>
+            <a href="/about">About page</a>
+            <button type="button" data-auth="login">Sign in</button>
+          </div>
+        </details>
         <div class="ld-actions">
           <button type="button" class="ld-btn" data-auth="login">Sign in</button>
           <button type="button" class="ld-btn solid" data-auth="register">Get started</button>
@@ -1120,7 +1132,7 @@
         <div class="ld-grid">
           <div class="ld-card"><h3>1.0, 1.1 and 1.2</h3><p>Daedalus 1.0 is the fast model on every plan. 1.1 is on Plus: a checklist and a review pass for math, proofs and code. 1.2 is on Premium: it checks the draft against everything you asked, verifies math and code, and repairs what fails.</p><span class="ld-tag">1.0, 1.1 and 1.2</span></div>
           <div class="ld-card"><h3>Math sandbox</h3><p>For physics and engineering calculations, Daedalus writes a short script and runs it in a locked-down Python sandbox. The numbers in the reply come from that run.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
-          <div class="ld-card"><h3>Live data</h3><p>Crypto from public exchanges, stocks from Yahoo Finance, weather from Open-Meteo, launch news, and web search. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Live data</h3><p>Crypto from public venues including CoinGecko, stocks from Yahoo Finance, weather from Open-Meteo, launch news, and web search with a Wikipedia fallback. Links in answers come only from pages that were fetched.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><h3>Server-run tests</h3><p>When an answer includes Python tests, the server runs them in an isolated sandbox and adds the real output to the reply, pass or fail. If the tests can't be run, the reply says so instead of claiming a pass.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
           <div class="ld-card"><h3>Live previews</h3><p>HTML answers get a Run Live Preview button that opens full-screen. Canvas simulations include zoom and pan. Three.js scenes load in the same frame. Python blocks can run in the browser.</p><span class="ld-tag">All plans</span></div>
           <div class="ld-card"><h3>Files and images</h3><p>Upload screenshots, photos, code files, DLLs or a .zip (up to 1 GB / 1,000,000,000 bytes each, 10 files at once). Processing caps: ZIP 500 KB per source file / 8 MB scan, DLL inspect 2 MB, compile source 400 KB, images and video 20 MB. Vision describes images against fetched sources.</p><span class="ld-tag">Plus, Premium, and Dev</span></div>
@@ -1167,6 +1179,19 @@
       </div>
     </section>
 
+    <section class="ld-section" id="ld-about">
+      <div class="ld-wrap">
+        <div class="ld-kicker">About</div>
+        <h2>A quiet, exact assistant</h2>
+        <p class="ld-sub">Daedalus is built by AstroVectAI for orbits, proofs, code, and live data. Numbers come from a sandbox. Tests run on the server. If a live fetch fails, the reply says so instead of inventing a figure.</p>
+        <div class="ld-grid ld-about-grid">
+          <div class="ld-card"><h3>Black, gray, white</h3><p>The product stays monochrome on purpose: rounded surfaces, tight type, no decorative color. It should feel like an instrument, not a landing-page template.</p><span class="ld-tag">Brand</span></div>
+          <div class="ld-card"><h3>Live data, honestly</h3><p>Crypto from public venues including CoinGecko. Weather from Open-Meteo. Search via configured providers, then Wikipedia and Hacker News when those are empty. No invented prices or headlines.</p><span class="ld-tag">All plans</span></div>
+          <div class="ld-card"><h3>Read more</h3><p>Plans, models, and how payment works are on this page. The longer story, contact, and legal pages live at <a href="/about">/about</a>.</p><span class="ld-tag">About</span></div>
+        </div>
+      </div>
+    </section>
+
     <section class="ld-section" id="ld-faq">
       <div class="ld-wrap">
         <h2>FAQ</h2>
@@ -1174,10 +1199,11 @@
           <details><summary>What is the difference between Daedalus 1.0, 1.1 and 1.2?</summary><p>Daedalus offers 3 models. 1.0 is the fast model, and every account gets it. 1.1 is on Plus, Premium, and Dev: a deeper pass than 1.0, with a checklist and a review of anything the draft missed. 1.2 is included with Premium and Dev. It checks the draft against a list of everything you asked, verifies math in a sandbox, and render-checks simulations and pages, repairing what fails. Each plan starts on its highest model, and you can switch any time. Dev adds coding providers on top of Premium.</p></details>
           <details><summary>How does the math sandbox make answers more accurate?</summary><p>For calculations, Daedalus writes a short script that runs in a restricted Python sandbox. The results are passed back as the official values to use, so the final numbers aren't redone in the model's head.</p></details>
           <details><summary>Does it really run my code?</summary><p>Python tests in an answer run on the server in an isolated sandbox with tight time and memory limits and no network or file access, on Plus, Premium, and Dev. The real output is shown, including failures. HTML and Three.js previews run in a sandboxed frame in your browser. Compiles currently use the Python sandbox and gcc on this host; DLL/.zip Windows builds need the upcoming Actions builder and are not promised on the web app.</p></details>
-          <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from more than one public exchange and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from several public search sources, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
+          <details><summary>Where does the live data come from?</summary><p>Crypto prices are read from public venues including Coinbase, Kraken, Binance, and CoinGecko, and are not averaged when those prices disagree. Weather comes from Open-Meteo, with the observation time. Stocks come from Yahoo Finance quotes. News and pages come from configured search plus keyless Wikipedia and Hacker News when those are empty, and a headline that is too old for a "today" question is dropped. If a fetch fails, the answer says so instead of inventing a number. Answers only link to sources that were actually fetched.</p></details>
           <details><summary>How do I pay and how long does a plan last?</summary><p>Choose Plus, Premium, or Dev in the app. Pay via Cash App from Plans, and include your Daedalus account email in the note. The owner activates your plan manually, usually within a day. Plus is $4/mo. Premium’s first month is $4.50, then $8/mo. Dev’s first month is $7.50, then $15/mo. Those first-period prices are once per account and once per Cash App handle. One-time monthly payment. Doesn't auto-renew.</p></details>
           <details><summary>Are there usage limits?</summary><p>Free includes {{ free_daily_limit }} messages a day, resetting at midnight Eastern Time. Plus includes a weekly pool of {{ plus_weekly_limit }} messages that refills every Monday at 00:00 ET. A generated live preview or simulation counts as {{ plus_heavy_cost }} Plus messages. Premium and Dev have no message limit. If you hit a limit during a reply, that reply still finishes; new messages are blocked until the pool refills or you upgrade. The app shows how much you have left.</p></details>
           <details><summary>Where is the desktop app?</summary><p>Computer use requires the upcoming Daedalus desktop app. It is not included with Free, Plus, Premium, or Dev, and is not offered from this site.</p></details>
+          <details><summary>Who makes Daedalus?</summary><p>Daedalus is built by AstroVectAI. The longer product story is on the <a href="/about">About</a> page. Contact and legal links are in the footer.</p></details>
           <details><summary>How do I call Daedalus from my own client?</summary><p>Sign in, open Settings, and create a personal API key. AstroVectAI shows the full key once. Send it as a Bearer token to <code>POST /api/v1/chat</code>. The request uses your plan, limits, and models. Full reference, limits, errors, and examples in many languages: <a href="/api-docs">API documentation</a>. Example:</p>
             <p style="font-family:ui-monospace,Menlo,monospace;font-size:0.78rem;color:#c9c9d3;background:#0c0c10;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 12px;overflow-x:auto;white-space:pre;margin:8px 0 0">curl https://astrovect.online/api/v1/chat \
   -H "Authorization: Bearer dk_your_key" \
@@ -1189,7 +1215,7 @@
     </section>
 
     <footer class="ld-footer">
-      <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/api-docs">API</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="/status">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
+        <div class="ld-wrap"><span>&copy; 2026 Daedalus by AstroVectAI</span><nav class="ld-legal"><a href="/about">About</a><a href="/api-docs">API</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="/contact">Contact</a><a href="/status">Status</a><a href="mailto:{{ contact_email }}?subject=Daedalus%20problem%20report">Report a problem</a><a href="#ld-top">Back to top</a></nav></div>
     </footer>
     <div id="pwa-install" role="region" aria-label="Install Daedalus">
       <p>Install Daedalus on this device. It opens as its own app, without the browser chrome.</p>
@@ -1217,15 +1243,15 @@
         <input class="hp" tabindex="-1" autocomplete="off" id="auth-hp" name="website" aria-hidden="true" />
         <div class="reg-only" id="name-field">
           <label for="auth-name">What should Daedalus call you?</label>
-          <input type="text" id="auth-name" maxlength="100" placeholder="Your name" />
+          <input type="text" id="auth-name" maxlength="100" placeholder="Your name" autocomplete="name" name="name" />
         </div>
         <label for="auth-email">Email</label>
-        <input type="email" id="auth-email" required placeholder="you@email.com" />
+        <input type="email" id="auth-email" required placeholder="you@email.com" autocomplete="email" name="email" />
         <label for="auth-password" id="auth-password-label">Password</label>
-        <input type="password" id="auth-password" required minlength="6" placeholder="••••••••" />
+        <input type="password" id="auth-password" required minlength="6" placeholder="••••••••" autocomplete="current-password" name="password" />
         <div class="reg-only" id="bday-field">
           <label for="auth-birthday">Birthday <span class="optional">(optional)</span></label>
-          <input type="date" id="auth-birthday" />
+          <input type="date" id="auth-birthday" autocomplete="bday" name="bday" />
         </div>
         <div class="reg-only agree-row" id="agree-field">
           <input type="checkbox" id="auth-agree" />
@@ -1257,6 +1283,7 @@
         <div id="conv-list"></div>
         <div class="sidebar-foot">
           <nav class="sidebar-legal" aria-label="Legal">
+            <a href="/about">About</a>
             <a href="/terms">Terms</a>
             <a href="/privacy">Privacy</a>
             <a href="/refund">Refunds</a>
@@ -1630,7 +1657,7 @@
       <div class="ob-dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
       <div class="ob-step" data-step="0">
         <h2 id="welcome-title">Welcome to Daedalus</h2>
-        <p>Daedalus is the AstroVectAI assistant for orbits, proofs, code, and live prices. Arithmetic is run in a sandbox. Python tests run on the server. Previews open full-screen.</p>
+        <p>Daedalus is the AstroVectAI assistant for orbits, proofs, code, and live prices. Arithmetic is run in a sandbox. Python tests run on the server. Previews open full-screen. If live data cannot be fetched, the reply says so.</p>
         <button type="button" class="ob-next" id="ob-next-1">Next</button>
       </div>
       <div class="ob-step" data-step="1" hidden>
@@ -2327,6 +2354,8 @@ window.previewHtmlArtifact = function(btn) {
       if (!t || !/[\\^_{}$]/.test(t)) return t;
       t = t.replace(/\$\$([\s\S]+?)\$\$/g, "$1").replace(/(^|[^\w\\])\$([^$\n]*[\\^_][^$\n]*)\$/g, "$1$2")
         .replace(/\\\[\s*([\s\S]*?)\s*\\\]/g, "$1").replace(/\\\(\s*([\s\S]*?)\s*\\\)/g, "$1")
+        .replace(/\\begin\{[a-zA-Z*]+\}/g, "").replace(/\\end\{[a-zA-Z*]+\}/g, "")
+        .replace(/\\\\(?:\[[^\]]*\])?/g, " ")
         .replace(/\\(?:left|right|big|Big|bigg|Bigg|displaystyle|limits)(?![A-Za-z])/g, "")
         .replace(/\\!/g, "").replace(/\\[,;:> ]/g, " ").replace(/\\q?quad(?![A-Za-z])/g, " ");
       let out = "", i = 0;
@@ -2453,6 +2482,9 @@ window.previewHtmlArtifact = function(btn) {
         .replace(/^###\s+(.+)$/gm, '<span class="md-h3">$1</span>')
         .replace(/^##\s+(.+)$/gm, '<span class="md-h2">$1</span>')
         .replace(/^#\s+(.+)$/gm, '<span class="md-h1">$1</span>')
+        .replace(/^&gt;\s+(.+)$/gm, '<blockquote class="md-quote">$1</blockquote>')
+        .replace(/^(?:[-*•]\s+)(.+)$/gm, '<div class="md-li">$1</div>')
+        .replace(/^\d+\.\s+(.+)$/gm, '<div class="md-li md-ol">$1</div>')
         .replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>')
         .replace(/!\[([^\]]*)\]\((\/sandbox\/file\/[A-Za-z0-9_-]+)\)/g, '<img class="sandbox-img" alt="$1" src="$2" />')
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+|\/[^\s\)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="chat-link">$1 ↗</a>')
@@ -3599,7 +3631,7 @@ window.previewHtmlArtifact = function(btn) {
       wrap.className = "starter-grid"; wrap.id = "starter-grid";
       const hero = document.createElement("div"); hero.className = "empty-hero"; hero.id = "empty-hero";
       const h = document.createElement("h1"); h.textContent = emptyChatGreeting();
-      const sub = document.createElement("p"); sub.textContent = "Orbits, proofs, code, live prices. Numbers from a sandbox. Tests on the server.";
+      const sub = document.createElement("p"); sub.textContent = "Orbits, proofs, code, live prices. Numbers from a sandbox. Tests on the server. If a live fetch fails, the reply says so.";
       hero.appendChild(h); hero.appendChild(sub); chatEl.appendChild(hero);
       const cards = [
         {
@@ -3859,6 +3891,12 @@ window.previewHtmlArtifact = function(btn) {
       toggleText.textContent = isRegister ? "Already have an account?" : "No account?";
       toggleLink.textContent = isRegister ? "Sign in" : "Create one";
       if (forgotLink) forgotLink.textContent = isForgot ? "Back to sign in" : "Forgot password?";
+      if (authEmail) authEmail.setAttribute("autocomplete", "email");
+      if (authName) authName.setAttribute("autocomplete", "name");
+      if (authPassword) {
+        authPassword.setAttribute("autocomplete", isRegister ? "new-password" : "current-password");
+        authPassword.required = !isForgot;
+      }
       mountTurnstile();
     }
     toggleLink.addEventListener("click", () => { setAuthMode(isRegister || isForgot ? "login" : "register"); });
@@ -4243,6 +4281,10 @@ window.previewHtmlArtifact = function(btn) {
     }
     async function refreshConversations() {
       const seq = ++convReqSeq;
+      if (convList && !convList.childElementCount) {
+        convList.setAttribute("aria-busy", "true");
+        convList.innerHTML = '<p class="conv-empty">Loading chats…</p>';
+      }
       const qs = new URLSearchParams();
       if (convQuery) qs.set("q", convQuery);
       if (convFolder) qs.set("folder", convFolder);
@@ -4260,6 +4302,7 @@ window.previewHtmlArtifact = function(btn) {
       if (seq !== convReqSeq) return;
       hideConvListError();
       const list = data.conversations || []; lastConversations = list; convList.innerHTML = "";
+      convList.removeAttribute("aria-busy");
       knownConvIds = new Set(list.map(c => c.id));
       if (currentConvId && !knownConvIds.has(currentConvId) && !convQuery && !convFolder) { currentConvId = list.length ? list[0].id : null; if (currentConvId) localStorage.setItem("nebula_conv", String(currentConvId)); else localStorage.removeItem("nebula_conv"); }
       if (!currentConvId && list.length) { currentConvId = list[0].id; localStorage.setItem("nebula_conv", String(currentConvId)); }
@@ -4896,29 +4939,42 @@ window.previewHtmlArtifact = function(btn) {
       el.style.display = msg ? "block" : "none";
     }
     async function loadApiKeys() {
-      const r = await fetch("/me/api-keys", { headers: authHeaders() });
-      if (!r.ok) return;
-      const d = await r.json();
-      const cap = document.getElementById("api-keys-cap");
-      const keys = d.keys || [];
-      if (cap) cap.textContent = keys.length + " of " + (d.cap || 0) + " keys on this AstroVectAI account.";
       const list = document.getElementById("api-keys-list");
-      if (!list) return;
-      list.innerHTML = "";
-      keys.forEach(function (row) {
-        const box = document.createElement("div"); box.className = "routine-row";
-        const title = document.createElement("h3");
-        title.textContent = (row.name || "API key") + " · " + (row.prefix || "") + "…" + (row.last4 || "");
-        const meta = document.createElement("p");
-        meta.textContent = "Created " + fmtKeyDate(row.created_at) + " · Last used " + fmtKeyDate(row.last_used_at);
-        const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Revoke";
-        del.onclick = async function () {
-          await fetch("/me/api-keys/" + row.id, { method: "DELETE", headers: authHeaders() });
-          loadApiKeys();
-        };
-        box.appendChild(title); box.appendChild(meta); box.appendChild(del);
-        list.appendChild(box);
-      });
+      try {
+        const r = await fetch("/me/api-keys", { headers: authHeaders() });
+        if (!r.ok) {
+          showApiKeysErr("Could not load API keys.");
+          return;
+        }
+        const d = await r.json();
+        const cap = document.getElementById("api-keys-cap");
+        const keys = d.keys || [];
+        if (cap) cap.textContent = keys.length + " of " + (d.cap || 0) + " keys on this AstroVectAI account.";
+        if (!list) return;
+        list.innerHTML = "";
+        if (!keys.length) {
+          const empty = document.createElement("p");
+          empty.className = "settings-empty";
+          empty.textContent = "No API keys yet. Create one to call Daedalus from your own client.";
+          list.appendChild(empty);
+        }
+        keys.forEach(function (row) {
+          const box = document.createElement("div"); box.className = "routine-row";
+          const title = document.createElement("h3");
+          title.textContent = (row.name || "API key") + " · " + (row.prefix || "") + "…" + (row.last4 || "");
+          const meta = document.createElement("p");
+          meta.textContent = "Created " + fmtKeyDate(row.created_at) + " · Last used " + fmtKeyDate(row.last_used_at);
+          const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Revoke";
+          del.onclick = async function () {
+            await fetch("/me/api-keys/" + row.id, { method: "DELETE", headers: authHeaders() });
+            loadApiKeys();
+          };
+          box.appendChild(title); box.appendChild(meta); box.appendChild(del);
+          list.appendChild(box);
+        });
+      } catch (e) {
+        showApiKeysErr("Could not load API keys.");
+      }
     }
     function showOnceKey(key) {
       revealedApiKey = key || "";
@@ -5006,12 +5062,16 @@ window.previewHtmlArtifact = function(btn) {
       const nameEl = document.getElementById("api-key-name");
       const f = new FormData();
       f.append("name", (nameEl && nameEl.value) || "");
-      const r = await fetch("/me/api-keys", { method: "POST", headers: authHeaders(), body: f });
-      const d = await r.json().catch(function () { return {}; });
-      if (!r.ok) { showApiKeysErr(d.error || "Could not create that key."); return; }
-      if (nameEl) nameEl.value = "";
-      showOnceKey(d.key || "");
-      loadApiKeys();
+      try {
+        const r = await fetch("/me/api-keys", { method: "POST", headers: authHeaders(), body: f });
+        const d = await r.json().catch(function () { return {}; });
+        if (!r.ok) { showApiKeysErr(d.error || "Could not create that key."); return; }
+        if (nameEl) nameEl.value = "";
+        showOnceKey(d.key || "");
+        loadApiKeys();
+      } catch (e) {
+        showApiKeysErr("Could not create that key.");
+      }
     });
     const apiKeyCopy = document.getElementById("api-key-copy");
     if (apiKeyCopy) apiKeyCopy.addEventListener("click", async () => {
@@ -5036,37 +5096,51 @@ window.previewHtmlArtifact = function(btn) {
       catch (e) { prompt("Invite link:", url); }
     });
     async function loadRoutines() {
-      const r = await fetch("/routines", { headers: authHeaders() });
-      if (!r.ok) return;
-      const d = await r.json();
-      const cap = document.getElementById("routines-cap");
-      if (cap) cap.textContent = (d.routines || []).length + " of " + (d.cap || 0) + " routines on " + (d.plan || userPlan) + ".";
       const list = document.getElementById("routines-list");
-      if (!list) return;
-      list.innerHTML = "";
-      (d.routines || []).forEach(function (row) {
-        const box = document.createElement("div"); box.className = "routine-row";
-        box.innerHTML = "<h3></h3><p></p>";
-        box.querySelector("h3").textContent = row.title + (row.paused ? " (paused)" : "");
-        box.querySelector("p").textContent = "Every " + row.interval_hours + "h · next " + (row.next_run_at || "—") + (row.last_status ? " · last " + row.last_status : "");
-        const runNow = document.createElement("button"); runNow.type = "button"; runNow.className = "sheet-ghost"; runNow.textContent = "Run now";
-        runNow.onclick = async function () {
-          await fetch("/routines/" + row.id + "/run", { method: "POST", headers: authHeaders() });
-          loadRoutines();
-        };
-        const pause = document.createElement("button"); pause.type = "button"; pause.className = "sheet-ghost"; pause.textContent = row.paused ? "Resume" : "Pause";
-        pause.onclick = async function () {
-          const f = new FormData(); f.append("paused", row.paused ? "0" : "1");
-          await fetch("/routines/" + row.id + "/pause", { method: "POST", headers: authHeaders(), body: f });
-          loadRoutines();
-        };
-        const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Delete";
-        del.onclick = async function () {
-          await fetch("/routines/" + row.id + "/delete", { method: "POST", headers: authHeaders() });
-          loadRoutines();
-        };
-        box.appendChild(runNow); box.appendChild(pause); box.appendChild(del); list.appendChild(box);
-      });
+      try {
+        const r = await fetch("/routines", { headers: authHeaders() });
+        if (!r.ok) {
+          if (list) list.innerHTML = '<p class="settings-empty">Could not load routines.</p>';
+          return;
+        }
+        const d = await r.json();
+        const cap = document.getElementById("routines-cap");
+        if (cap) cap.textContent = (d.routines || []).length + " of " + (d.cap || 0) + " routines on " + (d.plan || userPlan) + ".";
+        if (!list) return;
+        list.innerHTML = "";
+        const rows = d.routines || [];
+        if (!rows.length) {
+          const empty = document.createElement("p");
+          empty.className = "settings-empty";
+          empty.textContent = "No routines yet. Add a prompt to run on a schedule.";
+          list.appendChild(empty);
+        }
+        rows.forEach(function (row) {
+          const box = document.createElement("div"); box.className = "routine-row";
+          box.innerHTML = "<h3></h3><p></p>";
+          box.querySelector("h3").textContent = row.title + (row.paused ? " (paused)" : "");
+          box.querySelector("p").textContent = "Every " + row.interval_hours + "h · next " + (row.next_run_at || "—") + (row.last_status ? " · last " + row.last_status : "");
+          const runNow = document.createElement("button"); runNow.type = "button"; runNow.className = "sheet-ghost"; runNow.textContent = "Run now";
+          runNow.onclick = async function () {
+            await fetch("/routines/" + row.id + "/run", { method: "POST", headers: authHeaders() });
+            loadRoutines();
+          };
+          const pause = document.createElement("button"); pause.type = "button"; pause.className = "sheet-ghost"; pause.textContent = row.paused ? "Resume" : "Pause";
+          pause.onclick = async function () {
+            const f = new FormData(); f.append("paused", row.paused ? "0" : "1");
+            await fetch("/routines/" + row.id + "/pause", { method: "POST", headers: authHeaders(), body: f });
+            loadRoutines();
+          };
+          const del = document.createElement("button"); del.type = "button"; del.className = "sheet-ghost"; del.textContent = "Delete";
+          del.onclick = async function () {
+            await fetch("/routines/" + row.id + "/delete", { method: "POST", headers: authHeaders() });
+            loadRoutines();
+          };
+          box.appendChild(runNow); box.appendChild(pause); box.appendChild(del); list.appendChild(box);
+        });
+      } catch (e) {
+        if (list) list.innerHTML = '<p class="settings-empty">Could not load routines.</p>';
+      }
     }
     if (routinesBtn) routinesBtn.addEventListener("click", () => { if (routinesModal) routinesModal.classList.add("open"); loadRoutines(); });
     const routinesClose = document.getElementById("routines-close");
@@ -5335,6 +5409,27 @@ window.previewHtmlArtifact = function(btn) {
       setSkip("#ld-top", "Skip to content");
       showSpaceBg();
     }
+    document.querySelectorAll(".ld-nav-menu").forEach(function (menu) {
+      const summary = menu.querySelector("summary");
+      menu.addEventListener("toggle", function () {
+        if (summary) summary.setAttribute("aria-expanded", menu.open ? "true" : "false");
+      });
+    });
+    document.querySelectorAll(".ld-nav-menu .ld-links-panel a, .ld-nav-menu .ld-links-panel button").forEach(function (a) {
+      a.addEventListener("click", function () {
+        const menu = a.closest("details");
+        if (menu) menu.open = false;
+      });
+    });
+    document.addEventListener("click", function (e) {
+      document.querySelectorAll("details.ld-nav-menu[open]").forEach(function (menu) {
+        if (!menu.contains(e.target)) menu.open = false;
+      });
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      document.querySelectorAll("details.ld-nav-menu[open]").forEach(function (menu) { menu.open = false; });
+    });
     function openAuthFromLanding(mode) {
       document.documentElement.classList.remove("in-chat");
       landingEl.classList.remove("open");
@@ -6214,11 +6309,12 @@ window.previewHtmlArtifact = function(btn) {
     @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes sheetIn { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: none; } }
     @media (max-width: 720px) {
+      .account-wrap { position: relative; z-index: 95; }
       .account-menu {
-        position: fixed; right: 12px; left: 12px; top: auto;
-        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-        min-width: 0; width: auto; max-height: min(70dvh, 480px); overflow: auto;
-        border-radius: 18px;
+        position: absolute; top: calc(100% + 8px); right: 0; left: auto; bottom: auto;
+        min-width: 220px; width: min(280px, calc(100vw - 24px));
+        max-height: min(70dvh, calc(100dvh - 96px)); overflow: auto;
+        border-radius: 18px; z-index: 95;
       }
       .settings-sheet, .welcome-card, .sheet-card {
         border-radius: 20px 20px 12px 12px;
@@ -6229,6 +6325,64 @@ window.previewHtmlArtifact = function(btn) {
     @media (prefers-reduced-motion: reduce) {
       .ld-card:hover, .ld-plan:hover, .ld-prompt:hover { transform: none; }
       #toast { transition: none; }
+    }
+    /* Sale-ready polish: landing menu, type, empty states, lists, iOS tap. */
+    html { -webkit-text-size-adjust: 100%; }
+    button, a, .starter-card, .ld-prompt, .ld-plan, summary { -webkit-tap-highlight-color: transparent; }
+    .ld-nav-menu { display: none; position: relative; }
+    .ld-nav-menu summary {
+      list-style: none; cursor: pointer; border: 1px solid var(--border-strong); border-radius: 999px;
+      padding: 8px 14px; font-size: 0.82rem; font-weight: 600; min-height: 40px; display: inline-flex;
+      align-items: center; color: #f4f4f6; background: transparent;
+    }
+    .ld-nav-menu summary::-webkit-details-marker { display: none; }
+    .ld-nav-menu .ld-links-panel {
+      position: absolute; right: 0; top: calc(100% + 8px); min-width: 200px; z-index: 8;
+      background: #111116; border: 1px solid rgba(255,255,255,0.12); border-radius: 16px;
+      padding: 8px; box-shadow: 0 18px 48px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 2px;
+    }
+    .ld-nav-menu .ld-links-panel a, .ld-nav-menu .ld-links-panel button {
+      padding: 10px 12px; border-radius: 10px; color: #e4e4e7; font-size: 0.88rem; min-height: 44px;
+      display: flex; align-items: center; width: 100%; background: transparent; border: 0; text-align: left;
+      font: inherit; cursor: pointer;
+    }
+    .ld-nav-menu .ld-links-panel a:hover, .ld-nav-menu .ld-links-panel button:hover { background: rgba(255,255,255,0.06); }
+    .ld-hero h1 { font-weight: 700; }
+    .ld-hero p.lead { font-size: 1.08rem; color: #c4c4cc; }
+    .ld-section { padding: 88px 0; }
+    .ld-about-grid { margin-top: 32px; }
+    .ld-card h3, .ld-plan h3 { letter-spacing: -0.02em; }
+    .settings-empty { font-size: 0.84rem; color: #9a9aa4; line-height: 1.5; margin: 8px 0 12px; }
+    .msg.ai .body { counter-reset: mdol; }
+    .md-li { position: relative; padding-left: 1.15em; margin: 4px 0; line-height: 1.6; }
+    .md-li::before { content: "–"; position: absolute; left: 0; color: #8e8e98; }
+    .md-li.md-ol { padding-left: 1.65em; counter-increment: mdol; }
+    .md-li.md-ol::before {
+      content: counter(mdol) "."; left: 0; color: #8e8e98; font-variant-numeric: tabular-nums;
+    }
+    .md-quote {
+      margin: 10px 0; padding: 8px 12px 8px 14px; border-left: 2px solid rgba(255,255,255,0.22);
+      color: #c8c8ce; background: rgba(255,255,255,0.03); border-radius: 0 10px 10px 0;
+    }
+    .ld-nav-menu summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    .empty-hero { max-width: 36rem; }
+    .empty-hero p { max-width: 42ch; }
+    .ld-nav-menu summary { letter-spacing: -0.01em; }
+    .plans-card h2 { letter-spacing: -0.03em; }
+    .welcome-card p { color: #c8c8ce; line-height: 1.55; }
+    #conv-list[aria-busy="true"] .conv-empty { color: #8a8a93; }
+    @media (max-width: 900px) {
+      .ld-nav-menu { display: block; }
+      .ld-links { display: none !important; }
+    }
+    @media (max-width: 600px) {
+      .ld-section { padding: 56px 0; }
+      .ld-hero .ld-wrap { padding-top: 36px; padding-bottom: 40px; gap: 22px; }
+      .ld-hero p.lead { font-size: 0.98rem; }
+      .ld-nav-menu .ld-links-panel { right: 0; left: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ld-nav-menu .ld-links-panel { box-shadow: none; }
     }
   </style>
   <script>

@@ -496,8 +496,125 @@ async def search_duckduckgo(query: str, limit: int = 8) -> List[Dict[str, Any]]:
     return []
 
 
+_WIKI_UA = {"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; buxai@astrovect.online)", "Accept": "application/json"}
+
+
+def _wikipedia_hits_from_search(payload: Dict[str, Any], limit: int) -> List[Dict[str, Any]]:
+    """Parse MediaWiki list=search JSON into the shared hit shape."""
+    out: List[Dict[str, Any]] = []
+    rows = ((payload or {}).get("query") or {}).get("search") or []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        snippet = _MAIN.clean_html(row.get("snippet") or "", 360) if _MAIN else str(row.get("snippet") or "")
+        url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))
+        hit = _norm_hit(title + " (Wikipedia)", url, snippet)
+        if hit:
+            hit["provider"] = "wikipedia"
+            out.append(hit)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def search_wikipedia(query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """Keyless Wikipedia search. Reliable from datacenter IPs when DuckDuckGo is captcha-blocked."""
+    http = _MAIN.get_shared_http()
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        r = await http.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": q[:180], "srlimit": min(limit, 10), "srprop": "snippet", "format": "json"},
+            headers=_WIKI_UA,
+            timeout=5.0,
+        )
+        if r.status_code == 200:
+            payload = r.json()
+            hits = _wikipedia_hits_from_search(payload if isinstance(payload, dict) else {}, limit)
+            if hits:
+                return hits[:limit]
+    except Exception:
+        pass
+    try:
+        r = await http.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "opensearch", "search": q[:180], "limit": min(limit, 10), "namespace": 0, "format": "json"},
+            headers=_WIKI_UA,
+            timeout=5.0,
+        )
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        titles = data[1] if isinstance(data, list) and len(data) > 1 else []
+        snippets = data[2] if isinstance(data, list) and len(data) > 2 else []
+        urls = data[3] if isinstance(data, list) and len(data) > 3 else []
+        out: List[Dict[str, Any]] = []
+        for i, title in enumerate(titles[:limit]):
+            url = urls[i] if i < len(urls) else ""
+            snippet = snippets[i] if i < len(snippets) else ""
+            hit = _norm_hit(str(title) + " (Wikipedia)", str(url), str(snippet))
+            if hit:
+                hit["provider"] = "wikipedia"
+                out.append(hit)
+        return out[:limit]
+    except Exception:
+        return []
+
+
+def _hn_hits_from_payload(payload: Dict[str, Any], limit: int) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for row in (payload or {}).get("hits") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or row.get("story_title") or "").strip()
+        url = str(row.get("url") or "").strip()
+        oid = row.get("objectID") or row.get("story_id")
+        if not url and oid:
+            url = f"https://news.ycombinator.com/item?id={oid}"
+        snippet = str(row.get("story_text") or row.get("comment_text") or "")[:360]
+        hit = _norm_hit(title or url, url, snippet)
+        if hit:
+            hit["provider"] = "hn"
+            out.append(hit)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def search_hn(query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """Keyless Hacker News Algolia search. Useful for recent tech headlines when HTML search is blocked."""
+    http = _MAIN.get_shared_http()
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        r = await http.get(
+            "https://hn.algolia.com/api/v1/search",
+            params={"query": q[:180], "tags": "story", "hitsPerPage": min(limit, 10)},
+            headers={"Accept": "application/json", "User-Agent": "DaedalusBot/1.2 (https://astrovect.online)"},
+            timeout=4.5,
+        )
+        if r.status_code == 200:
+            payload = r.json()
+            return _hn_hits_from_payload(payload if isinstance(payload, dict) else {}, limit)
+    except Exception:
+        pass
+    return []
+
+
+_NEWS_QUERY = re.compile(
+    r"\b(?:news|headlines?|breaking)\b|\bhacker news\b",
+    re.I,
+)
+
+
 async def search_web(query: str, limit: int = 8) -> List[Dict[str, Any]]:
-    """Pluggable search: SearXNG when SEARXNG_URL is set, else Brave free-tier, else DuckDuckGo lite."""
+    """SearXNG, then Brave, then DuckDuckGo, then keyless Wikipedia and HN Algolia. Never invents hits."""
     q = (query or "").strip()[:180]
     if len(q) < 2:
         return []
@@ -515,6 +632,15 @@ async def search_web(query: str, limit: int = 8) -> List[Dict[str, Any]]:
     if not hits:
         hits = await search_duckduckgo(q, limit)
         used = "duckduckgo" if hits else used
+    if not hits:
+        prefer_hn = bool(_NEWS_QUERY.search(q))
+        first, second = (search_hn, search_wikipedia) if prefer_hn else (search_wikipedia, search_hn)
+        first_name, second_name = ("hn", "wikipedia") if prefer_hn else ("wikipedia", "hn")
+        hits = await first(q, limit)
+        used = first_name if hits else used
+        if not hits:
+            hits = await second(q, limit)
+            used = second_name if hits else used
     if hits:
         for h in hits:
             h["provider"] = h.get("provider") or used or search_provider_name()

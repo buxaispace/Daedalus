@@ -64,6 +64,9 @@ def test_orbit_sim_guard():
 
 
 def test_live_data_helpers():
+    check("weather in city is parsed", main.weather_place_name("What's the weather in Paris today?") == "Paris")
+    check("city weather is parsed", main.weather_place_name("Cape Canaveral weather") == "Cape Canaveral")
+    check("weather without a place is empty", main.weather_place_name("What's the weather?") is None)
     check("utc observation is labeled utc", main.weather_observation_label("2026-10-29T12:00", "UTC", "UTC").endswith("UTC"))
     check("local abbreviation is shown", main.weather_observation_label("2026-10-29T05:00", "America/Los_Angeles", "PDT").endswith("PDT"))
     check("a named zone is not called station local", "station local" not in main.weather_observation_label("2026-10-29T05:00", "America/Los_Angeles", ""))

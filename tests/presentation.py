@@ -50,6 +50,9 @@ def main_check():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     page = open(os.path.join(root, "templates", "index.html"), encoding="utf-8").read()
     check("the page renders tables and lifts sandbox results", 'src="/static/present.js"' in page and "renderMarkdownTables" in page and "presentRanBlock" in page and "ran-result" in page)
+    check("markdown lists and quotes are rendered", 'class="md-li"' in page and 'class="md-quote"' in page)
+    check("ordered lists keep numbers", "counter(mdol)" in page and "counter-increment: mdol" in page)
+    check("latex environments are stripped", r"\\begin\{[a-zA-Z*]+\}" in page)
     node = subprocess.run(["node", os.path.join(root, "tests", "present.cjs")], cwd=root, capture_output=True, text=True)
     check("presentation script cases", node.returncode == 0, (node.stdout + node.stderr)[-500:])
 
