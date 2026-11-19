@@ -169,6 +169,7 @@ def honest_failure(kind: str, detail: str = "") -> str:
     notes = {
         "web": "WEB SEARCH: this lookup returned no pages. You can search the web; this lookup had no hits. Do not invent links, headlines, or figures. " + gap,
         "crypto": "CRYPTO: no live spot price was fetched. Say the price is unavailable right now and do not invent a number.",
+        "stock": "STOCKS: no live quote was fetched. Say the quote is unavailable right now and do not invent a price, index level, or change.",
         "weather": "WEATHER: no live observation was fetched. Say the weather is unavailable right now and do not invent a temperature.",
         "news": "NEWS: this lookup returned no fresh headlines. You can search the web; this lookup had no hits. Do not invent stories. " + gap,
         "github_missing": GITHUB_MISSING_NOTE,

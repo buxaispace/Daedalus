@@ -109,6 +109,15 @@ def main_check():
     finally:
         main.get_shared_http = saved
     check("weather without a city does not invent", missing and "do not invent a temperature" in missing.lower() and "Name a city" in missing, (missing or "")[:240])
+    check("stock empty note is honest", "unavailable" in main.empty_live_note("stock").lower() and "do not invent" in main.empty_live_note("stock").lower())
+    stock_trace = []
+    saved = main.get_shared_http
+    main.get_shared_http = lambda: _Http([])
+    try:
+        stocks = asyncio.run(main.fetch_live_telemetry("What is the NVIDIA stock price?", stock_trace))
+    finally:
+        main.get_shared_http = saved
+    check("missing stock quotes fail honestly", stocks and "unavailable" in stocks.lower() and "do not invent" in stocks.lower(), (stocks or "")[:240])
     print("live_fallbacks tests passed")
 
 
