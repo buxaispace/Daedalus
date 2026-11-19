@@ -67,6 +67,7 @@ def main_check():
     check("header uses sticky safe-area padding", ".main-col > header" in page and "position: sticky" in page)
     check("chat shell is viewport fixed", 'html.in-chat #chat-screen' in page and "overscroll-behavior: none" in page and "100dvh" in page)
     check("code mode toggle is in the composer", 'id="code-mode-btn"' in page and "code_mode" in page)
+    check("iphone account menu stays below the button", "top: calc(100% + 8px)" in page and "width: min(280px, calc(100vw - 24px))" in page)
     check("composer disclaimer is short", "Daedalus is AI and can make mistakes. Check important info." in page)
     check("upload caps are not under the composer", "Uploads travel up to 1 GB each" not in page)
     sidebar_foot = page[page.find('class="sidebar-foot"'):page.find("</aside>")]
@@ -80,7 +81,14 @@ def main_check():
         robots = client.get("/robots.txt")
         check("robots.txt points at sitemap", robots.status_code == 200 and "Sitemap:" in robots.text and "Allow: /" in robots.text)
         sm = client.get("/sitemap.xml")
-        check("sitemap lists legal and api-docs", sm.status_code == 200 and "/terms" in sm.text and "/api-docs" in sm.text)
+        check("sitemap lists legal and api-docs", sm.status_code == 200 and "/terms" in sm.text and "/api-docs" in sm.text and "/about" in sm.text)
+        about = client.get("/about")
+        check("about page is branded", about.status_code == 200 and "About Daedalus" in about.text and "AstroVectAI" in about.text)
+        check("home has about links", "/about" in home.text and 'id="ld-about"' in home.text)
+        check("auth fields have autocomplete", 'autocomplete="email"' in home.text and "current-password" in home.text)
+        check("mobile landing menu is present", 'id="ld-nav-menu"' in home.text and "Open menu" in home.text)
+        menu_html = home.text[home.text.find('id="ld-nav-menu"'):home.text.find('id="ld-nav-menu"') + 900]
+        check("mobile menu can sign in", 'data-auth="login"' in menu_html and "Sign in" in menu_html)
         missing = client.get("/no-such-daedalus-page", headers={"Accept": "text/html"})
         check("html 404 is branded", missing.status_code == 404 and "This page is not here" in missing.text)
         man = client.get("/manifest.webmanifest")
@@ -88,7 +96,7 @@ def main_check():
         icons = man.json().get("icons") or []
         check("manifest has 192 and 512 icons", any("192" in (i.get("sizes") or "") for i in icons) and any("512" in (i.get("sizes") or "") for i in icons))
         sw = client.get("/sw.js")
-        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v9" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
+        check("service worker is served", sw.status_code == 200 and "daedalus-shell-v10" in sw.text and 'PRECACHE' in sw.text and '"/"' in sw.text and "Service-Worker-Allowed" in sw.headers)
         icon192 = client.get("/static/pwa-192.png")
         icon512 = client.get("/static/pwa-512.png")
         check("pwa icons exist", icon192.status_code == 200 and icon192.content[:8] == b"\x89PNG\r\n\x1a\n" and icon512.status_code == 200)

@@ -310,7 +310,7 @@ async def robots_txt():
 
 @app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
 async def sitemap_xml():
-    paths = ("/", "/terms", "/privacy", "/refund", "/contact", "/status", "/api-docs")
+    paths = ("/", "/about", "/terms", "/privacy", "/refund", "/contact", "/status", "/api-docs")
     urls = "".join(
         f"<url><loc>{PUBLIC_ORIGIN}{p}</loc><changefreq>weekly</changefreq></url>"
         for p in paths
@@ -896,6 +896,11 @@ BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
+}
+DAEDALUS_BOT_UA = "DaedalusBot/1.2 (https://astrovect.online; buxai@astrovect.online)"
+JSON_HEADERS = {
+    "User-Agent": DAEDALUS_BOT_UA,
+    "Accept": "application/json",
 }
 
 SHARED_ASYNC_HTTP: Optional[httpx.AsyncClient] = None
@@ -9551,8 +9556,8 @@ def reconcile_spot_prices(quotes: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"ok": True, "agree": True, "price": sum(prices) / len(prices), "quotes": clean, "spread": spread}
 
 
-def empty_live_note(kind: str) -> str:
-    return run5.honest_failure(kind)
+def empty_live_note(kind: str, detail: str = "") -> str:
+    return run5.honest_failure(kind, detail)
 
 
 def citation_block(sources: List[Dict[str, Any]]) -> str:
@@ -10111,21 +10116,31 @@ def utc_stamp() -> str:
     return utc_et(datetime.now(timezone.utc))
 
 
+_COINGECKO_IDS = {
+    "BTC": "bitcoin", "ETH": "ethereum", "SOL": "solana", "DOGE": "dogecoin", "XRP": "ripple",
+    "ADA": "cardano", "LTC": "litecoin", "DOT": "polkadot", "AVAX": "avalanche-2", "LINK": "chainlink",
+    "POL": "polygon-ecosystem-token", "MATIC": "matic-network", "SHIB": "shiba-inu", "TRX": "tron",
+    "BNB": "binancecoin", "USDC": "usd-coin", "USDT": "tether", "XLM": "stellar", "BCH": "bitcoin-cash",
+    "UNI": "uniswap", "TON": "the-open-network", "SUI": "sui", "PEPE": "pepe",
+}
+
+
 async def _crypto_quotes(symbol: str, label: str) -> List[Dict[str, Any]]:
     """Public spot quotes. Each venue fails on its own so one outage does not hide the others."""
     http = get_shared_http()
     quotes: List[Dict[str, Any]] = []
+    sym = (symbol or "").upper()
 
     async def coinbase() -> None:
-        r = await http.get(f"https://api.coinbase.com/v2/prices/{symbol}-USD/spot", timeout=3.5)
+        r = await http.get(f"https://api.coinbase.com/v2/prices/{sym}-USD/spot", headers=JSON_HEADERS, timeout=3.5)
         if r.status_code == 200:
             amt = float((r.json().get("data") or {}).get("amount") or 0)
             if amt > 0:
                 quotes.append({"source": "Coinbase", "price": amt, "url": f"https://www.coinbase.com/price/{label.lower()}"})
 
     async def kraken() -> None:
-        pair = "XBTUSD" if symbol == "BTC" else f"{symbol}USD"
-        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", timeout=3.5)
+        pair = "XBTUSD" if sym == "BTC" else f"{sym}USD"
+        r = await http.get(f"https://api.kraken.com/0/public/Ticker?pair={pair}", headers=JSON_HEADERS, timeout=3.5)
         if r.status_code == 200:
             res_d = (r.json() or {}).get("result") or {}
             if res_d:
@@ -10134,13 +10149,28 @@ async def _crypto_quotes(symbol: str, label: str) -> List[Dict[str, Any]]:
                     quotes.append({"source": "Kraken", "price": last_t, "url": f"https://www.kraken.com/prices/{label.lower()}"})
 
     async def binance() -> None:
-        r = await http.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": f"{symbol}USDT"}, timeout=3.5)
+        r = await http.get("https://api.binance.com/api/v3/ticker/price", params={"symbol": f"{sym}USDT"}, headers=JSON_HEADERS, timeout=3.5)
         if r.status_code == 200:
             amt = float((r.json() or {}).get("price") or 0)
             if amt > 0:
-                quotes.append({"source": "Binance", "price": amt, "url": f"https://www.binance.com/en/trade/{symbol}_USDT"})
+                quotes.append({"source": "Binance", "price": amt, "url": f"https://www.binance.com/en/trade/{sym}_USDT"})
 
-    await asyncio.gather(coinbase(), kraken(), binance(), return_exceptions=True)
+    async def coingecko() -> None:
+        cid = _COINGECKO_IDS.get(sym)
+        if not cid:
+            return
+        r = await http.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={"ids": cid, "vs_currencies": "usd"},
+            headers=JSON_HEADERS,
+            timeout=4.0,
+        )
+        if r.status_code == 200:
+            amt = float(((r.json() or {}).get(cid) or {}).get("usd") or 0)
+            if amt > 0:
+                quotes.append({"source": "CoinGecko", "price": amt, "url": f"https://www.coingecko.com/en/coins/{cid}"})
+
+    await asyncio.gather(coinbase(), kraken(), binance(), coingecko(), return_exceptions=True)
     return quotes
 
 
@@ -10265,6 +10295,39 @@ def world_clock_telemetry(lower: str) -> Optional[str]:
         return None
 
 
+_WEATHER_PLACE_STOP = {
+    "the", "a", "an", "this", "that", "my", "our", "your", "current", "live", "today", "now",
+    "right", "currently", "like", "there", "here", "please", "me", "us", "it", "outside",
+    "of", "from", "to", "on", "about", "as", "is", "was", "were", "be", "been", "by", "with",
+    "without", "than", "then", "or", "and", "if", "its", "their", "his", "her", "any", "some",
+}
+
+
+def weather_place_name(user_text: str) -> Optional[str]:
+    """Extract a city or place from a weather question. Returns None when no place was named."""
+    t = user_text or ""
+    patterns = (
+        (r"(?:weather|temperature|forecast|humidity|wind(?:\s+speed)?)\s+(?:like\s+)?(?:in|at|for|around|near)\s+([A-Za-z][A-Za-z\s\-\.]{0,40})", re.I),
+        (r"(?:in|at|for|around|near)\s+([A-Za-z][A-Za-z\s\-\.]{0,40}?)\s+(?:weather|temperature|forecast|humidity)\b", re.I),
+        (r"(?:weather|forecast|temperature)\s+(?:for\s+)?([A-Z][A-Za-z\s\-\.]{1,28})", 0),
+        (r"\b([A-Za-z][A-Za-z\s\-\.]{1,28}?)\s+(?:weather|forecast)\b", re.I),
+    )
+    for pat, flags in patterns:
+        m = re.search(pat, t, flags=flags)
+        if not m:
+            continue
+        city = m.group(1).strip(" ,.;?!")
+        city = re.split(r"\s+(?:and|with|right|now|today|currently|please|this|the)\b", city, maxsplit=1, flags=re.I)[0]
+        city = city.strip(" ,.;?!")
+        words = [w for w in re.split(r"\s+", city) if w]
+        if not words or any(w.lower() in _WEATHER_PLACE_STOP for w in words[:1]) or len(city) < 2:
+            continue
+        if all(w.lower() in _WEATHER_PLACE_STOP for w in words):
+            continue
+        return city
+    return None
+
+
 def weather_observation_label(observed: str, tz_name: str = "", tz_abbr: str = "") -> str:
     """Open-Meteo current.time is UTC unless timezone=auto was requested. Label the clock that was actually returned."""
     clock = (observed or "").strip()
@@ -10379,18 +10442,34 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
         if any(isinstance(sr, str) and sr for sr in srs):
             trace_log.append(f"Live Market Ticker ({', '.join(t for t, _ in matched_stocks)})")
 
-    weather_match = re.search(
-        r"\b(?:weather|temperature|forecast|wind(?:\s+speed)?)\s+(?:in|at|for)\s+([A-Za-z][A-Za-z\s\-\.]{1,28}?)(?=\s*(?:,|\.|;|\?|!|\band\b|\bwith\b|\bright\b|\bnow\b|\btoday\b|\bcurrently\b|$))",
-        user_text, flags=re.IGNORECASE,
-    )
-    if weather_match:
-        city = weather_match.group(1).strip(" ,.;?!")
+    weather_intent = bool(re.search(r"\b(?:weather|forecast)\b", user_text, flags=re.I))
+    city = weather_place_name(user_text) if weather_intent else None
+    if weather_intent and not city:
+        telemetry_lines.append("• " + empty_live_note("weather", "Name a city or place. Do not invent a temperature."))
+        trace_log.append("Weather Needs Place")
+    elif city:
         try:
-            gr = await http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1", timeout=3.8)
-            if gr.status_code == 200 and gr.json().get("results"):
-                loc = gr.json()["results"][0]
+            gr = await http.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city, "count": 1},
+                headers=JSON_HEADERS,
+                timeout=5.0,
+            )
+            geo = gr.json() if gr.status_code == 200 else {}
+            if gr.status_code == 200 and geo.get("results"):
+                loc = geo["results"][0]
                 lat, lon = loc["latitude"], loc["longitude"]
-                wr = await http.get(f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure&timezone=auto", timeout=3.8)
+                wr = await http.get(
+                    "https://api.open-meteo.com/v1/forecast",
+                    params={
+                        "latitude": lat,
+                        "longitude": lon,
+                        "current": "temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,surface_pressure",
+                        "timezone": "auto",
+                    },
+                    headers=JSON_HEADERS,
+                    timeout=5.0,
+                )
                 if wr.status_code == 200:
                     payload = wr.json()
                     cur = payload.get("current", {})
@@ -10408,7 +10487,7 @@ async def fetch_live_telemetry(user_text: str, trace_log: List[str]) -> Optional
                     telemetry_lines.append("• " + empty_live_note("weather"))
                     trace_log.append("Weather Empty")
             else:
-                telemetry_lines.append("• " + empty_live_note("weather"))
+                telemetry_lines.append("• " + empty_live_note("weather", f"No Open-Meteo place matched {city!r}."))
                 trace_log.append("Weather Empty")
         except Exception:
             telemetry_lines.append("• " + empty_live_note("weather"))
@@ -10571,7 +10650,7 @@ async def diplomat_full_name(nat: str, ini: str, sur: str) -> Optional[str]:
         FULL_NAMES[(ini, sur)] = hit
         return hit
     http = get_shared_http()
-    ua = {"User-Agent": "DaedalusBot/1.2 (https://daedalus.onrender.com)"}
+    ua = {"User-Agent": DAEDALUS_BOT_UA}
     pat = rf"{ini}[a-zäöüé]+(?: [A-Z][a-z]+)? {sur}"
     for attempt in range(3):
         try:
@@ -10685,7 +10764,7 @@ async def wiki_entity_sources(text: str) -> List[Dict[str, Any]]:
     for q in qs[:1]:
         try:
             r = await http.get("https://en.wikipedia.org/w/api.php", params={"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 3, "prop": "extracts|info", "inprop": "url", "exintro": 1, "explaintext": 1, "exchars": 2400, "format": "json"},
-                               headers={"User-Agent": "DaedalusBot/1.2 (https://astrovect.online; buxai@astrovect.online)"}, timeout=4.0)
+                               headers=JSON_HEADERS, timeout=4.0)
             if r.status_code == 200:
                 for pg in sorted(((r.json().get("query") or {}).get("pages") or {}).values(), key=lambda pg: pg.get("index", 9)):
                     if pg.get("fullurl") and pg.get("extract"):
@@ -10944,6 +11023,27 @@ async def execute_python_rag(query: str, max_sources: int = 6, deep_niche: bool 
                 publisher = item.findtext("source") or "News"
                 if title and link:
                     sources.append({"title": f"{title} ({pub[:16]})", "url": link, "snippet": desc[:350], "site": publisher, "ts": parse_rss_timestamp(pub)})
+    except Exception:
+        pass
+    try:
+        r = await http.get(
+            "https://hn.algolia.com/api/v1/search",
+            params={"query": query[:180], "tags": "story", "hitsPerPage": feed_n},
+            headers=JSON_HEADERS,
+            timeout=4.0,
+        )
+        if r.status_code == 200:
+            for item in ((r.json() or {}).get("hits") or [])[:feed_n]:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                link = str(item.get("url") or "").strip()
+                oid = item.get("objectID")
+                if not link and oid:
+                    link = f"https://news.ycombinator.com/item?id={oid}"
+                desc = str(item.get("story_text") or "")[:350]
+                if title and link:
+                    sources.append({"title": title, "url": link, "snippet": desc, "site": urllib.parse.urlparse(link).netloc or "news.ycombinator.com", "ts": float(item.get("created_at_i") or 0)})
     except Exception:
         pass
     if deep_niche:
@@ -12940,7 +13040,7 @@ _LEGAL_SHELL = """<!DOCTYPE html>
 @font-face {{ font-family: "Instrument Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("/static/fonts/instrument-sans-700.woff2") format("woff2"); }}
 :root {{ --bg:#0a0a0c; --panel:#111116; --border:rgba(255,255,255,0.08); --text:#ececf1; --muted:#9a9aa6; --accent:#ffffff; }}
 * {{ box-sizing:border-box; margin:0; padding:0; }}
-body {{ background:var(--bg); color:var(--text); font-family:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }}
+body {{ background:var(--bg); color:var(--text); font-family:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif; line-height:1.65; -webkit-font-smoothing:antialiased; -webkit-text-size-adjust:100%; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }}
 a {{ color:#e4e4e7; text-decoration:none; }} a:hover {{ text-decoration:underline; }}
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {{ outline:2px solid #fff; outline-offset:2px; }}
 .skip {{ position:absolute; left:12px; top:-40px; z-index:10; background:#fff; color:#050507; border-radius:999px; padding:8px 14px; font-weight:650; }}
@@ -12987,7 +13087,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:
 {script}
 </body></html>"""
 
-_LEGAL_NAV = [("/api-docs", "API"), ("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
+_LEGAL_NAV = [("/about", "About"), ("/api-docs", "API"), ("/terms", "Terms"), ("/privacy", "Privacy"), ("/refund", "Refund Policy"), ("/contact", "Contact"), ("/status", "Status")]
 
 
 def _mailto() -> str:
@@ -13096,6 +13196,24 @@ def _legal_privacy() -> str:
     return _legal_from("privacy-policy.md")
 
 
+def _about_body() -> str:
+    return f"""
+<p class="lead">Daedalus is the AstroVectAI assistant for orbits, proofs, code, and live data. Arithmetic is run in a locked Python sandbox. Tests run on the server. Previews open full-screen in the browser.</p>
+<div class="card">
+<h2>What it does</h2>
+<p>Ask for an orbit, a proof, a BTC price, or a simulation. Live crypto quotes come from public venues (Coinbase, Kraken, Binance, and CoinGecko). Weather comes from Open-Meteo. Web search uses configured providers, then keyless Wikipedia and Hacker News when those are empty. If a fetch fails, the answer says so instead of inventing a number or a link.</p>
+</div>
+<div class="card">
+<h2>Models and plans</h2>
+<p>Daedalus 1.0 is the fast model on every plan. 1.1 is on Plus: a checklist and a review pass for math, proofs, and code. 1.2 is on Premium: it checks the draft against everything you asked, verifies math and code, and repairs what fails. Dev adds coding providers on top of Premium. Plus is $4/mo. Premium is $8/mo ($4.50 your first month). Dev is $15/mo ($7.50 your first month). One-time monthly payment. Doesn't auto-renew.</p>
+</div>
+<div class="card">
+<h2>Who makes it</h2>
+<p>Daedalus is built by AstroVectAI. Contact {_mailto()} or use the <a href="/contact">contact form</a>. Legal pages: <a href="/terms">Terms</a>, <a href="/privacy">Privacy</a>, <a href="/refund">Refund Policy</a>.</p>
+</div>
+<p style="margin-top:18px"><a class="back" href="/">Open Daedalus</a></p>"""
+
+
 def _legal_refund() -> str:
     return f"""
 <p class="lead">There are no refunds for Daedalus. You can cancel a paid plan at any time, and access continues through the end of the period you already paid for.</p>
@@ -13154,6 +13272,11 @@ async def api_docs_page():
     nav = "".join(f'<a href="{p}"' + (' aria-current="page"' if p == "/api-docs" else "") + f">{n}</a>" for p, n in _LEGAL_NAV)
     nav += f'<a href="mailto:{html.escape(CONTACT_EMAIL)}?subject=Daedalus%20problem%20report">Report a problem</a>'
     return api_docs.render_api_docs_page(_LEGAL_SHELL, CONTACT_EMAIL, LEGAL_UPDATED, nav)
+
+
+@app.get("/about", response_class=HTMLResponse)
+async def about_page():
+    return _render_legal("/about", "About Daedalus", _about_body())
 
 
 @app.get("/terms", response_class=HTMLResponse)
@@ -19056,7 +19179,7 @@ async def api_v1_gtag_turn(request: Request, credentials: Optional[HTTPAuthoriza
 
 
 @app.post("/api/v1/chat")
-async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
+async def api_v1_chat(body: ApiChatBody, request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security), db: Session = Depends(get_db)):
     """Bearer personal API key. Same chat/upload pipeline as the signed-in app, JSON in and JSON out."""
     user, key_row = authenticate_personal_api_key(credentials, db)
     require_verified(user)
@@ -19088,7 +19211,7 @@ async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorization
             except ValueError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
             upload = upload_file_from_bytes(data, fname, mime)
-            resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+            resp = await upload_file_or_image(request=request, file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
             return api_chat_payload(resp, conv_id)
         if image:
             try:
@@ -19096,7 +19219,7 @@ async def api_v1_chat(body: ApiChatBody, credentials: Optional[HTTPAuthorization
             except ValueError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
             upload = upload_file_from_bytes(data, fname, mime)
-            resp = await upload_file_or_image(file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
+            resp = await upload_file_or_image(request=request, file=upload, conversation_id=conv_id, caption=message or None, model=body.model, user=user, db=db)
             return api_chat_payload(resp, conv_id)
         resp = await chat(
             message=message, conversation_id=conv_id, model=body.model,

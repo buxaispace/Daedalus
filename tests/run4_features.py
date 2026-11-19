@@ -151,6 +151,47 @@ def main_check():
             4,
         )
         check("duckduckgo instant answer is usable when lite is blocked", instant and instant[0]["url"].endswith("/wiki/SpaceX"))
+        wiki_hits = run4._wikipedia_hits_from_search(
+            {"query": {"search": [{"title": "SpaceX", "snippet": "American <span>spacecraft</span> manufacturer"}]}},
+            4,
+        )
+        check("wikipedia search parser builds wiki urls", wiki_hits and wiki_hits[0]["url"] == "https://en.wikipedia.org/wiki/SpaceX" and wiki_hits[0]["provider"] == "wikipedia")
+        hn_hits = run4._hn_hits_from_payload(
+            {"hits": [{"title": "Starship Flight", "url": "https://example.com/hn", "objectID": "1", "story_text": "Launch"}]},
+            4,
+        )
+        check("hn parser keeps story urls", hn_hits and hn_hits[0]["url"] == "https://example.com/hn" and hn_hits[0]["provider"] == "hn")
+        hn_ask = run4._hn_hits_from_payload({"hits": [{"title": "Ask HN", "objectID": "42"}]}, 2)
+        check("hn parser falls back to item pages", hn_ask and hn_ask[0]["url"].endswith("item?id=42"))
+        saved_search = (run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.search_wikipedia, run4.search_hn)
+
+        async def wiki_only(query, limit=8):
+            return [{"title": "Bitcoin (Wikipedia)", "url": "https://en.wikipedia.org/wiki/Bitcoin", "snippet": "Cryptocurrency", "site": "en.wikipedia.org", "provider": "wikipedia"}]
+
+        run4.search_searxng = no_hits
+        run4.search_brave = no_hits
+        run4.search_duckduckgo = no_hits
+        run4.search_wikipedia = wiki_only
+        run4.search_hn = no_hits
+        try:
+            wiki_web = asyncio.run(run4.search_web("bitcoin price history"))
+        finally:
+            run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.search_wikipedia, run4.search_hn = saved_search
+        check("search_web falls back to wikipedia when ddg is empty", wiki_web and wiki_web[0]["provider"] == "wikipedia")
+
+        async def hn_only(query, limit=8):
+            return [{"title": "Show HN: Starship", "url": "https://news.ycombinator.com/item?id=1", "snippet": "Launch", "site": "news.ycombinator.com", "provider": "hn"}]
+
+        run4.search_searxng = no_hits
+        run4.search_brave = no_hits
+        run4.search_duckduckgo = no_hits
+        run4.search_wikipedia = wiki_only
+        run4.search_hn = hn_only
+        try:
+            news_web = asyncio.run(run4.search_web("latest SpaceX news headlines"))
+        finally:
+            run4.search_searxng, run4.search_brave, run4.search_duckduckgo, run4.search_wikipedia, run4.search_hn = saved_search
+        check("news queries prefer hn over wikipedia", news_web and news_web[0]["provider"] == "hn")
         check("empty web note still lets the model search", "you can search the web" in main.empty_live_note("web").lower() and "cannot search" not in main.empty_live_note("web").lower())
     finally:
         run4.SEARXNG_URL = saved_searx
