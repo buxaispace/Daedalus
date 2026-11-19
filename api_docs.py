@@ -64,7 +64,7 @@ def _inline(text: str) -> str:
         label, url = m.group(1), m.group(2)
         return f'<a href="{html.escape(url, quote=True)}">{label}</a>'
 
-    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", _link, text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _link, text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     return text
 
@@ -89,7 +89,7 @@ def _table_html(block: List[str]) -> str:
         head, body = rows[0], rows[1:]
     html_rows = "<thead><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
     html_rows += "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in row) + "</tr>" for row in body)
-    return f"<table>{html_rows}</tbody></table>"
+    return f'<div class="ad-table"><table>{html_rows}</tbody></table></div>'
 
 
 def _split_fences(md: str) -> List[Tuple[str, str, str]]:
@@ -142,11 +142,18 @@ def _render_text_block(text: str) -> str:
             flush_table()
             i += 1
             continue
+        if re.match(r"^---+$", line.strip()):
+            flush_para()
+            flush_items()
+            flush_table()
+            out.append("<hr>")
+            i += 1
+            continue
         if line.startswith("# "):
             flush_para()
             flush_items()
             flush_table()
-            out.append("<h1>" + _inline(line[2:].strip()) + "</h1>")
+            # Shell already prints the page title.
             i += 1
             continue
         if line.startswith("## "):
@@ -162,7 +169,9 @@ def _render_text_block(text: str) -> str:
             flush_para()
             flush_items()
             flush_table()
-            out.append("<h3>" + _inline(line[4:].strip()) + "</h3>")
+            title = line[4:].strip()
+            hid = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+            out.append(f'<h3 id="{html.escape(hid)}">' + _inline(title) + "</h3>")
             i += 1
             continue
         if line.lstrip().startswith("|"):
@@ -326,6 +335,11 @@ _DOCS_EXTRA_CSS = """
 .ad-panel { display:none; }
 .ad-panel.is-on { display:block; }
 .ad-lead-mini { color:#9a9aa6; font-size:0.92rem; margin-bottom:10px; }
+.ad-table { overflow-x:auto; margin:12px 0 16px; border-radius:12px; border:1px solid rgba(255,255,255,0.1); }
+.ad-table table { margin:0; border-radius:12px; }
+hr { border:0; border-top:1px solid rgba(255,255,255,0.12); margin:28px 0; }
+h2 { margin-top:2.1rem; }
+h3 { margin-top:1.4rem; color:#ececf1; }
 code { background:#16161c; padding:1px 6px; border-radius:8px; font-size:0.86em; }
 """
 

@@ -26,10 +26,15 @@ def check(name, ok, detail=""):
 def main_check():
     md = api_docs.load_public_api_markdown()
     check("markdown has chat endpoint", "POST /api/v1/chat" in md and "dk_" in md)
+    check("public host only", "astrovect.online" in md and "onrender.com" not in md)
+    check("no internal file refs", "main.py" not in md and "templates/index.html" not in md)
     html = api_docs.markdown_to_docs_html(md)
     check("language tabs exist", 'data-tab="python"' in html and 'data-tab="curl"' in html and 'data-tab="luau"' in html)
     check("code fences rendered", "<pre><code>" in html and "Hello Daedalus" in html)
     check("tables rendered", "<table>" in html and "Invalid API key" in html)
+    check("hash links rendered", 'href="#creating-and-managing-keys"' in html and "[Creating and managing keys]" not in html)
+    check("rules become separators", "<hr>" in html and "\n---\n" not in html)
+    check("429 table rows are complete", html.count("<td>429</td>") >= 3)
 
     with TestClient(main.app) as client:
         page = client.get("/api-docs")
@@ -37,6 +42,9 @@ def main_check():
         check("theme colors", "#0a0a0c" in page.text and "Daedalus" in page.text)
         check("chat and transcribe documented", "/api/v1/chat" in page.text and "/api/v1/transcribe" in page.text)
         check("openapi ui still described as off in production", "/docs" in page.text and "disabled" in page.text.lower())
+        check("no render host on page", "onrender.com" not in page.text)
+        check("no build sha on page", "daedalus-build" not in page.text.lower() and "3f52d2dc173e" not in page.text and "a5595f9399f5" not in page.text)
+        check("no source file names on page", "main.py" not in page.text and "templates/index.html" not in page.text)
         home = client.get("/")
         check("landing faq links api-docs", 'href="/api-docs"' in home.text)
         check("landing footer links api-docs", home.text.count('href="/api-docs"') >= 2)
