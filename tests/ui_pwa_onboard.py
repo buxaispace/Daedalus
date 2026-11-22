@@ -73,6 +73,13 @@ def main_check():
     sidebar_foot = page[page.find('class="sidebar-foot"'):page.find("</aside>")]
     check("sidebar keeps legal links", all(x in sidebar_foot for x in ('href="/terms"', 'href="/privacy"', 'href="/refund"', 'href="/contact"')))
     check("30-day pass wording", "$4/mo" in page and "$8/mo" in page and "Doesn't auto-renew" in page and "$4/mo+" not in page)
+    check("upgrade copy reads landing prices", "function pricingPassCopy" in page and 'querySelector("#ld-pricing .ld-sub")' in page)
+    check("auth routes stay on the card", "function requestedAuthMode" in page and "if (pendingAuth) return;" in page)
+    check("pwa bar is docked after the hero", "pwa-docked" in page and "watchHeroForPwa" in page)
+    check("hero stats are a 3-column grid", "grid-template-columns: repeat(3, minmax(0, 1fr))" in page)
+    css_head = page.split("</head>", 1)[0]
+    check("one token :root in the head sheet", css_head.count(":root {") == 1)
+    check("loaded font weights only", "font-weight: 800" not in css_head and "font-weight: 650" not in css_head and "font-weight: 550" not in css_head and "font-weight: 750" not in css_head)
 
     with TestClient(main.app) as client:
         home = client.get("/")
